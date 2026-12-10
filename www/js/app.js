@@ -190,7 +190,22 @@
     });
   }
 
-  function render() {
+  const TAB_ORDER = ['tracker', 'arn', 'matrix', 'settings'];
+
+  function switchTab(nextTab) {
+    if (!nextTab || nextTab === AppState.tab) return;
+    const prevIdx = TAB_ORDER.indexOf(AppState.tab);
+    const nextIdx = TAB_ORDER.indexOf(nextTab);
+    const slideDir = nextIdx >= prevIdx ? 'right' : 'left';
+
+    AppState.tab = nextTab;
+    AppState.selectMode = false;
+    AppState.selectedGstins.clear();
+    AppState.selectedArns.clear();
+    render(slideDir);
+  }
+
+  function render(slideDir = '') {
     const shell = document.querySelector('.app-shell');
     if (shell) {
       shell.classList.toggle('matrix-mode', AppState.tab === 'matrix');
@@ -200,6 +215,13 @@
     renderFloatingControls();
 
     const main = document.getElementById('main-view');
+    if (main) {
+      main.classList.remove('tab-slide-right', 'tab-slide-left');
+      if (slideDir === 'right' || slideDir === 'left') {
+        void main.offsetWidth; // restart CSS animation cleanly
+        main.classList.add(slideDir === 'right' ? 'tab-slide-right' : 'tab-slide-left');
+      }
+    }
     if (AppState.tab === 'tracker') {
       main.innerHTML = GSTUI.renderTrackerView(AppState);
       bindTrackerInputs();
@@ -2211,12 +2233,10 @@
       await loadData();
       render();
     } else if (action === 'save-settings') {
-      const repoEl = document.getElementById('set-github-repo');
       const autoUpdEl = document.getElementById('set-autoupdate');
       const next = {
         batchDelayMs: Number(document.getElementById('set-delay').value || 650),
         autoSyncOnAdd: Boolean(document.getElementById('set-autosync').checked),
-        githubRepo: repoEl ? (repoEl.value.trim() || 'expertca/GSTPulse') : AppState.settings.githubRepo,
         autoCheckUpdates: autoUpdEl ? Boolean(autoUpdEl.checked) : AppState.settings.autoCheckUpdates,
       };
       const pxEl = document.getElementById('set-proxy-url');
@@ -2227,11 +2247,6 @@
       render();
       GSTUI.toast('Preferences saved.', 'success');
     } else if (action === 'check-app-update') {
-      const repoEl = document.getElementById('set-github-repo');
-      if (repoEl && repoEl.value.trim()) {
-        AppState.settings.githubRepo = repoEl.value.trim();
-        await GSTDB.saveSetting('githubRepo', AppState.settings.githubRepo);
-      }
       try {
         GSTUI.toast('Checking GitHub releases...', 'info', 1600);
         await GSTUpdater.checkForUpdates(AppState.settings, { manual: true });
@@ -2278,13 +2293,7 @@
 
   function setupNavigationAndHardwareBack() {
     document.querySelectorAll('.nav-item').forEach((btn) => {
-      btn.onclick = () => {
-        AppState.tab = btn.dataset.tab;
-        AppState.selectMode = false;
-        AppState.selectedGstins.clear();
-        AppState.selectedArns.clear();
-        render();
-      };
+      btn.onclick = () => switchTab(btn.dataset.tab);
     });
 
     document.addEventListener('click', handleActionClick);
@@ -2307,8 +2316,7 @@
           return;
         }
         if (AppState.tab !== 'tracker') {
-          AppState.tab = 'tracker';
-          render();
+          switchTab('tracker');
           return;
         }
         plugins.App.exitApp();

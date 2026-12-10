@@ -87,13 +87,13 @@
     devUnlocked: false,
     reminderSnoozedUntil: 0,
     cachedImpdts: [],
-    githubRepo: 'expertca/GSTPulse',
     autoCheckUpdates: true,
     lastUpdateCheck: 0,
   };
 
   global.GSTConfig = {
-    APP_VERSION: '1.3.7',
+    APP_VERSION: '1.3.8',
+    GITHUB_REPO: 'expertca/GSTPulse',
     ENDPOINTS: {
       WWW_BASE: 'https://www.gst.gov.in',
       SERVICES_BASE: 'https://services.gst.gov.in',

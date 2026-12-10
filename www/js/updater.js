@@ -37,7 +37,7 @@
   }
 
   async function fetchLatestRelease(repoSlug) {
-    const repo = String(repoSlug || DEFAULT_REPO).trim() || DEFAULT_REPO;
+    const repo = String(repoSlug || (global.GSTConfig && GSTConfig.GITHUB_REPO) || DEFAULT_REPO).trim() || DEFAULT_REPO;
     const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
     const plugins = GSTHttp.getPlugins();
 
@@ -208,7 +208,7 @@
 
   async function checkForUpdates(settings, options = {}) {
     const manual = Boolean(options.manual);
-    const repo = (settings && settings.githubRepo) || DEFAULT_REPO;
+    const repo = (global.GSTConfig && GSTConfig.GITHUB_REPO) || DEFAULT_REPO;
 
     if (!manual) {
       if (settings && settings.autoCheckUpdates === false) return null;

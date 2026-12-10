@@ -699,19 +699,14 @@
 
         <section class="settings-group">
           <h3 class="settings-title">
-            <span>App Updates (GitHub Releases)</span>
+            <span>App Updates</span>
             <span class="type-badge type-regular tabular">v${GSTConfig.APP_VERSION}</span>
           </h3>
-
-          <div class="field">
-            <label for="set-github-repo">GitHub Repository (owner/repo)</label>
-            <input type="text" class="input mono" id="set-github-repo" value="${esc(settings.githubRepo || 'expertca/GSTPulse')}" placeholder="expertca/GSTPulse" />
-          </div>
 
           <div class="toggle-row" style="margin-bottom:10px">
             <div>
               <div style="font-weight:600; font-size:13px">Auto-check for new releases</div>
-              <div style="font-size:11.5px; color:var(--text-muted)">Notify automatically when a newer APK is published</div>
+              <div style="font-size:11.5px; color:var(--text-muted)">Checks official releases on <span class="mono">${esc(GSTConfig.GITHUB_REPO)}</span></div>
             </div>
             <input type="checkbox" id="set-autoupdate" ${settings.autoCheckUpdates !== false ? 'checked' : ''} style="width:20px; height:20px; accent-color:var(--primary)" />
           </div>
