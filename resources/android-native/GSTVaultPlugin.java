@@ -1,0 +1,649 @@
+package com.gstpulse.tracker;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.app.KeyguardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.net.Uri;
+import android.provider.Settings;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.os.Build;
+import android.os.CancellationSignal;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.webkit.CookieManager;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+
+import androidx.activity.result.ActivityResult;
+import androidx.core.content.FileProvider;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+
+@CapacitorPlugin(name = "GSTVault")
+public class GSTVaultPlugin extends Plugin {
+
+    private static final String KEYSTORE_ALIAS = "GSTPulseVaultMasterKey_v1";
+    private static final String PREFS_NAME = "gstpulse_secure_vault";
+    private static final String TRANSFORMATION = "AES/GCM/NoPadding";
+
+    private SecretKey getOrCreateSecretKey() throws Exception {
+        KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+        keyStore.load(null);
+        if (keyStore.containsAlias(KEYSTORE_ALIAS)) {
+            KeyStore.Entry entry = keyStore.getEntry(KEYSTORE_ALIAS, null);
+            if (entry instanceof KeyStore.SecretKeyEntry) {
+                return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+            }
+        }
+        KeyGenerator keyGenerator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            "AndroidKeyStore"
+        );
+        KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build();
+        keyGenerator.init(spec);
+        return keyGenerator.generateKey();
+    }
+
+    @PluginMethod
+    public void saveSecret(PluginCall call) {
+        String key = call.getString("key");
+        String value = call.getString("value");
+        if (key == null || key.isEmpty() || value == null) {
+            call.reject("Missing key or value");
+            return;
+        }
+        try {
+            SecretKey secretKey = getOrCreateSecretKey();
+            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey);
+            byte[] iv = cipher.getIV();
+            byte[] encrypted = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
+
+            String payload = Base64.encodeToString(iv, Base64.NO_WRAP)
+                + ":"
+                + Base64.encodeToString(encrypted, Base64.NO_WRAP);
+
+            SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().putString(key, payload).apply();
+
+            JSObject ret = new JSObject();
+            ret.put("saved", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Keystore encrypt failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void getSecret(PluginCall call) {
+        String key = call.getString("key");
+        if (key == null || key.isEmpty()) {
+            call.reject("Missing key");
+            return;
+        }
+        try {
+            SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String payload = prefs.getString(key, null);
+            JSObject ret = new JSObject();
+            if (payload == null || !payload.contains(":")) {
+                ret.put("value", JSObject.NULL);
+                call.resolve(ret);
+                return;
+            }
+            String[] parts = payload.split(":", 2);
+            byte[] iv = Base64.decode(parts[0], Base64.NO_WRAP);
+            byte[] encrypted = Base64.decode(parts[1], Base64.NO_WRAP);
+
+            SecretKey secretKey = getOrCreateSecretKey();
+            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, new GCMParameterSpec(128, iv));
+            byte[] decrypted = cipher.doFinal(encrypted);
+
+            ret.put("value", new String(decrypted, StandardCharsets.UTF_8));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Keystore decrypt failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void removeSecret(PluginCall call) {
+        String key = call.getString("key");
+        if (key != null && !key.isEmpty()) {
+            SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().remove(key).apply();
+        }
+        JSObject ret = new JSObject();
+        ret.put("removed", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void authenticate(PluginCall call) {
+        String title = call.getString("title", "Unlock GST Credentials");
+        String subtitle = call.getString("subtitle", "Verify fingerprint, face, or device PIN");
+
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Activity unavailable");
+            return;
+        }
+
+        KeyguardManager km = (KeyguardManager) activity.getSystemService(Context.KEYGUARD_SERVICE);
+        if (km == null || !km.isDeviceSecure()) {
+            JSObject ret = new JSObject();
+            ret.put("verified", true);
+            ret.put("unsecuredDevice", true);
+            call.resolve(ret);
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            activity.runOnUiThread(() -> {
+                try {
+                    Executor executor = activity.getMainExecutor();
+                    BiometricPrompt.Builder builder = new BiometricPrompt.Builder(activity)
+                        .setTitle(title)
+                        .setSubtitle(subtitle);
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        builder.setAllowedAuthenticators(
+                            BiometricManager.Authenticators.BIOMETRIC_STRONG
+                            | BiometricManager.Authenticators.BIOMETRIC_WEAK
+                            | BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                        );
+                    } else {
+                        builder.setDeviceCredentialAllowed(true);
+                    }
+
+                    BiometricPrompt prompt = builder.build();
+                    CancellationSignal cancelSignal = new CancellationSignal();
+
+                    prompt.authenticate(cancelSignal, executor, new BiometricPrompt.AuthenticationCallback() {
+                        @Override
+                        public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                            JSObject ret = new JSObject();
+                            ret.put("verified", true);
+                            call.resolve(ret);
+                        }
+
+                        @Override
+                        public void onAuthenticationError(int errorCode, CharSequence errString) {
+                            if (errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+                                || errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                                || errorCode == 13) {
+                                call.reject(errString != null ? errString.toString() : "Authentication cancelled");
+                                return;
+                            }
+                            launchConfirmDeviceCredential(call, km, title, subtitle);
+                        }
+
+                        @Override
+                        public void onAuthenticationFailed() {
+                            // System prompt handles retry feedback
+                        }
+                    });
+                } catch (Exception e) {
+                    launchConfirmDeviceCredential(call, km, title, subtitle);
+                }
+            });
+        } else {
+            launchConfirmDeviceCredential(call, km, title, subtitle);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void launchConfirmDeviceCredential(PluginCall call, KeyguardManager km, String title, String subtitle) {
+        try {
+            Intent intent = km.createConfirmDeviceCredentialIntent(title, subtitle);
+            if (intent != null) {
+                startActivityForResult(call, intent, "handleDeviceCredentialResult");
+            } else {
+                call.reject("Device lock screen prompt unavailable.");
+            }
+        } catch (Exception e) {
+            call.reject("Device unlock failed: " + e.getMessage());
+        }
+    }
+
+    @ActivityCallback
+    private void handleDeviceCredentialResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() == Activity.RESULT_OK) {
+            JSObject ret = new JSObject();
+            ret.put("verified", true);
+            call.resolve(ret);
+        } else {
+            call.reject("Authentication cancelled");
+        }
+    }
+
+
+    @PluginMethod
+    public void getAuthTokenCookie(PluginCall call) {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.flush();
+            String cookieHeader = cm.getCookie("https://services.gst.gov.in");
+            String token = null;
+            if (cookieHeader != null) {
+                for (String part : cookieHeader.split(";")) {
+                    String trimmed = part.trim();
+                    if (trimmed.startsWith("AuthToken=")) {
+                        String val = trimmed.substring("AuthToken=".length()).trim();
+                        if (!val.isEmpty() && !"deleted".equalsIgnoreCase(val)) {
+                            token = val;
+                        }
+                    }
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("token", token != null ? token : JSObject.NULL);
+            call.resolve(ret);
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("token", JSObject.NULL);
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void setAuthTokenCookie(PluginCall call) {
+        String token = call.getString("token");
+        if (token == null || token.isEmpty()) {
+            call.reject("Missing token");
+            return;
+        }
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            String cookieVal = "AuthToken=" + token + "; Path=/; Domain=.gst.gov.in; Secure";
+            cm.setCookie("https://services.gst.gov.in", cookieVal);
+            cm.setCookie("https://return.gst.gov.in", cookieVal);
+            cm.setCookie("https://www.gst.gov.in", cookieVal);
+            cm.flush();
+            JSObject ret = new JSObject();
+            ret.put("restored", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed to restore cookie: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void openPortalWebView(PluginCall call) {
+        String url = call.getString("url", "https://www.gst.gov.in/");
+        String titleText = call.getString("title", "GST Portal");
+
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Activity unavailable");
+            return;
+        }
+
+        activity.runOnUiThread(() -> {
+            try {
+                Dialog dialog = new Dialog(activity, android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+                dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+                Window dlgWindow = dialog.getWindow();
+                if (dlgWindow != null) {
+                    dlgWindow.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+                    dlgWindow.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+                    dlgWindow.setStatusBarColor(Color.parseColor("#0F172A"));
+                    dlgWindow.setNavigationBarColor(Color.WHITE);
+                    WindowCompat.setDecorFitsSystemWindows(dlgWindow, false);
+                    WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(dlgWindow, dlgWindow.getDecorView());
+                    if (controller != null) {
+                        controller.setAppearanceLightStatusBars(false);
+                        controller.setAppearanceLightNavigationBars(true);
+                    }
+                }
+
+                // Outer frame colored #0F172A so the status bar area blends cleanly into the toolbar
+                LinearLayout outerFrame = new LinearLayout(activity);
+                outerFrame.setOrientation(LinearLayout.VERTICAL);
+                outerFrame.setLayoutParams(new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                ));
+                outerFrame.setBackgroundColor(Color.parseColor("#0F172A"));
+
+                LinearLayout root = new LinearLayout(activity);
+                root.setOrientation(LinearLayout.VERTICAL);
+                root.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                ));
+                root.setBackgroundColor(Color.WHITE);
+
+                // Apply Android 15+ WindowInsets so status bar & gesture nav bar never overlap content
+                ViewCompat.setOnApplyWindowInsetsListener(outerFrame, (v, windowInsets) -> {
+                    int types = WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout();
+                    Insets insets = windowInsets.getInsets(types);
+                    v.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+                    return new WindowInsetsCompat.Builder(windowInsets)
+                        .setInsets(types, Insets.NONE)
+                        .build();
+                });
+
+                LinearLayout toolbar = new LinearLayout(activity);
+                toolbar.setOrientation(LinearLayout.HORIZONTAL);
+                toolbar.setGravity(Gravity.CENTER_VERTICAL);
+                toolbar.setBackgroundColor(Color.parseColor("#0F172A"));
+                int padH = dp(activity, 12);
+                int padV = dp(activity, 9);
+                toolbar.setPadding(padH, padV, padH, padV);
+
+                TextView titleView = new TextView(activity);
+                titleView.setText(titleText);
+                titleView.setTextColor(Color.WHITE);
+                titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                titleView.setSingleLine(true);
+                LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f
+                );
+                titleView.setLayoutParams(titleParams);
+
+                Button reloadBtn = new Button(activity);
+                reloadBtn.setText("Reload");
+                reloadBtn.setTextColor(Color.WHITE);
+                reloadBtn.setBackgroundColor(Color.parseColor("#1E293B"));
+                reloadBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(activity, 34)
+                );
+                btnParams.setMargins(0, 0, dp(activity, 8), 0);
+                reloadBtn.setLayoutParams(btnParams);
+
+                Button closeBtn = new Button(activity);
+                closeBtn.setText("Close");
+                closeBtn.setTextColor(Color.WHITE);
+                closeBtn.setBackgroundColor(Color.parseColor("#2563EB"));
+                closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                closeBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(activity, 34)
+                ));
+
+                toolbar.addView(titleView);
+                toolbar.addView(reloadBtn);
+                toolbar.addView(closeBtn);
+
+                ProgressBar progressBar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+                progressBar.setMax(100);
+                progressBar.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 3)
+                ));
+
+                WebView webView = new WebView(activity);
+                webView.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f
+                ));
+
+                CookieManager cookieManager = CookieManager.getInstance();
+                cookieManager.setAcceptCookie(true);
+                cookieManager.setAcceptThirdPartyCookies(webView, true);
+                cookieManager.flush();
+
+                WebSettings ws = webView.getSettings();
+                ws.setJavaScriptEnabled(true);
+                ws.setDomStorageEnabled(true);
+                ws.setSupportZoom(true);
+                ws.setBuiltInZoomControls(true);
+                ws.setDisplayZoomControls(false);
+                ws.setUseWideViewPort(true);
+                ws.setLoadWithOverviewMode(true);
+                // Match standard mobile Chrome UA (strip '; wv' WebView flag)
+                String defaultUa = ws.getUserAgentString();
+                if (defaultUa != null && defaultUa.contains("; wv")) {
+                    ws.setUserAgentString(defaultUa.replace("; wv", ""));
+                }
+
+                webView.setWebChromeClient(new WebChromeClient() {
+                    @Override
+                    public void onProgressChanged(WebView view, int newProgress) {
+                        progressBar.setProgress(newProgress);
+                        progressBar.setVisibility(newProgress >= 100 ? ProgressBar.GONE : ProgressBar.VISIBLE);
+                    }
+                });
+
+                webView.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                        return false;
+                    }
+
+                    @Override
+                    public void onPageFinished(WebView view, String loadedUrl) {
+                        CookieManager.getInstance().flush();
+                    }
+                });
+
+                reloadBtn.setOnClickListener(v -> webView.reload());
+                closeBtn.setOnClickListener(v -> {
+                    CookieManager.getInstance().flush();
+                    dialog.dismiss();
+                });
+
+                dialog.setOnKeyListener((d, keyCode, event) -> {
+                    if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
+                        if (webView.canGoBack()) {
+                            webView.goBack();
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+
+                dialog.setOnDismissListener(d -> {
+                    CookieManager.getInstance().flush();
+                    webView.destroy();
+                    JSObject ret = new JSObject();
+                    ret.put("closed", true);
+                    call.resolve(ret);
+                });
+
+                root.addView(toolbar);
+                root.addView(progressBar);
+                root.addView(webView);
+                outerFrame.addView(root);
+
+                dialog.setContentView(outerFrame);
+                dialog.show();
+                webView.loadUrl(url);
+            } catch (Exception e) {
+                call.reject("WebView launch failed: " + e.getMessage());
+            }
+        });
+    }
+
+
+    @PluginMethod
+    public void downloadAndInstallApk(PluginCall call) {
+        String downloadUrl = call.getString("url");
+        String rawName = call.getString("fileName", "GSTPulse-update.apk");
+        if (downloadUrl == null || downloadUrl.isEmpty()) {
+            call.reject("Missing APK download URL");
+            return;
+        }
+
+        Context context = getContext();
+        Activity activity = getActivity();
+        if (context == null || activity == null) {
+            call.reject("Activity unavailable");
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (!context.getPackageManager().canRequestPackageInstalls()) {
+                try {
+                    Intent permIntent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + context.getPackageName())
+                    );
+                    permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    context.startActivity(permIntent);
+                    JSObject ret = new JSObject();
+                    ret.put("needsPermission", true);
+                    call.resolve(ret);
+                } catch (Exception e) {
+                    call.reject("Cannot open install permission settings: " + e.getMessage());
+                }
+                return;
+            }
+        }
+
+        String safeName = rawName.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (!safeName.endsWith(".apk")) {
+            safeName = safeName + ".apk";
+        }
+        final String finalFileName = safeName;
+
+        Executors.newSingleThreadExecutor().execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                File updatesDir = new File(context.getCacheDir(), "updates");
+                if (!updatesDir.exists()) {
+                    updatesDir.mkdirs();
+                }
+                File apkFile = new File(updatesDir, finalFileName);
+                if (apkFile.exists()) {
+                    apkFile.delete();
+                }
+
+                URL url = new URL(downloadUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(60000);
+                conn.setRequestProperty("User-Agent", "GSTPulse-Updater");
+                conn.connect();
+
+                int code = conn.getResponseCode();
+                if (code >= 300 && code < 400) {
+                    String redirect = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    if (redirect != null && !redirect.isEmpty()) {
+                        conn = (HttpURLConnection) new URL(redirect).openConnection();
+                        conn.setConnectTimeout(20000);
+                        conn.setReadTimeout(60000);
+                        conn.setRequestProperty("User-Agent", "GSTPulse-Updater");
+                        conn.connect();
+                        code = conn.getResponseCode();
+                    }
+                }
+
+                if (code < 200 || code >= 300) {
+                    call.reject("Download failed (HTTP " + code + ")");
+                    return;
+                }
+
+                long totalBytes = conn.getContentLengthLong();
+                long downloadedBytes = 0;
+                int lastPct = -1;
+
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(apkFile)) {
+                    byte[] buf = new byte[8192];
+                    int len;
+                    while ((len = in.read(buf)) != -1) {
+                        out.write(buf, 0, len);
+                        downloadedBytes += len;
+                        if (totalBytes > 0) {
+                            int pct = (int) ((downloadedBytes * 100L) / totalBytes);
+                            if (pct != lastPct && (pct % 5 == 0 || pct == 100)) {
+                                lastPct = pct;
+                                JSObject prog = new JSObject();
+                                prog.put("progress", pct);
+                                prog.put("downloadedBytes", downloadedBytes);
+                                prog.put("totalBytes", totalBytes);
+                                notifyListeners("apkDownloadProgress", prog);
+                            }
+                        }
+                    }
+                    out.flush();
+                }
+
+                Uri apkUri = FileProvider.getUriForFile(
+                    context,
+                    context.getPackageName() + ".fileprovider",
+                    apkFile
+                );
+
+                Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(installIntent);
+
+                JSObject ret = new JSObject();
+                ret.put("started", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("APK update failed: " + e.getMessage());
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        });
+    }
+
+    private int dp(Context ctx, int val) {
+        return Math.round(TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            val,
+            ctx.getResources().getDisplayMetrics()
+        ));
+    }
+}

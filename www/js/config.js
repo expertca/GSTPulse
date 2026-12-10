@@ -1,0 +1,131 @@
+(function (global) {
+  'use strict';
+
+  const MONTHS_FY = [
+    { key: '04', num: 4, name: 'April', short: 'Apr', quarter: 'Q1', qRange: 'Apr-Jun', qEndMonth: '06' },
+    { key: '05', num: 5, name: 'May', short: 'May', quarter: 'Q1', qRange: 'Apr-Jun', qEndMonth: '06' },
+    { key: '06', num: 6, name: 'June', short: 'Jun', quarter: 'Q1', qRange: 'Apr-Jun', qEndMonth: '06' },
+    { key: '07', num: 7, name: 'July', short: 'Jul', quarter: 'Q2', qRange: 'Jul-Sep', qEndMonth: '09' },
+    { key: '08', num: 8, name: 'August', short: 'Aug', quarter: 'Q2', qRange: 'Jul-Sep', qEndMonth: '09' },
+    { key: '09', num: 9, name: 'September', short: 'Sep', quarter: 'Q2', qRange: 'Jul-Sep', qEndMonth: '09' },
+    { key: '10', num: 10, name: 'October', short: 'Oct', quarter: 'Q3', qRange: 'Oct-Dec', qEndMonth: '12' },
+    { key: '11', num: 11, name: 'November', short: 'Nov', quarter: 'Q3', qRange: 'Oct-Dec', qEndMonth: '12' },
+    { key: '12', num: 12, name: 'December', short: 'Dec', quarter: 'Q3', qRange: 'Oct-Dec', qEndMonth: '12' },
+    { key: '01', num: 1, name: 'January', short: 'Jan', quarter: 'Q4', qRange: 'Jan-Mar', qEndMonth: '03' },
+    { key: '02', num: 2, name: 'February', short: 'Feb', quarter: 'Q4', qRange: 'Jan-Mar', qEndMonth: '03' },
+    { key: '03', num: 3, name: 'March', short: 'Mar', quarter: 'Q4', qRange: 'Jan-Mar', qEndMonth: '03' },
+  ];
+
+  const QUARTERS = [
+    { key: 'Q1', label: 'Q1 (Apr-Jun)', range: 'Apr-Jun', startMonth: 4, endMonth: 6, endMonthKey: '06' },
+    { key: 'Q2', label: 'Q2 (Jul-Sep)', range: 'Jul-Sep', startMonth: 7, endMonth: 9, endMonthKey: '09' },
+    { key: 'Q3', label: 'Q3 (Oct-Dec)', range: 'Oct-Dec', startMonth: 10, endMonth: 12, endMonthKey: '12' },
+    { key: 'Q4', label: 'Q4 (Jan-Mar)', range: 'Jan-Mar', startMonth: 1, endMonth: 3, endMonthKey: '03' },
+  ];
+
+  const ARN_STAGE_MAP = {
+    NR_SUB: 'Application Submitted',
+    NR_CLR: 'Pending for Clarification (REG-03)',
+    NR_RSB: 'Clarification Submitted (REG-04)',
+    NR_ARS: 'Clarification Filed — Under Review',
+    NR_PFO: 'Pending for Order',
+    NR_OAR: 'Order Issued (Approved / Rejected)',
+    NR_APR: 'Approved & GSTIN Allotted',
+    NR_RJT: 'Application Rejected',
+    AM_SUB: 'Amendment Submitted',
+    AM_CLR: 'Amendment Clarification Sought',
+    AM_APR: 'Amendment Approved',
+    AM_RJT: 'Amendment Rejected',
+    CN_SUB: 'Cancellation Application Submitted',
+    CN_CLR: 'Cancellation Clarification Sought',
+    CN_APR: 'Registration Cancelled',
+    CN_RJT: 'Cancellation Rejected',
+    RV_SUB: 'Revocation Submitted',
+    RV_APR: 'Revocation Approved',
+    RF_SUB: 'Refund Application Submitted',
+    RF_APR: 'Refund Sanctioned',
+  };
+
+  // PAN-based GSTINs (Regular/Composition/PAN-TDS) & TAN-based TDS GSTINs (e.g. 29BLRG04086F1DW)
+  const GSTIN_REGEX = /^[0-9]{2}([A-Z]{5}[0-9]{4}|[A-Z]{4}[0-9]{5})[A-Z][1-9A-Z][A-Z0-9][0-9A-Z]$/;
+  const ARN_REGEX = /^[A-Z]{2}[0-9]{12}[A-Z0-9]{1}$/;
+
+  function getCurrentFY() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth() + 1;
+    return m >= 4 ? y : y - 1;
+  }
+
+  function getDefaultPeriod() {
+    const now = new Date();
+    let m = now.getMonth();
+    let y = now.getFullYear();
+    if (m === 0) {
+      m = 12;
+      y -= 1;
+    }
+    const fy = m >= 4 ? y : y - 1;
+    const monthKey = String(m).padStart(2, '0');
+    return { fy: String(fy), monthKey };
+  }
+
+  function getFYOptions() {
+    const curr = getCurrentFY();
+    const list = [];
+    for (let y = curr; y >= curr - 4; y--) {
+      list.push({ value: String(y), label: `${y}-${String(y + 1).slice(-2)}`, full: `${y}-${y + 1}` });
+    }
+    return list;
+  }
+
+  const DEFAULT_SETTINGS = {
+    transportMode: 'auto',
+    proxyBaseUrl: 'http://127.0.0.1:8787',
+    batchDelayMs: 650,
+    autoSyncOnAdd: true,
+    devUnlocked: false,
+    reminderSnoozedUntil: 0,
+    cachedImpdts: [],
+    githubRepo: 'expertca/GSTPulse',
+    autoCheckUpdates: true,
+    lastUpdateCheck: 0,
+  };
+
+  global.GSTConfig = {
+    APP_VERSION: '1.3.7',
+    ENDPOINTS: {
+      WWW_BASE: 'https://www.gst.gov.in',
+      SERVICES_BASE: 'https://services.gst.gov.in',
+      PUBLIC_BASE: 'https://publicservices.gst.gov.in',
+      RETURN_BASE: 'https://return.gst.gov.in',
+      CAPTCHA: '/services/captcha',
+      TAXPAYER_DETAILS: '/services/api/search/taxpayerDetails',
+      FILING_PREF: '/services/api/search/taxpayerProfileDetails',
+      DROPDOWN_FY: '/services/api/dropdownfinyear',
+      RETURN_DETAILS: '/services/api/search/taxpayerReturnDetails',
+      TRACK_ARN: '/publicservices/trackarn',
+      IMP_DATES: '/fomessage/impdts',
+      // Authenticated GST Portal Endpoints
+      AUTHENTICATE: '/services/authenticate',
+      USTATUS: '/services/api/ustatus',
+      AUTH_PROFILE_DETAIL: '/services/auth/profile/detail',
+      KEEPALIVE: '/services/auth/api/keepalive',
+      FILING_SNAPSHOT: '/returns/auth/api/filingsnapshot',
+      AUTH_RETURN_STATUS: '/returns/auth/api/returnstatus',
+      ITC_CASH_LEDGER: '/services/auth/api/dashboard/itcashldg',
+      AGG_TURNOVER: '/services/auth/api/dashboard/aggTurnOver',
+      PORTAL_DASHBOARD: 'https://www.gst.gov.in/',
+      PORTAL_CHANGE_PASS: 'https://www.gst.gov.in/',
+    },
+    MONTHS_FY,
+    QUARTERS,
+    ARN_STAGE_MAP,
+    GSTIN_REGEX,
+    ARN_REGEX,
+    DEFAULT_SETTINGS,
+    getCurrentFY,
+    getDefaultPeriod,
+    getFYOptions,
+  };
+})(window);

@@ -1,0 +1,391 @@
+(function (global) {
+  'use strict';
+
+  const db = new Dexie('GSTPulseDB_v1');
+
+  db.version(1).stores({
+    taxpayers: 'gstin, gstType, status, tradeName, updatedAt',
+    filingPrefs: 'id, gstin, fy',
+    returns: 'id, gstin, fy, [gstin+fy], returnType, periodKey',
+    arns: 'arn, status, arnDate, lastSynced, updatedAt',
+    settings: 'key',
+  });
+
+  db.version(2).stores({
+    taxpayers: 'gstin, gstType, status, tradeName, updatedAt',
+    filingPrefs: 'id, gstin, fy',
+    returns: 'id, gstin, fy, [gstin+fy], returnType, periodKey',
+    arns: 'arn, status, arnDate, lastSynced, updatedAt',
+    settings: 'key',
+  });
+
+  db.version(3).stores({
+    taxpayers: 'gstin, gstType, status, tradeName, updatedAt',
+    filingPrefs: 'id, gstin, fy',
+    returns: 'id, gstin, fy, [gstin+fy], returnType, periodKey',
+    arns: 'arn, status, arnDate, lastSynced, updatedAt',
+    authSnapshots: 'gstin, updatedAt',
+    settings: 'key',
+  });
+
+  async function getSettings() {
+    const rows = await db.settings.toArray();
+    const map = Object.assign({}, GSTConfig.DEFAULT_SETTINGS);
+    for (const r of rows) {
+      map[r.key] = r.value;
+    }
+    return map;
+  }
+
+  async function saveSetting(key, value) {
+    await db.settings.put({ key, value });
+  }
+
+  async function saveSettings(partial) {
+    const items = Object.entries(partial).map(([key, value]) => ({ key, value }));
+    await db.settings.bulkPut(items);
+  }
+
+  async function upsertTaxpayer(tp) {
+    const existing = await db.taxpayers.get(tp.gstin);
+    const base = Object.assign(
+      {
+        gstin: tp.gstin,
+        tradeName: '',
+        legalName: '',
+        alias: '',
+        gstType: 'REGULAR',
+        status: 'Active',
+        activeFrom: '',
+        cancelledOn: '',
+        einvoice: false,
+        constitution: '',
+        address: '',
+        contacted: null,
+        stj: '',
+        ctj: '',
+        availableFys: [],
+        portalUsername: '',
+        credStatus: 'NONE', // NONE | SAVED | WRONG_PASSWORD | EXPIRED
+        currFilingPref: '',
+        currFilingPrd: '',
+        lastSynced: null,
+        lastAuthSync: null,
+        syncError: '',
+      },
+      existing || {}
+    );
+
+    for (const [k, v] of Object.entries(tp)) {
+      if (v !== undefined) {
+        base[k] = v;
+      }
+    }
+
+    if (!base.tradeName) {
+      base.tradeName = base.legalName || base.gstin;
+    }
+    base.updatedAt = new Date().toISOString();
+
+    await db.taxpayers.put(base);
+    return base;
+  }
+
+  async function deleteTaxpayer(gstin) {
+    await db.transaction('rw', db.taxpayers, db.filingPrefs, db.returns, db.authSnapshots, async () => {
+      await db.taxpayers.delete(gstin);
+      await db.filingPrefs.where('gstin').equals(gstin).delete();
+      await db.returns.where('gstin').equals(gstin).delete();
+      await db.authSnapshots.delete(gstin);
+    });
+    if (global.GSTVault) {
+      await GSTVault.removePassword(gstin);
+    }
+  }
+
+  async function saveFilingPref(gstin, fy, prefsObj) {
+    const id = `${gstin}_${fy}`;
+    await db.filingPrefs.put({
+      id,
+      gstin,
+      fy: String(fy),
+      prefs: prefsObj,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  async function getFilingPrefsForFY(fy) {
+    const rows = await db.filingPrefs.where('fy').equals(String(fy)).toArray();
+    const map = {};
+    for (const r of rows) map[r.gstin] = r.prefs || {};
+    return map;
+  }
+
+  const SOURCE_RANK = { auth: 3, snapshot: 2, public: 1 };
+
+  // Non-destructive merge: preserves auth-verified status, dof, ARN & mof over public API syncs
+  async function mergeReturnsForFY(gstin, fy, normalizedRecords, options = {}) {
+    const fyStr = String(fy);
+    const pruneMissingFiled = Boolean(options.pruneMissingFiled);
+
+    await db.transaction('rw', db.returns, async () => {
+      const existingRows = await db.returns.where('[gstin+fy]').equals([gstin, fyStr]).toArray();
+      const existingMap = {};
+      for (const ex of existingRows) {
+        existingMap[ex.id] = ex;
+      }
+
+      const incomingIds = new Set();
+      const toPut = [];
+
+      for (const rec of normalizedRecords) {
+        incomingIds.add(rec.id);
+        const prev = existingMap[rec.id] || null;
+        const prevRank = prev ? (SOURCE_RANK[prev.source] || 1) : 0;
+        const incSource = rec.source || 'public';
+        const incRank = SOURCE_RANK[incSource] || 1;
+        const preserveAuth = Boolean(prev && prevRank > incRank && String(prev.status || '').toLowerCase() === 'filed');
+
+        const cleanArn = (prev && prev.arn && prev.arn !== 'NA' && preserveAuth)
+          ? prev.arn
+          : (rec.arn && rec.arn !== 'NA' ? rec.arn : ((prev && prev.arn) || ''));
+        const cleanMof = preserveAuth ? (prev.mof || rec.mof || '') : (rec.mof || (prev && prev.mof) || '');
+        const cleanDof = preserveAuth ? (prev.dof || rec.dof || '') : (rec.dof || (prev && prev.dof) || '');
+        const cleanDue = rec.dueDate || (prev && prev.dueDate) || '';
+
+        toPut.push({
+          id: rec.id,
+          gstin,
+          fy: fyStr,
+          returnType: rec.returnType,
+          periodKey: rec.periodKey,
+          taxp: rec.taxp || (prev && prev.taxp) || '',
+          dof: cleanDof,
+          dueDate: cleanDue,
+          arn: cleanArn,
+          mof: cleanMof,
+          status: preserveAuth ? prev.status : (rec.status || (prev && prev.status) || 'Filed'),
+          source: preserveAuth ? prev.source : (incSource || (prev && prev.source) || 'public'),
+        });
+      }
+
+      if (pruneMissingFiled) {
+        const staleIds = existingRows
+          .filter((r) => !incomingIds.has(r.id) && String(r.status || '').toLowerCase() === 'filed')
+          .map((r) => r.id);
+        if (staleIds.length) {
+          await db.returns.bulkDelete(staleIds);
+        }
+      }
+
+      if (toPut.length > 0) {
+        await db.returns.bulkPut(toPut);
+      }
+    });
+  }
+
+  async function getReturnsForFY(fy) {
+    return db.returns.where('fy').equals(String(fy)).toArray();
+  }
+
+  async function getReturnsByGstin(gstin, fy) {
+    if (fy) {
+      return db.returns.where('[gstin+fy]').equals([gstin, String(fy)]).toArray();
+    }
+    return db.returns.where('gstin').equals(gstin).toArray();
+  }
+
+  async function saveAuthSnapshot(gstin, partialData) {
+    const cleanGstin = String(gstin || '').trim().toUpperCase();
+    const existing = (await db.authSnapshots.get(cleanGstin)) || { gstin: cleanGstin };
+    const next = Object.assign({}, existing, partialData, {
+      gstin: cleanGstin,
+      updatedAt: new Date().toISOString(),
+    });
+    // Ledger balance is strictly a single current-balance object per GSTIN (never duplicated)
+    if (partialData && partialData.ledger && typeof partialData.ledger === 'object') {
+      next.ledger = Object.assign({}, partialData.ledger, {
+        syncedAt: new Date().toISOString(),
+      });
+    }
+    if (partialData && partialData.turnover && partialData.turnoverFy) {
+      next.turnoverByFy = Object.assign({}, existing.turnoverByFy || {}, {
+        [String(partialData.turnoverFy)]: partialData.turnover,
+      });
+    }
+    await db.authSnapshots.put(next);
+    return next;
+  }
+
+  async function getAuthSnapshot(gstin) {
+    return db.authSnapshots.get(gstin);
+  }
+
+  async function upsertArn(record) {
+    const existing = await db.arns.get(record.arn);
+    const merged = Object.assign(
+      {
+        arn: record.arn,
+        label: existing?.label || '',
+        status: 'Pending for Processing',
+        appType: 'GST Application',
+        arnDate: '',
+        authority: '',
+        gstin: '',
+        jurisdiction: '',
+        completedStages: [],
+        pendingStages: [],
+        lastSynced: null,
+        syncError: '',
+        updatedAt: new Date().toISOString(),
+      },
+      existing || {},
+      record,
+      { updatedAt: new Date().toISOString() }
+    );
+    await db.arns.put(merged);
+    return merged;
+  }
+
+  async function deleteArn(arn) {
+    await db.arns.delete(arn);
+  }
+
+  async function exportAllData() {
+    const [taxpayers, filingPrefs, returns, arns, authSnapshots, settings] = await Promise.all([
+      db.taxpayers.toArray(),
+      db.filingPrefs.toArray(),
+      db.returns.toArray(),
+      db.arns.toArray(),
+      db.authSnapshots.toArray(),
+      db.settings.toArray(),
+    ]);
+    return {
+      app: 'GSTPulse',
+      version: GSTConfig.APP_VERSION,
+      exportedAt: new Date().toISOString(),
+      data: { taxpayers, filingPrefs, returns, arns, authSnapshots, settings },
+    };
+  }
+
+  async function importAllData(payload, replaceExisting) {
+    if (!payload || !payload.data) {
+      throw new Error('Invalid GSTPulse backup file.');
+    }
+    const d = payload.data;
+    await db.transaction(
+      'rw',
+      db.taxpayers,
+      db.filingPrefs,
+      db.returns,
+      db.arns,
+      db.authSnapshots,
+      db.settings,
+      async () => {
+        if (replaceExisting) {
+          await Promise.all([
+            db.taxpayers.clear(),
+            db.filingPrefs.clear(),
+            db.returns.clear(),
+            db.arns.clear(),
+            db.authSnapshots.clear(),
+          ]);
+        }
+        if (Array.isArray(d.taxpayers) && d.taxpayers.length) await db.taxpayers.bulkPut(d.taxpayers);
+        if (Array.isArray(d.filingPrefs) && d.filingPrefs.length) await db.filingPrefs.bulkPut(d.filingPrefs);
+        if (Array.isArray(d.returns) && d.returns.length) await db.returns.bulkPut(d.returns);
+        if (Array.isArray(d.arns) && d.arns.length) await db.arns.bulkPut(d.arns);
+        if (Array.isArray(d.authSnapshots) && d.authSnapshots.length) await db.authSnapshots.bulkPut(d.authSnapshots);
+        if (Array.isArray(d.settings) && d.settings.length) await db.settings.bulkPut(d.settings);
+      }
+    );
+  }
+
+  async function clearAllData() {
+    await db.transaction('rw', db.taxpayers, db.filingPrefs, db.returns, db.arns, db.authSnapshots, async () => {
+      await Promise.all([
+        db.taxpayers.clear(),
+        db.filingPrefs.clear(),
+        db.returns.clear(),
+        db.arns.clear(),
+        db.authSnapshots.clear(),
+      ]);
+    });
+  }
+
+  async function seedDemoData() {
+    const fy = String(GSTConfig.getCurrentFY());
+    const taxpayers = [
+      {
+        gstin: '29AABCA1234F1Z5',
+        tradeName: 'Axiom Marketing',
+        legalName: 'Axiom Marketing Partnership',
+        gstType: 'REGULAR',
+        status: 'Active',
+        activeFrom: '2017-07-01',
+        cancelledOn: '',
+        einvoice: true,
+        lastSynced: new Date().toISOString(),
+      },
+      {
+        gstin: '29GKJPR0459B1ZX',
+        tradeName: 'Kudradka Traders',
+        legalName: 'Kudradka Enterprises',
+        gstType: 'REGULAR',
+        status: 'Active',
+        activeFrom: `${fy}-08-12`,
+        cancelledOn: '',
+        einvoice: false,
+        lastSynced: new Date().toISOString(),
+      },
+      {
+        gstin: '29AALPV5521H1Z9',
+        tradeName: 'A1 Mobile World',
+        legalName: 'Vidyadhar Rao',
+        gstType: 'COMPOSITION',
+        status: 'Active',
+        activeFrom: '2018-04-05',
+        cancelledOn: '',
+        einvoice: false,
+        lastSynced: new Date().toISOString(),
+      },
+      {
+        gstin: '29BLRG04086F1DW',
+        tradeName: 'Grama Panchayat Rayee',
+        legalName: 'Grama Panchayat Office',
+        gstType: 'TDS',
+        status: 'Active',
+        activeFrom: '2018-02-10',
+        cancelledOn: '',
+        einvoice: false,
+        lastSynced: new Date().toISOString(),
+      },
+    ];
+
+    await db.taxpayers.bulkPut(taxpayers);
+    await saveFilingPref('29AABCA1234F1Z5', fy, { Q1: 'M', Q2: 'M', Q3: 'M', Q4: 'M' });
+    await saveFilingPref('29GKJPR0459B1ZX', fy, { Q1: 'Q', Q2: 'Q', Q3: 'Q', Q4: 'Q' });
+  }
+
+  global.GSTDB = {
+    db,
+    getSettings,
+    saveSetting,
+    saveSettings,
+    upsertTaxpayer,
+    deleteTaxpayer,
+    saveFilingPref,
+    getFilingPrefsForFY,
+    mergeReturnsForFY,
+    getReturnsForFY,
+    getReturnsByGstin,
+    saveAuthSnapshot,
+    getAuthSnapshot,
+    upsertArn,
+    deleteArn,
+    exportAllData,
+    importAllData,
+    clearAllData,
+    seedDemoData,
+  };
+})(window);

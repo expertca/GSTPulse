@@ -1,0 +1,83 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Read app version from package.json
+        id: meta
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Prepare signing keystore for consistent in-place updates
+        run: |
+          mkdir -p ~/.android
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > ~/.android/debug.keystore
+          elif [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkey -v -keystore ~/.android/debug.keystore               -storepass android -alias androiddebugkey -keypass android               -keyalg RSA -keysize 2048 -validity 10000               -dname "CN=GSTPulse,OU=Mobile,O=ExpertCA,L=Mangalore,S=Karnataka,C=IN"
+          fi
+
+      - name: Add Android, Sync Metadata/Icons & Web Assets
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npm run sync
+
+      - name: Build Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Prepare Release APK Asset
+        run: |
+          mkdir -p dist
+          cp "android/app/build/outputs/apk/debug/GSTPulse-v${{ steps.meta.outputs.version }}-debug.apk"              "dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk"
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GSTPulse-v${{ steps.meta.outputs.version }}-apk
+          path: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.meta.outputs.version }}
+          name: GSTPulse v${{ steps.meta.outputs.version }}
+          body: |
+            ### GSTPulse v${{ steps.meta.outputs.version }}
+            - Install or update directly in place on Android (`GSTPulse-v${{ steps.meta.outputs.version }}.apk`).
+            - In-app updater checks `expertca/GSTPulse` releases automatically.
+          files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
+          generate_release_notes: true

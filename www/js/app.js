@@ -1,0 +1,2356 @@
+(function (global) {
+  'use strict';
+
+  const defPeriod = GSTConfig.getDefaultPeriod();
+
+  const AppState = {
+    tab: 'tracker',
+    fy: defPeriod.fy,
+    monthKey: defPeriod.monthKey,
+    kpiFilter: 'ALL',
+    typeFilter: 'ALL',
+    search: '',
+    arnFilter: 'ALL',
+    arnSearch: '',
+    matrixReturnType: 'GSTR1',
+    selectMode: false,
+    selectedGstins: new Set(),
+    selectedArns: new Set(),
+    settings: Object.assign({}, GSTConfig.DEFAULT_SETTINGS),
+    taxpayers: [],
+    prefsMap: {},
+    returns: [],
+    retIndex: {},
+    arns: [],
+    evaluations: [],
+    kpis: { all: 0, active: 0, filed: 0, pending: 0, overdue: 0 },
+    activeSession: null, // { gstin, bname, utype, regType, Llogin }
+  };
+
+  let verTapCount = 0;
+  let keepAliveTimer = null;
+
+  async function loadData() {
+    AppState.settings = await GSTDB.getSettings();
+    const [taxpayers, prefsMap, returns, rawArns] = await Promise.all([
+      GSTDB.db.taxpayers.toArray(),
+      GSTDB.getFilingPrefsForFY(AppState.fy),
+      GSTDB.getReturnsForFY(AppState.fy),
+      GSTDB.db.arns.toArray(),
+    ]);
+
+    taxpayers.sort((a, b) => (a.alias || a.tradeName || '').localeCompare(b.alias || b.tradeName || ''));
+    rawArns.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+
+    AppState.taxpayers = taxpayers;
+    AppState.prefsMap = prefsMap;
+    AppState.returns = returns;
+    AppState.arns = rawArns;
+
+    if (Array.isArray(AppState.settings.cachedImpdts) && AppState.settings.cachedImpdts.length > 0) {
+      GSTEngine.setImportantDates(AppState.settings.cachedImpdts);
+    }
+
+    const retIndex = GSTEngine.indexReturns(returns);
+    AppState.retIndex = retIndex;
+    AppState.evaluations = taxpayers.map((tp) =>
+      GSTEngine.evaluateTaxpayerPeriod(tp, AppState.fy, AppState.monthKey, prefsMap[tp.gstin], retIndex)
+    );
+    AppState.kpis = GSTEngine.computeKPIs(AppState.evaluations);
+  }
+
+  function startSessionKeepAlive() {
+    if (keepAliveTimer) clearInterval(keepAliveTimer);
+    keepAliveTimer = setInterval(async () => {
+      if (!AppState.activeSession) return;
+      const alive = await GSTApi.keepAliveSession(AppState.settings);
+      if (!alive) {
+        if (AppState.activeSession.gstin) {
+          await GSTVault.clearSessionToken(AppState.activeSession.gstin);
+        }
+        AppState.activeSession = null;
+        render();
+      }
+    }, 4 * 60 * 1000);
+  }
+
+  async function ensureValidPortalSession(targetGstin = '') {
+    const cleanTarget = String(targetGstin || '').trim().toUpperCase();
+
+    // 1. Check live CookieManager session via /services/api/ustatus
+    const directCheck = await GSTApi.checkUserStatus(AppState.settings);
+    if (directCheck.loggedIn && directCheck.profile) {
+      const liveGstin = String(directCheck.profile.gstin || '').trim().toUpperCase();
+      if (!cleanTarget || liveGstin === cleanTarget) {
+        AppState.activeSession = directCheck.profile;
+        await GSTVault.cacheSessionToken(liveGstin);
+        startSessionKeepAlive();
+        return { valid: true, profile: directCheck.profile };
+      }
+    }
+
+    // 2. If not active in CookieManager, try restoring cached encrypted AuthToken for targetGstin
+    if (cleanTarget) {
+      const restored = await GSTVault.restoreCachedSessionToken(cleanTarget);
+      if (restored) {
+        const recheck = await GSTApi.checkUserStatus(AppState.settings);
+        if (
+          recheck.loggedIn &&
+          recheck.profile &&
+          String(recheck.profile.gstin || '').trim().toUpperCase() === cleanTarget
+        ) {
+          AppState.activeSession = recheck.profile;
+          await GSTVault.cacheSessionToken(cleanTarget);
+          startSessionKeepAlive();
+          return { valid: true, profile: recheck.profile };
+        }
+        await GSTVault.clearSessionToken(cleanTarget);
+      }
+    }
+
+    return { valid: false, profile: null };
+  }
+
+  function renderHeader() {
+    const effMode = GSTHttp.resolveEffectiveMode(AppState.settings);
+    const modeEl = document.getElementById('mode-indicator');
+    if (modeEl) {
+      if (AppState.activeSession) {
+        modeEl.innerHTML = `<span class="mode-dot live"></span><span>Session: ${GSTUI.esc(AppState.activeSession.gstin)}</span>`;
+      } else if (effMode === 'proxy') {
+        modeEl.innerHTML = '<span class="mode-dot proxy"></span><span>Local Proxy</span>';
+      } else if (effMode === 'demo') {
+        modeEl.innerHTML = '<span class="mode-dot demo"></span><span>Demo Mode</span>';
+      } else {
+        modeEl.textContent = 'GST Return & ARN Tracker';
+      }
+    }
+
+    const actions = document.getElementById('topbar-actions');
+    if (AppState.tab === 'tracker' || AppState.tab === 'arn') {
+      actions.innerHTML = `
+        <button type="button" class="hdr-btn ${AppState.selectMode ? 'active' : ''}" id="btn-toggle-select">
+          ${GSTUI.ICONS.checkSquare} ${AppState.selectMode ? 'Done' : 'Select'}
+        </button>
+        <button type="button" class="hdr-btn primary" id="btn-header-sync">
+          ${GSTUI.ICONS.refresh} Sync
+        </button>
+      `;
+      document.getElementById('btn-toggle-select').onclick = () => {
+        AppState.selectMode = !AppState.selectMode;
+        AppState.selectedGstins.clear();
+        AppState.selectedArns.clear();
+        render();
+      };
+      document.getElementById('btn-header-sync').onclick = () => openBatchSyncSheet();
+    } else {
+      actions.innerHTML = '';
+    }
+  }
+
+  function renderFloatingControls() {
+    const fab = document.getElementById('fab-btn');
+    const batchBar = document.getElementById('batch-bar');
+
+    if (AppState.selectMode && (AppState.tab === 'tracker' || AppState.tab === 'arn')) {
+      fab.classList.add('hidden');
+      batchBar.classList.remove('hidden');
+      const count = AppState.tab === 'tracker' ? AppState.selectedGstins.size : AppState.selectedArns.size;
+      batchBar.innerHTML = `
+        <span style="font-size:12.5px; font-weight:700" class="tabular">${count} selected</span>
+        <div class="batch-bar-actions">
+          <button type="button" class="batch-btn" id="batch-select-all">All</button>
+          <button type="button" class="batch-btn primary" id="batch-sync-sel" ${count === 0 ? 'disabled' : ''}>${GSTUI.ICONS.refresh} Sync</button>
+          <button type="button" class="batch-btn danger" id="batch-del-sel" ${count === 0 ? 'disabled' : ''}>${GSTUI.ICONS.trash}</button>
+        </div>
+      `;
+      document.getElementById('batch-select-all').onclick = toggleSelectAll;
+      document.getElementById('batch-sync-sel').onclick = syncSelectedItems;
+      document.getElementById('batch-del-sel').onclick = deleteSelectedItems;
+      return;
+    }
+
+    batchBar.classList.add('hidden');
+    if (AppState.tab === 'tracker') {
+      fab.classList.remove('hidden');
+      fab.innerHTML = `${GSTUI.ICONS.plus} Add GSTIN`;
+      fab.onclick = () => openAddGstinSheet();
+    } else if (AppState.tab === 'arn') {
+      fab.classList.remove('hidden');
+      fab.innerHTML = `${GSTUI.ICONS.plus} Track ARN`;
+      fab.onclick = () => openAddArnSheet();
+    } else {
+      fab.classList.add('hidden');
+    }
+  }
+
+  function renderNav() {
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tab === AppState.tab);
+    });
+  }
+
+  function render() {
+    const shell = document.querySelector('.app-shell');
+    if (shell) {
+      shell.classList.toggle('matrix-mode', AppState.tab === 'matrix');
+    }
+    renderHeader();
+    renderNav();
+    renderFloatingControls();
+
+    const main = document.getElementById('main-view');
+    if (AppState.tab === 'tracker') {
+      main.innerHTML = GSTUI.renderTrackerView(AppState);
+      bindTrackerInputs();
+    } else if (AppState.tab === 'arn') {
+      main.innerHTML = GSTUI.renderArnView(AppState);
+      bindArnInputs();
+    } else if (AppState.tab === 'matrix') {
+      main.innerHTML = GSTUI.renderMatrixView(AppState);
+    } else {
+      main.innerHTML = GSTUI.renderSettingsView({
+        settings: AppState.settings,
+        activeSession: AppState.activeSession,
+        stats: {
+          clients: AppState.taxpayers.length,
+          arns: AppState.arns.length,
+          returns: AppState.returns.length,
+        },
+      });
+      bindSettingsInputs();
+    }
+  }
+
+  function bindTrackerInputs() {
+    const search = document.getElementById('tracker-search');
+    const btnPrev = document.getElementById('btn-prev-month');
+    const btnNext = document.getElementById('btn-next-month');
+    if (btnPrev) btnPrev.onclick = () => stepPeriod(-1);
+    if (btnNext) btnNext.onclick = () => stepPeriod(1);
+
+    if (search) {
+      search.oninput = (e) => {
+        AppState.search = e.target.value;
+        const pos = e.target.selectionStart;
+        render();
+        const el = document.getElementById('tracker-search');
+        if (el) {
+          el.focus();
+          el.setSelectionRange(pos, pos);
+        }
+      };
+    }
+  }
+
+  function bindArnInputs() {
+    const search = document.getElementById('arn-search');
+    if (search) {
+      search.oninput = (e) => {
+        AppState.arnSearch = e.target.value;
+        const pos = e.target.selectionStart;
+        render();
+        const el = document.getElementById('arn-search');
+        if (el) {
+          el.focus();
+          el.setSelectionRange(pos, pos);
+        }
+      };
+    }
+  }
+
+  function bindSettingsInputs() {
+    const delaySlider = document.getElementById('set-delay');
+    const delayLabel = document.getElementById('delay-label');
+    if (delaySlider && delayLabel) {
+      delaySlider.oninput = () => {
+        delayLabel.textContent = `${delaySlider.value} ms`;
+      };
+    }
+    const importInput = document.getElementById('import-json-input');
+    if (importInput) {
+      importInput.onchange = handleImportFile;
+    }
+    const verTap = document.getElementById('about-ver-tap');
+    if (verTap) {
+      verTap.onclick = async () => {
+        verTapCount++;
+        if (verTapCount >= 5) {
+          verTapCount = 0;
+          const next = !AppState.settings.devUnlocked;
+          await GSTDB.saveSetting('devUnlocked', next);
+          await loadData();
+          render();
+          GSTUI.toast(next ? 'Developer options unlocked.' : 'Developer options hidden.', 'info');
+        }
+      };
+    }
+  }
+
+  // ------------------ CUSTOM BOTTOM-SHEET PICKERS (NO NATIVE <SELECT>) ------------------
+  function openFyPickerSheet() {
+    const options = GSTConfig.getFYOptions();
+    GSTUI.openSheet(
+      'Select Financial Year',
+      `
+        <div class="option-list">
+          ${options
+            .map(
+              (o) => `
+              <button type="button" class="option-row ${o.value === AppState.fy ? 'active' : ''}" data-pick-fy="${o.value}">
+                <span>FY ${GSTUI.esc(o.full)}</span>
+                <span>${o.value === AppState.fy ? '✓' : ''}</span>
+              </button>
+            `
+            )
+            .join('')}
+        </div>
+      `
+    );
+    document.querySelectorAll('[data-pick-fy]').forEach((btn) => {
+      btn.onclick = async () => {
+        AppState.fy = btn.dataset.pickFy;
+        GSTUI.closeSheet();
+        await loadData();
+        render();
+      };
+    });
+  }
+
+  function openMonthPickerSheet() {
+    const groupsHtml = GSTConfig.QUARTERS.map((q) => {
+      const months = GSTConfig.MONTHS_FY.filter((m) => m.quarter === q.key);
+      return `
+        <div class="q-grid-block">
+          <div class="q-grid-label">${GSTUI.esc(q.label)}</div>
+          <div class="m-grid-3">
+            ${months
+              .map((m) => {
+                const yr = GSTEngine.calendarYearFor(AppState.fy, m.num);
+                const isAct = m.key === AppState.monthKey;
+                return `
+                  <button type="button" class="m-tile ${isAct ? 'active' : ''}" data-pick-month="${m.key}">
+                    ${GSTUI.esc(m.short)} ${yr}
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    GSTUI.openSheet(
+      `Select Return Period (FY ${AppState.fy}-${String(Number(AppState.fy) + 1).slice(-2)})`,
+      groupsHtml
+    );
+
+    document.querySelectorAll('[data-pick-month]').forEach((btn) => {
+      btn.onclick = async () => {
+        AppState.monthKey = btn.dataset.pickMonth;
+        GSTUI.closeSheet();
+        await loadData();
+        render();
+      };
+    });
+  }
+
+  async function stepPeriod(delta) {
+    const idx = GSTConfig.MONTHS_FY.findIndex((m) => m.key === AppState.monthKey);
+    const nextIdx = idx + delta;
+    if (nextIdx >= 0 && nextIdx < GSTConfig.MONTHS_FY.length) {
+      AppState.monthKey = GSTConfig.MONTHS_FY[nextIdx].key;
+    } else if (nextIdx < 0) {
+      AppState.fy = String(Number(AppState.fy) - 1);
+      AppState.monthKey = '03';
+    } else {
+      AppState.fy = String(Number(AppState.fy) + 1);
+      AppState.monthKey = '04';
+    }
+    await loadData();
+    render();
+  }
+
+  function toggleSelectAll() {
+    if (AppState.tab === 'tracker') {
+      if (AppState.selectedGstins.size === AppState.taxpayers.length) {
+        AppState.selectedGstins.clear();
+      } else {
+        AppState.taxpayers.forEach((t) => AppState.selectedGstins.add(t.gstin));
+      }
+    } else if (AppState.tab === 'arn') {
+      if (AppState.selectedArns.size === AppState.arns.length) {
+        AppState.selectedArns.clear();
+      } else {
+        AppState.arns.forEach((a) => AppState.selectedArns.add(a.arn));
+      }
+    }
+    render();
+  }
+
+  async function syncSelectedItems() {
+    if (AppState.tab === 'tracker') {
+      const list = AppState.taxpayers.filter((t) => AppState.selectedGstins.has(t.gstin));
+      AppState.selectMode = false;
+      AppState.selectedGstins.clear();
+      render();
+      await runTaxpayerBatchSync(list);
+    } else if (AppState.tab === 'arn') {
+      const list = AppState.arns.filter((a) => AppState.selectedArns.has(a.arn));
+      AppState.selectMode = false;
+      AppState.selectedArns.clear();
+      render();
+      await runArnBatchSync(list, { ignoreTerminal: true });
+    }
+  }
+
+  async function deleteSelectedItems() {
+    const isTracker = AppState.tab === 'tracker';
+    const count = isTracker ? AppState.selectedGstins.size : AppState.selectedArns.size;
+    const ok = await GSTUI.confirmDialog({
+      title: `Delete ${count} item${count > 1 ? 's' : ''}?`,
+      message: isTracker
+        ? 'Selected taxpayers and their locally cached return statuses will be removed.'
+        : 'Selected ARN applications will be removed from your tracker.',
+      confirmText: 'Delete',
+      danger: true,
+    });
+    if (!ok) return;
+    if (isTracker) {
+      for (const g of AppState.selectedGstins) await GSTDB.deleteTaxpayer(g);
+      AppState.selectedGstins.clear();
+    } else {
+      for (const a of AppState.selectedArns) await GSTDB.deleteArn(a);
+      AppState.selectedArns.clear();
+    }
+    AppState.selectMode = false;
+    await loadData();
+    render();
+    GSTUI.toast(`Deleted ${count} item(s).`, 'success');
+  }
+
+  async function runTaxpayerBatchSync(list) {
+    if (!list.length) {
+      GSTUI.toast('No applicable clients to sync.', 'warning');
+      return;
+    }
+    try {
+      const res = await GSTSync.syncTaxpayersBatch(list, AppState.fy, AppState.settings, (p) => {
+        GSTUI.renderSyncBanner(p);
+      });
+      await loadData();
+      render();
+      if (res.cancelled) {
+        GSTUI.toast(`Sync stopped (${res.succeeded} synced).`, 'warning');
+      } else if (res.failed > 0) {
+        GSTUI.toast(`Synced ${res.succeeded}, failed ${res.failed}.`, 'warning');
+      } else {
+        GSTUI.toast(
+          `Synced ${res.succeeded} client(s) for FY ${AppState.fy}-${String(Number(AppState.fy) + 1).slice(-2)}.`,
+          'success'
+        );
+      }
+    } catch (err) {
+      GSTUI.toast(err.message || 'Sync error', 'error');
+    }
+  }
+
+  async function runArnBatchSync(list, options = { ignoreTerminal: true }) {
+    if (!list.length) {
+      GSTUI.toast('No active ARNs to sync.', 'warning');
+      return;
+    }
+    try {
+      const res = await GSTSync.syncArnsBatch(
+        list,
+        AppState.settings,
+        (p) => {
+          GSTUI.renderSyncBanner(p);
+        },
+        options
+      );
+      await loadData();
+      render();
+      if (res.succeeded === 0 && res.failed === 0 && res.skipped > 0) {
+        GSTUI.toast(`All ${res.skipped} ARN(s) are already Approved/Rejected.`, 'info');
+      } else if (res.cancelled) {
+        GSTUI.toast(`ARN sync stopped (${res.succeeded} updated).`, 'warning');
+      } else if (res.failed > 0) {
+        GSTUI.toast(`Updated ${res.succeeded} ARN(s), ${res.failed} timed out/failed.`, 'warning');
+      } else {
+        const skipNote = res.skipped > 0 ? ` (${res.skipped} completed skipped)` : '';
+        GSTUI.toast(`Updated ${res.succeeded} ARN(s)${skipNote}.`, 'success');
+      }
+    } catch (err) {
+      GSTUI.toast(err.message || 'ARN sync error', 'error');
+    }
+  }
+
+  function openBatchSyncSheet() {
+    if (AppState.tab === 'arn') {
+      const activeArns = AppState.arns.filter((a) => !GSTEngine.isArnTerminal(a));
+      const terminalCount = AppState.arns.length - activeArns.length;
+      GSTUI.openSheet(
+        'Batch Track ARNs',
+        `
+          <p style="margin:0 0 12px; font-size:13px; color:var(--text-secondary)">
+            Already Approved or Rejected ARNs (${terminalCount}) are ignored automatically during batch checks.
+          </p>
+          <button type="button" class="btn btn-primary btn-full" id="bs-arn-active" ${activeArns.length === 0 ? 'disabled' : ''}>
+            Sync Active ARNs (${activeArns.length})
+          </button>
+        `
+      );
+      document.getElementById('bs-arn-active').onclick = () => {
+        GSTUI.closeSheet();
+        runArnBatchSync(activeArns, { ignoreTerminal: true });
+      };
+      return;
+    }
+
+    const activePending = AppState.evaluations
+      .filter((ev) => ev.overall === 'PENDING' || ev.overall === 'OVERDUE')
+      .map((ev) => ev.taxpayer);
+    const allApplicable = AppState.evaluations.filter((ev) => ev.overall !== 'NA').map((ev) => ev.taxpayer);
+
+    GSTUI.openSheet(
+      `Batch Sync Returns (FY ${AppState.fy}-${String(Number(AppState.fy) + 1).slice(-2)})`,
+      `
+        <p style="margin:0 0 12px; font-size:13px; color:var(--text-secondary)">
+          Skips clients where this period is N/A. Sequential throttle: ${AppState.settings.batchDelayMs}ms per GSTIN.
+        </p>
+        <div style="display:flex; flex-direction:column; gap:8px">
+          <button type="button" class="btn btn-primary btn-full" id="bs-pending">Sync Pending &amp; Overdue (${activePending.length})</button>
+          <button type="button" class="btn btn-full" id="bs-applicable">Sync All Applicable Clients (${allApplicable.length})</button>
+          <button type="button" class="btn btn-full" id="bs-all">Sync Every Client (${AppState.taxpayers.length})</button>
+        </div>
+      `
+    );
+    document.getElementById('bs-pending').onclick = () => {
+      GSTUI.closeSheet();
+      runTaxpayerBatchSync(activePending);
+    };
+    document.getElementById('bs-applicable').onclick = () => {
+      GSTUI.closeSheet();
+      runTaxpayerBatchSync(allApplicable);
+    };
+    document.getElementById('bs-all').onclick = () => {
+      GSTUI.closeSheet();
+      runTaxpayerBatchSync(AppState.taxpayers);
+    };
+  }
+
+  // ------------------ ADD GSTIN SHEET (Portal Login Default + Optional Public Lookup / Quick Add) ------------------
+  function openAddGstinSheet(prefillGstin = '', prefillName = '') {
+    let fetchedProfile = null;
+    let quickGstType = 'REGULAR';
+
+    GSTUI.openSheet(
+      'Add Taxpayer',
+      `
+        <div class="seg-tabs-3">
+          <button type="button" class="seg-tab active" id="tab-add-login">Portal Login</button>
+          <button type="button" class="seg-tab" id="tab-add-live">Public Lookup</button>
+          <button type="button" class="seg-tab" id="tab-add-quick">Quick Add</button>
+        </div>
+
+        <div id="pane-login">
+          <div class="field">
+            <label for="al-user">GST Portal Username *</label>
+            <input type="text" class="input mono" id="al-user" placeholder="Enter GST portal username" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="al-pass">GST Portal Password *</label>
+            <input type="password" class="input" id="al-pass" placeholder="Saved encrypted in Android Keystore" autocomplete="new-password" />
+          </div>
+          <div class="btn-grid">
+            <div class="field">
+              <label for="al-alias">Nickname / Alias</label>
+              <input type="text" class="input" id="al-alias" value="${GSTUI.esc(prefillName)}" placeholder="Optional label" />
+            </div>
+            <div class="field">
+              <label for="al-gstin">GSTIN (Auto-detected)</label>
+              <input type="text" class="input mono" id="al-gstin" maxlength="15" value="${GSTUI.esc(prefillGstin)}" placeholder="Optional" style="text-transform:uppercase" />
+            </div>
+          </div>
+          <div class="field">
+            <label>Login Captcha *</label>
+            <div class="captcha-row">
+              <div class="captcha-img-wrap" id="al-captcha-box"><span style="font-size:11.5px; color:var(--text-muted)">Loading...</span></div>
+              <button type="button" class="btn btn-sm" id="btn-al-reload-cap">${GSTUI.ICONS.refresh} Refresh</button>
+            </div>
+            <input type="text" class="input mono" id="al-captcha" maxlength="8" inputmode="numeric" placeholder="Enter 6-digit captcha" />
+          </div>
+          <div id="al-status-msg" style="font-size:12.5px; margin-bottom:8px"></div>
+          <button type="button" class="btn btn-primary btn-full" id="btn-save-login-add">Login, Save &amp; Sync Client</button>
+        </div>
+
+        <div id="pane-live" class="hidden">
+          <div class="field">
+            <label for="live-gstin">15-Character GSTIN</label>
+            <input type="text" class="input mono" id="live-gstin" maxlength="15" value="${GSTUI.esc(prefillGstin)}" placeholder="e.g. 29GKJPR0459B1ZX" style="text-transform:uppercase" />
+          </div>
+          <div class="field">
+            <label>GST Portal Captcha</label>
+            <div class="captcha-row">
+              <div class="captcha-img-wrap" id="captcha-box"><span style="font-size:11.5px; color:var(--text-muted)">Loading...</span></div>
+              <button type="button" class="btn btn-sm" id="btn-reload-captcha">${GSTUI.ICONS.refresh} Refresh</button>
+            </div>
+            <div class="input-row">
+              <input type="text" class="input mono" id="live-captcha" maxlength="8" inputmode="numeric" placeholder="Enter 6-digit captcha" />
+              <button type="button" class="btn btn-primary" id="btn-fetch-tp">Fetch</button>
+            </div>
+          </div>
+          <div id="live-preview"></div>
+        </div>
+
+        <div id="pane-quick" class="hidden">
+          <div class="field">
+            <label for="q-gstin">15-Character GSTIN *</label>
+            <input type="text" class="input mono" id="q-gstin" maxlength="15" value="${GSTUI.esc(prefillGstin)}" placeholder="e.g. 29GKJPR0459B1ZX" style="text-transform:uppercase" />
+          </div>
+          <div class="field">
+            <label for="q-name">Trade / Client Name *</label>
+            <input type="text" class="input" id="q-name" value="${GSTUI.esc(prefillName)}" placeholder="Client display name" />
+          </div>
+          <div class="field">
+            <label>GST Taxpayer Type</label>
+            <div class="type-cards-3" id="q-type-cards">
+              <button type="button" class="type-choice active" data-qtype="REGULAR">
+                <span class="type-choice-title">Regular</span>
+                <span class="type-choice-sub">GSTR-1 &amp; 3B</span>
+              </button>
+              <button type="button" class="type-choice" data-qtype="COMPOSITION">
+                <span class="type-choice-title">Composition</span>
+                <span class="type-choice-sub">CMP-08 (Q)</span>
+              </button>
+              <button type="button" class="type-choice" data-qtype="TDS">
+                <span class="type-choice-title">TDS</span>
+                <span class="type-choice-sub">GSTR-7 (M)</span>
+              </button>
+            </div>
+          </div>
+          <div class="btn-grid">
+            <div class="field">
+              <label for="q-active">Active From</label>
+              <input type="date" class="input" id="q-active" />
+            </div>
+            <div class="field">
+              <label for="q-cancel">Cancelled On (Optional)</label>
+              <input type="date" class="input" id="q-cancel" />
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-full" id="btn-save-quick" style="margin-top:8px">Save &amp; Auto-Sync Returns</button>
+        </div>
+      `
+    );
+
+    const loadCaptchaInto = async (boxId) => {
+      const box = document.getElementById(boxId);
+      if (!box) return;
+      box.innerHTML = '<span style="font-size:11.5px; color:var(--text-muted)">Loading...</span>';
+      try {
+        const res = await GSTApi.fetchCaptcha(AppState.settings);
+        box.innerHTML = `<img src="${res.dataUrl}" alt="GST Captcha" />`;
+      } catch (err) {
+        box.innerHTML = '<span style="font-size:11px; color:var(--rose); padding:4px; text-align:center">Failed</span>';
+        GSTUI.toast(err.message, 'error');
+      }
+    };
+
+    const switchAddTab = (mode) => {
+      document.getElementById('tab-add-login').classList.toggle('active', mode === 'login');
+      document.getElementById('tab-add-live').classList.toggle('active', mode === 'live');
+      document.getElementById('tab-add-quick').classList.toggle('active', mode === 'quick');
+      document.getElementById('pane-login').classList.toggle('hidden', mode !== 'login');
+      document.getElementById('pane-live').classList.toggle('hidden', mode !== 'live');
+      document.getElementById('pane-quick').classList.toggle('hidden', mode !== 'quick');
+      if (mode === 'login') loadCaptchaInto('al-captcha-box');
+      if (mode === 'live') loadCaptchaInto('captcha-box');
+    };
+
+    document.getElementById('tab-add-login').onclick = () => switchAddTab('login');
+    document.getElementById('tab-add-live').onclick = () => switchAddTab('live');
+    document.getElementById('tab-add-quick').onclick = () => switchAddTab('quick');
+
+    document.getElementById('btn-al-reload-cap').onclick = () => loadCaptchaInto('al-captcha-box');
+    document.getElementById('btn-reload-captcha').onclick = () => loadCaptchaInto('captcha-box');
+
+    document.querySelectorAll('[data-qtype]').forEach((btn) => {
+      btn.onclick = () => {
+        quickGstType = btn.dataset.qtype;
+        document.querySelectorAll('[data-qtype]').forEach((b) => b.classList.toggle('active', b === btn));
+      };
+    });
+
+    // 1. Default Portal Login + Add Client
+    document.getElementById('btn-save-login-add').onclick = async () => {
+      const username = document.getElementById('al-user').value.trim();
+      const password = document.getElementById('al-pass').value;
+      const alias = document.getElementById('al-alias').value.trim();
+      const manualGstin = document.getElementById('al-gstin').value.trim().toUpperCase();
+      const cap = document.getElementById('al-captcha').value.trim();
+      const msgEl = document.getElementById('al-status-msg');
+
+      if (!username) {
+        GSTUI.toast('Enter GST portal username.', 'warning');
+        return;
+      }
+      if (!password) {
+        GSTUI.toast('Enter GST portal password.', 'warning');
+        return;
+      }
+      if (manualGstin && !GSTConfig.GSTIN_REGEX.test(manualGstin)) {
+        GSTUI.toast('Entered GSTIN format is invalid.', 'warning');
+        return;
+      }
+      if (!cap) {
+        GSTUI.toast('Enter the captcha shown above.', 'warning');
+        return;
+      }
+
+      const btn = document.getElementById('btn-save-login-add');
+      btn.disabled = true;
+      btn.textContent = 'Authenticating...';
+      msgEl.innerHTML = '<span style="color:var(--text-muted)">Signing into GST Portal...</span>';
+
+      try {
+        const authRes = await GSTApi.authenticatePortal(username, password, cap, AppState.settings);
+
+        if (!authRes.ok) {
+          if (authRes.status === 'INVALID_CAPTCHA') {
+            msgEl.innerHTML = `<span style="color:var(--amber); font-weight:700">${GSTUI.esc(authRes.message)}</span>`;
+            document.getElementById('al-captcha').value = '';
+            loadCaptchaInto('al-captcha-box');
+          } else if (authRes.status === 'PASSWORD_EXPIRED') {
+            msgEl.innerHTML = `
+              <div class="arn-error-note" style="flex-direction:column; align-items:flex-start">
+                <span>${GSTUI.esc(authRes.message)} (${GSTUI.esc(authRes.errorCode)})</span>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-al-open-portal" style="margin-top:6px">Open GST Portal</button>
+              </div>
+            `;
+            document.getElementById('btn-al-open-portal').onclick = () =>
+              GSTVault.openPortalWebView(GSTConfig.ENDPOINTS.PORTAL_DASHBOARD, 'GST Portal');
+          } else {
+            msgEl.innerHTML = `<span style="color:var(--rose); font-weight:700">${GSTUI.esc(authRes.message)}</span>`;
+            loadCaptchaInto('al-captcha-box');
+          }
+          return;
+        }
+
+        const prof = authRes.ustatus || {};
+        const detectedGstin = String(prof.gstin || manualGstin || '').trim().toUpperCase();
+        if (!GSTConfig.GSTIN_REGEX.test(detectedGstin)) {
+          msgEl.innerHTML = '<span style="color:var(--rose); font-weight:700">Logged in, but GSTIN could not be detected. Enter GSTIN above and retry.</span>';
+          return;
+        }
+
+        await GSTVault.cacheSessionToken(detectedGstin);
+
+        // Fetch full authenticated profile (/services/auth/profile/detail) so tradeNam, lgnm, rgdt & contacted are exact
+        let detailProf = null;
+        try {
+          detailProf = await GSTApi.fetchAuthProfileDetail(AppState.settings);
+        } catch {
+          // Fallback to ustatus fields if detail endpoint temporarily fails
+        }
+
+        const uTypeRaw = String(prof.utype || prof.regType || '').toUpperCase();
+        const fallbackType =
+          uTypeRaw === 'TD' || uTypeRaw.includes('TDS')
+            ? 'TDS'
+            : uTypeRaw.includes('COMP')
+            ? 'COMPOSITION'
+            : 'REGULAR';
+
+        const fallbackName = String(prof.bname || alias || detectedGstin).trim();
+
+        await GSTVault.savePassword(detectedGstin, password);
+        const saved = await GSTDB.upsertTaxpayer({
+          gstin: detectedGstin,
+          tradeName: (detailProf && detailProf.tradeName) || fallbackName,
+          legalName: (detailProf && detailProf.legalName) || fallbackName,
+          alias,
+          gstType: (detailProf && detailProf.gstType) || fallbackType,
+          status: (detailProf && detailProf.status) || 'Active',
+          activeFrom: (detailProf && detailProf.activeFrom) || '',
+          cancelledOn: (detailProf && detailProf.cancelledOn) || '',
+          einvoice: detailProf ? detailProf.einvoice : String(prof.einvStatus || '').toUpperCase() === 'Y',
+          constitution: (detailProf && detailProf.constitution) || '',
+          address: (detailProf && detailProf.address) || '',
+          contacted: (detailProf && detailProf.contacted) || null,
+          stj: (detailProf && detailProf.stj) || '',
+          ctj: (detailProf && detailProf.ctj) || '',
+          portalUsername: username,
+          credStatus: 'SAVED',
+        });
+
+        AppState.activeSession = Object.assign({ gstin: detectedGstin, bname: saved.tradeName }, prof);
+        startSessionKeepAlive();
+
+        msgEl.innerHTML = '<span style="color:var(--emerald); font-weight:700">Connected! Syncing profile, snapshot, return ARNs &amp; ledger...</span>';
+
+        // Fetch public filing preference + authenticated snapshot/returns/ledger/turnover
+        try {
+          if (gstType === 'REGULAR') {
+            const prefRes = await GSTApi.fetchFilingPreference(detectedGstin, AppState.fy, AppState.settings);
+            if (prefRes.prefs && Object.keys(prefRes.prefs).length > 0) {
+              await GSTDB.saveFilingPref(detectedGstin, AppState.fy, prefRes.prefs);
+            }
+          }
+        } catch {
+          // non-blocking
+        }
+
+        await GSTSync.syncAuthenticatedClientData(saved, AppState.fy, AppState.settings);
+        GSTUI.closeSheet();
+        await loadData();
+        render();
+        GSTUI.toast(`Added & synced ${saved.alias || saved.tradeName}.`, 'success');
+      } catch (err) {
+        msgEl.innerHTML = `<span style="color:var(--rose); font-weight:700">${GSTUI.esc(err.message || 'Login failed.')}</span>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Login, Save & Sync Client';
+      }
+    };
+
+    // 2. Optional Public Lookup (Captcha)
+    document.getElementById('btn-fetch-tp').onclick = async () => {
+      const gstin = document.getElementById('live-gstin').value.trim().toUpperCase();
+      const captcha = document.getElementById('live-captcha').value.trim();
+      if (!GSTConfig.GSTIN_REGEX.test(gstin)) {
+        GSTUI.toast('Enter a valid 15-character GSTIN.', 'warning');
+        return;
+      }
+      if (!captcha) {
+        GSTUI.toast('Enter the captcha text.', 'warning');
+        return;
+      }
+
+      const btn = document.getElementById('btn-fetch-tp');
+      btn.disabled = true;
+      btn.textContent = '...';
+      try {
+        fetchedProfile = await GSTApi.fetchTaxpayerDetails(gstin, captcha, AppState.settings);
+        document.getElementById('live-preview').innerHTML = `
+          <div class="preview-box">
+            <div style="font-weight:700; font-size:14px">${GSTUI.esc(fetchedProfile.tradeName)}</div>
+            <div style="color:var(--text-secondary); margin-bottom:6px">${GSTUI.esc(fetchedProfile.legalName)}</div>
+            <div style="display:flex; gap:10px; flex-wrap:wrap; font-size:11.5px">
+              <span><strong>Type:</strong> ${GSTUI.esc(fetchedProfile.gstType)}</span>
+              <span><strong>Status:</strong> ${GSTUI.esc(fetchedProfile.status)}</span>
+              <span><strong>Active:</strong> ${GSTUI.esc(fetchedProfile.activeFrom || 'N/A')}</span>
+              ${fetchedProfile.cancelledOn ? `<span><strong>Cancelled:</strong> ${GSTUI.esc(fetchedProfile.cancelledOn)}</span>` : ''}
+            </div>
+          </div>
+          <div class="field">
+            <label for="live-alias">Short Nickname / Alias (Optional)</label>
+            <input type="text" class="input" id="live-alias" value="${GSTUI.esc(prefillName)}" placeholder="Optional internal client label" />
+          </div>
+          <button type="button" class="btn btn-success btn-full" id="btn-save-live">Save Client &amp; Sync Returns</button>
+        `;
+
+        document.getElementById('btn-save-live').onclick = async () => {
+          try {
+            const alias = document.getElementById('live-alias').value.trim();
+            const saved = await GSTDB.upsertTaxpayer(Object.assign({}, fetchedProfile, { alias }));
+            GSTUI.closeSheet();
+            await loadData();
+            render();
+            GSTUI.toast(`Added ${saved.alias || saved.tradeName}.`, 'success');
+            if (AppState.settings.autoSyncOnAdd) {
+              runTaxpayerBatchSync([saved]);
+            }
+          } catch (saveErr) {
+            GSTUI.toast(saveErr.message || 'Failed to save taxpayer.', 'error');
+          }
+        };
+      } catch (err) {
+        GSTUI.toast(err.message || 'Lookup failed.', 'error');
+        loadCaptchaInto('captcha-box');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Fetch';
+      }
+    };
+
+    // 3. Optional Quick Add (No Captcha)
+    document.getElementById('btn-save-quick').onclick = async () => {
+      try {
+        const gstin = document.getElementById('q-gstin').value.trim().toUpperCase();
+        const name = document.getElementById('q-name').value.trim();
+        const activeFrom = document.getElementById('q-active').value;
+        const cancelledOn = document.getElementById('q-cancel').value;
+
+        if (!GSTConfig.GSTIN_REGEX.test(gstin)) {
+          GSTUI.toast('Enter a valid 15-character GSTIN.', 'warning');
+          return;
+        }
+        if (!name) {
+          GSTUI.toast('Enter a trade/client name.', 'warning');
+          return;
+        }
+
+        const saved = await GSTDB.upsertTaxpayer({
+          gstin,
+          tradeName: name,
+          legalName: name,
+          gstType: quickGstType,
+          status: cancelledOn ? 'Cancelled' : 'Active',
+          activeFrom,
+          cancelledOn,
+        });
+        GSTUI.closeSheet();
+        await loadData();
+        render();
+        GSTUI.toast(`Saved ${saved.tradeName}.`, 'success');
+        if (AppState.settings.autoSyncOnAdd) {
+          runTaxpayerBatchSync([saved]);
+        }
+      } catch (err) {
+        GSTUI.toast(err.message || 'Failed to save taxpayer.', 'error');
+      }
+    };
+
+    loadCaptchaInto('al-captcha-box');
+  }
+
+  // ------------------ CREDENTIAL VAULT & PORTAL LOGIN SHEETS ------------------
+  function openCredentialSheet(tp) {
+    GSTUI.openSheet(
+      `Portal Credentials · ${tp.alias || tp.tradeName}`,
+      `
+        <p style="margin:0 0 12px; font-size:12.5px; color:var(--text-secondary)">
+          Passwords are encrypted inside <strong>Android Keystore</strong> and require fingerprint, face, or device PIN to view or log in.
+        </p>
+        <div class="field">
+          <label for="cred-user">GST Portal Username *</label>
+          <input type="text" class="input mono" id="cred-user" value="${GSTUI.esc(tp.portalUsername || '')}" placeholder="Enter GST portal username" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="cred-pass">GST Portal Password *</label>
+          <input type="password" class="input" id="cred-pass" placeholder="Enter new or updated password" autocomplete="new-password" />
+        </div>
+        <button type="button" class="btn btn-primary btn-full" id="btn-save-creds">Save Credentials Securely</button>
+        ${
+          tp.portalUsername
+            ? `<button type="button" class="btn btn-danger btn-sm btn-full" id="btn-del-creds" style="margin-top:8px">${GSTUI.ICONS.trash} Remove Saved Credentials</button>`
+            : ''
+        }
+      `
+    );
+
+    document.getElementById('btn-save-creds').onclick = async () => {
+      const username = document.getElementById('cred-user').value.trim();
+      const password = document.getElementById('cred-pass').value;
+      if (!username) {
+        GSTUI.toast('Enter GST portal username.', 'warning');
+        return;
+      }
+      if (!password) {
+        GSTUI.toast('Enter GST portal password.', 'warning');
+        return;
+      }
+      try {
+        await GSTVault.savePassword(tp.gstin, password);
+        await GSTDB.upsertTaxpayer({
+          gstin: tp.gstin,
+          portalUsername: username,
+          credStatus: 'SAVED',
+        });
+        await loadData();
+        render();
+        GSTUI.toast('Credentials encrypted & saved.', 'success');
+        openClientDetailSheet(tp.gstin);
+      } catch (err) {
+        GSTUI.toast(err.message || 'Failed to save credentials.', 'error');
+      }
+    };
+
+    const delBtn = document.getElementById('btn-del-creds');
+    if (delBtn) {
+      delBtn.onclick = async () => {
+        await GSTVault.removePassword(tp.gstin);
+        await GSTDB.upsertTaxpayer({
+          gstin: tp.gstin,
+          portalUsername: '',
+          credStatus: 'NONE',
+        });
+        await loadData();
+        render();
+        GSTUI.toast('Credentials removed.', 'info');
+        openClientDetailSheet(tp.gstin);
+      };
+    }
+  }
+
+  async function openPortalLoginSheet(tp, returnTab = 'overview', returnFy = AppState.fy) {
+    const targetFy = String(returnFy || AppState.fy);
+    // 1. Check live or cached AuthToken via /services/api/ustatus first (no biometric/captcha needed if still valid)
+    const sessionCheck = await ensureValidPortalSession(tp.gstin);
+    if (sessionCheck.valid) {
+      render();
+      GSTUI.toast(`Session active — syncing FY ${targetFy}-${String(Number(targetFy) + 1).slice(-2)}...`, 'success');
+      await GSTSync.syncAuthenticatedClientData(tp, targetFy, AppState.settings);
+      await loadData();
+      render();
+      openClientDetailSheet(tp.gstin, returnTab, targetFy);
+      return;
+    }
+
+    if (!tp.portalUsername) {
+      openCredentialSheet(tp);
+      return;
+    }
+
+    let password = null;
+    try {
+      const verified = await GSTVault.authenticateUser(`Unlock GST login for ${tp.alias || tp.tradeName}`);
+      if (!verified) return;
+      password = await GSTVault.getPassword(tp.gstin);
+    } catch (err) {
+      GSTUI.toast(err.message || 'Device verification cancelled.', 'warning');
+      return;
+    }
+
+    if (!password) {
+      GSTUI.toast('No saved password found in Keystore. Please save credentials again.', 'warning');
+      openCredentialSheet(tp);
+      return;
+    }
+
+    GSTUI.openSheet(
+      `GST Portal Login · ${tp.alias || tp.tradeName}`,
+      `
+        <div class="kv-card" style="margin-bottom:12px">
+          <div class="kv-label">Username</div>
+          <div class="kv-value mono">${GSTUI.esc(tp.portalUsername)}</div>
+        </div>
+        <div class="field">
+          <label>Enter Login Captcha</label>
+          <div class="captcha-row">
+            <div class="captcha-img-wrap" id="login-captcha-box"><span style="font-size:11.5px; color:var(--text-muted)">Loading...</span></div>
+            <button type="button" class="btn btn-sm" id="btn-reload-login-cap">${GSTUI.ICONS.refresh} Refresh</button>
+          </div>
+          <div class="input-row">
+            <input type="text" class="input mono" id="login-captcha-in" maxlength="8" inputmode="numeric" placeholder="Enter 6-digit captcha" />
+            <button type="button" class="btn btn-primary" id="btn-do-login">Login</button>
+          </div>
+        </div>
+        <div id="login-status-msg" style="font-size:12.5px; margin-top:8px"></div>
+      `
+    );
+
+    const loadLoginCaptcha = async () => {
+      const box = document.getElementById('login-captcha-box');
+      if (!box) return;
+      box.innerHTML = '<span style="font-size:11.5px; color:var(--text-muted)">Loading...</span>';
+      try {
+        const res = await GSTApi.fetchCaptcha(AppState.settings);
+        box.innerHTML = `<img src="${res.dataUrl}" alt="Login Captcha" />`;
+      } catch (err) {
+        box.innerHTML = '<span style="font-size:11px; color:var(--rose)">Failed</span>';
+        GSTUI.toast(err.message, 'error');
+      }
+    };
+
+    document.getElementById('btn-reload-login-cap').onclick = loadLoginCaptcha;
+
+    document.getElementById('btn-do-login').onclick = async () => {
+      const cap = document.getElementById('login-captcha-in').value.trim();
+      if (!cap) {
+        GSTUI.toast('Enter the captcha shown above.', 'warning');
+        return;
+      }
+
+      const btn = document.getElementById('btn-do-login');
+      const msgEl = document.getElementById('login-status-msg');
+      btn.disabled = true;
+      btn.textContent = '...';
+      msgEl.innerHTML = '<span style="color:var(--text-muted)">Authenticating with GST Portal...</span>';
+
+      try {
+        const authRes = await GSTApi.authenticatePortal(tp.portalUsername, password, cap, AppState.settings);
+
+        if (authRes.ok) {
+          await GSTVault.cacheSessionToken(tp.gstin);
+          AppState.activeSession = authRes.ustatus || {
+            gstin: tp.gstin,
+            bname: tp.tradeName,
+            Llogin: new Date().toLocaleString('en-IN'),
+          };
+          startSessionKeepAlive();
+          msgEl.innerHTML = '<span style="color:var(--emerald); font-weight:700">Authenticated! Fetching snapshot, return ARNs, ledger &amp; turnover...</span>';
+          await GSTSync.syncAuthenticatedClientData(tp, targetFy, AppState.settings);
+          await loadData();
+          render();
+          GSTUI.toast('Logged in & synced portal data.', 'success');
+          openClientDetailSheet(tp.gstin, returnTab, targetFy);
+          return;
+        }
+
+        if (authRes.status === 'INVALID_CAPTCHA') {
+          msgEl.innerHTML = `<span style="color:var(--amber); font-weight:700">${GSTUI.esc(authRes.message)}</span>`;
+          document.getElementById('login-captcha-in').value = '';
+          loadLoginCaptcha();
+          return;
+        }
+
+        if (authRes.status === 'INVALID_PASSWORD') {
+          await GSTDB.upsertTaxpayer({ gstin: tp.gstin, credStatus: 'WRONG_PASSWORD' });
+          await loadData();
+          render();
+          msgEl.innerHTML = `
+            <div class="arn-error-note" style="flex-direction:column; align-items:flex-start">
+              <span>${GSTUI.esc(authRes.message)} (${GSTUI.esc(authRes.errorCode)})</span>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-fix-wrong-pwd" style="margin-top:6px">Update Saved Password</button>
+            </div>
+          `;
+          document.getElementById('btn-fix-wrong-pwd').onclick = () => openCredentialSheet(tp);
+          return;
+        }
+
+        if (authRes.status === 'PASSWORD_EXPIRED') {
+          await GSTDB.upsertTaxpayer({ gstin: tp.gstin, credStatus: 'EXPIRED' });
+          await loadData();
+          render();
+          msgEl.innerHTML = `
+            <div class="arn-error-note" style="flex-direction:column; align-items:flex-start">
+              <span>${GSTUI.esc(authRes.message)} (${GSTUI.esc(authRes.errorCode)})</span>
+              <div style="display:flex; gap:8px; margin-top:6px">
+                <button type="button" class="btn btn-sm btn-primary" id="btn-open-chg-pwd">Change on Portal</button>
+                <button type="button" class="btn btn-sm" id="btn-save-new-pwd">Save New Password</button>
+              </div>
+            </div>
+          `;
+          document.getElementById('btn-open-chg-pwd').onclick = () =>
+            GSTVault.openPortalWebView(GSTConfig.ENDPOINTS.PORTAL_CHANGE_PASS, `Change Password · ${tp.gstin}`);
+          document.getElementById('btn-save-new-pwd').onclick = () => openCredentialSheet(tp);
+          return;
+        }
+
+        msgEl.innerHTML = `<span style="color:var(--rose); font-weight:700">${GSTUI.esc(authRes.message)}</span>`;
+        loadLoginCaptcha();
+      } catch (err) {
+        msgEl.innerHTML = `<span style="color:var(--rose); font-weight:700">${GSTUI.esc(err.message)}</span>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Login';
+      }
+    };
+
+    loadLoginCaptcha();
+  }
+
+  // ------------------ CLIENT DETAIL SHEET (FY Picker + Overview/Returns & Ledger/Turnover Tabs) ------------------
+  function formatRegType(gstType) {
+    const t = String(gstType || '').toUpperCase();
+    if (t === 'COMPOSITION') return 'Composition';
+    if (t === 'TDS') return 'TDS';
+    return 'Regular';
+  }
+
+  function formatStatusLabel(st) {
+    const s = String(st || '').trim();
+    if (!s) return 'Active';
+    return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+  }
+
+  function getClientFyOptions(tp) {
+    const baseOpts = GSTConfig.getFYOptions();
+    const map = new Map(baseOpts.map((o) => [o.value, o]));
+    if (tp && Array.isArray(tp.availableFys)) {
+      for (const item of tp.availableFys) {
+        const val = String(item.value || '').trim();
+        if (/^\d{4}$/.test(val) && !map.has(val)) {
+          const y = Number(val);
+          map.set(val, { value: val, label: `${y}-${String(y + 1).slice(-2)}`, full: `${y}-${y + 1}` });
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => Number(b.value) - Number(a.value));
+  }
+
+  function openModalFyPickerSheet(tp, activeTab, currentModalFy) {
+    const options = getClientFyOptions(tp);
+    GSTUI.openSheet(
+      `Select FY · ${tp.alias || tp.tradeName}`,
+      `
+        <div class="option-list">
+          ${options
+            .map(
+              (o) => `
+              <button type="button" class="option-row ${o.value === String(currentModalFy) ? 'active' : ''}" data-modal-pick-fy="${o.value}">
+                <span>FY ${GSTUI.esc(o.full)}</span>
+                <span>${o.value === String(currentModalFy) ? '✓' : ''}</span>
+              </button>
+            `
+            )
+            .join('')}
+        </div>
+      `
+    );
+
+    document.querySelectorAll('[data-modal-pick-fy]').forEach((btn) => {
+      btn.onclick = async () => {
+        const chosenFy = String(btn.dataset.modalPickFy);
+        AppState.fy = chosenFy;
+        await loadData();
+        render();
+        openClientDetailSheet(tp.gstin, activeTab, chosenFy);
+      };
+    });
+  }
+
+  async function openClientDetailSheet(gstin, activeTab = 'overview', modalFy = AppState.fy) {
+    const tp = await GSTDB.db.taxpayers.get(gstin);
+    if (!tp) return;
+    const selectedFy = String(modalFy || AppState.fy);
+
+    const [returns, fyPrefsMap, authSnap] = await Promise.all([
+      GSTDB.getReturnsByGstin(gstin, selectedFy),
+      GSTDB.getFilingPrefsForFY(selectedFy),
+      GSTDB.getAuthSnapshot(gstin),
+    ]);
+    const prefs = fyPrefsMap[gstin] || {};
+    const isLoggedThis = AppState.activeSession && AppState.activeSession.gstin === tp.gstin;
+    const fyLabel = `${selectedFy}-${String(Number(selectedFy) + 1).slice(-2)}`;
+
+    const prefStripHtml =
+      tp.gstType === 'REGULAR'
+        ? `<div class="pref-inline-strip">
+            ${['Q1', 'Q2', 'Q3', 'Q4']
+              .map(
+                (q) =>
+                  `<span>${q}: <strong style="color:var(--primary)">${prefs[q] === 'Q' ? 'QRMP' : 'M'}</strong></span>`
+              )
+              .join('')}
+          </div>`
+        : '';
+
+    const retRows =
+      returns.length === 0
+        ? `<tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:16px">No returns cached for FY ${fyLabel}. Tap Sync above.</td></tr>`
+        : returns
+            .map((r) => {
+              const isFiled = String(r.status || '').toLowerCase() === 'filed';
+              const dateCol = isFiled ? (r.dof || '—') : r.dueDate ? `Due ${GSTEngine.formatShortDate(r.dueDate)}` : '—';
+              return `
+                <tr>
+                  <td>
+                    <strong>${GSTUI.esc(r.returnType)}</strong>
+                    ${r.arn ? `<div class="mono" style="font-size:10px; color:var(--text-muted)">${GSTUI.esc(r.arn)}</div>` : ''}
+                  </td>
+                  <td>${GSTUI.esc(r.taxp || r.periodKey)}</td>
+                  <td class="tabular">${GSTUI.esc(dateCol)}</td>
+                  <td><span style="color:${isFiled ? 'var(--emerald)' : 'var(--amber)'}; font-weight:700">${GSTUI.esc(r.status)}</span></td>
+                </tr>
+              `;
+            })
+            .join('');
+
+    // Build Ledger & Turnover Tab Content (combined in one tab)
+    const fyTurnover =
+      (authSnap && authSnap.turnoverByFy && authSnap.turnoverByFy[selectedFy]) ||
+      (authSnap && authSnap.turnover) ||
+      null;
+
+    let ledgerSectionHtml = '';
+    if (authSnap && authSnap.ledger) {
+      const l = authSnap.ledger;
+      ledgerSectionHtml = `
+        <div class="auth-card">
+          <div style="font-weight:700; font-size:12.5px; margin-bottom:4px">Electronic Cash &amp; ITC Ledger</div>
+          <table class="ledger-table tabular">
+            <thead>
+              <tr><th>Ledger</th><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Cash</td>
+                <td>${GSTUI.formatINR(l.igst_cash_bal)}</td>
+                <td>${GSTUI.formatINR(l.cgst_cash_bal)}</td>
+                <td>${GSTUI.formatINR(l.sgst_cash_bal)}</td>
+                <td>${GSTUI.formatINR(l.cess_cash_bal)}</td>
+              </tr>
+              <tr>
+                <td>ITC Credit</td>
+                <td>${GSTUI.formatINR(l.igst_itc_bal)}</td>
+                <td>${GSTUI.formatINR(l.cgst_itc_bal)}</td>
+                <td>${GSTUI.formatINR(l.sgst_itc_bal)}</td>
+                <td>${GSTUI.formatINR(l.cess_itc_bal)}</td>
+              </tr>
+              <tr>
+                <td>RCM</td>
+                <td>${GSTUI.formatINR(l.igst_rcm_bal)}</td>
+                <td>${GSTUI.formatINR(l.cgst_rcm_bal)}</td>
+                <td>${GSTUI.formatINR(l.sgst_rcm_bal)}</td>
+                <td>${GSTUI.formatINR(l.cess_rcm_bal)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    let turnoverSectionHtml = '';
+    if (fyTurnover && Array.isArray(fyTurnover.aggTurnoverInfoList) && fyTurnover.aggTurnoverInfoList[0]) {
+      const t = fyTurnover.aggTurnoverInfoList[0];
+      turnoverSectionHtml = `
+        <div class="auth-card">
+          <div style="font-weight:700; font-size:12.5px; margin-bottom:6px">Aggregate Turnover (${GSTUI.esc(fyTurnover.finYear || `FY ${fyLabel}`)})</div>
+          <div class="detail-kv" style="margin-bottom:0">
+            <div class="kv-card" style="background:#fff">
+              <div class="kv-label">GSTIN System TO</div>
+              <div class="kv-value tabular">${GSTUI.formatINR(t.gstinSysTo)}</div>
+            </div>
+            <div class="kv-card" style="background:#fff">
+              <div class="kv-label">PAN Final TO</div>
+              <div class="kv-value tabular">${GSTUI.formatINR(t.panFinalTo)}</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    const ledgerAndTurnoverTabHtml = `
+      <div class="section-bar" style="margin-top:2px">
+        <button type="button" class="picker-btn compact" id="cd-lt-fy-btn">
+          <span>FY ${GSTUI.esc(fyLabel)}</span>
+          ${GSTUI.ICONS.chevDown}
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" id="cd-lt-sync-btn">
+          ${GSTUI.ICONS.refresh} ${isLoggedThis ? 'Refresh Ledger & TO' : 'Login & Fetch'}
+        </button>
+      </div>
+      ${
+        ledgerSectionHtml || turnoverSectionHtml
+          ? `${ledgerSectionHtml}${turnoverSectionHtml}`
+          : `<div class="empty-state" style="padding:26px 16px">
+              <h3>No Ledger or Turnover Cached</h3>
+              <p>Sign in via Portal Login to pull live Cash/ITC Ledger balances and Aggregate Turnover for FY ${GSTUI.esc(fyLabel)}.</p>
+            </div>`
+      }
+    `;
+
+    const credStatusLabel =
+      tp.credStatus === 'WRONG_PASSWORD'
+        ? '<span style="color:var(--rose); font-weight:700">Wrong Password</span>'
+        : tp.credStatus === 'EXPIRED'
+        ? '<span style="color:var(--amber); font-weight:700">Password Expired</span>'
+        : tp.portalUsername
+        ? `<span class="mono">${GSTUI.esc(tp.portalUsername)}</span>`
+        : '<span style="color:var(--text-muted)">Not saved</span>';
+
+    const cInfo = tp.contacted || null;
+    const hasContact = Boolean(cInfo && (cInfo.name || cInfo.mobNum || cInfo.email));
+    const contactCardHtml = hasContact
+      ? `
+        <div class="contact-card">
+          <div class="meta-cell-label" style="margin-bottom:4px">Primary Contact</div>
+          ${
+            cInfo.name
+              ? `<div class="contact-row">
+                  <span style="font-weight:700; color:var(--text)">${GSTUI.esc(cInfo.name)}</span>
+                  ${tp.constitution ? `<span class="type-badge type-regular">${GSTUI.esc(tp.constitution)}</span>` : ''}
+                </div>`
+              : ''
+          }
+          ${
+            cInfo.mobNum
+              ? `<div class="contact-row">
+                  <a href="tel:${GSTUI.esc(cInfo.mobNum)}" class="contact-link tabular">${GSTUI.esc(cInfo.mobNum)}</a>
+                  <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${GSTUI.esc(cInfo.mobNum)}">Copy ${GSTUI.ICONS.copy}</button>
+                </div>`
+              : ''
+          }
+          ${
+            cInfo.email
+              ? `<div class="contact-row">
+                  <a href="mailto:${GSTUI.esc(cInfo.email)}" class="contact-link">${GSTUI.esc(cInfo.email)}</a>
+                  <button type="button" class="copy-pill" data-action="copy-text" data-value="${GSTUI.esc(cInfo.email)}">Copy ${GSTUI.ICONS.copy}</button>
+                </div>`
+              : ''
+          }
+        </div>
+      `
+      : '';
+
+    const displayHeader = tp.alias || tp.tradeName;
+    const showTradeSub = Boolean(tp.alias && tp.tradeName && tp.alias !== tp.tradeName);
+    const showLegalSub = Boolean(tp.legalName);
+
+    const overviewTabHtml = `
+      ${contactCardHtml}
+
+      <div class="auth-card">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px">
+          <div style="min-width:0">
+            <div class="meta-cell-label">GST Portal Access</div>
+            <div style="font-size:13px; font-weight:700; margin-top:1px; overflow:hidden; text-overflow:ellipsis">${credStatusLabel}</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:7px; flex-shrink:0">
+            ${
+              tp.portalUsername
+                ? `<button type="button" class="btn btn-sm" id="cd-reveal-pwd" title="Reveal Password" aria-label="Reveal Password">${GSTUI.ICONS.eye}</button>`
+                : ''
+            }
+            <button type="button" class="btn btn-sm" id="cd-creds">${GSTUI.ICONS.lock} ${tp.portalUsername ? 'Edit Login' : 'Save Login'}</button>
+          </div>
+        </div>
+
+        <button type="button" class="btn btn-primary btn-full" id="cd-portal-login">
+          ${GSTUI.ICONS.key} ${isLoggedThis ? `Refresh Auth Data (${fyLabel})` : `Portal Login & Sync (${fyLabel})`}
+        </button>
+        <button type="button" class="btn btn-sm btn-full" id="cd-open-webview" style="margin-top:8px">
+          ${GSTUI.ICONS.globe} Open GST Portal
+        </button>
+      </div>
+
+      <div class="section-bar">
+        <span class="section-bar-title">Returns &amp; Filings</span>
+        <div style="display:flex; align-items:center; gap:6px">
+          <button type="button" class="picker-btn compact" id="cd-fy-btn">
+            <span>FY ${GSTUI.esc(fyLabel)}</span>
+            ${GSTUI.ICONS.chevDown}
+          </button>
+          <button type="button" class="btn btn-sm" id="cd-sync">${GSTUI.ICONS.refresh} Sync</button>
+        </div>
+      </div>
+
+      <table class="hist-table">
+        <thead><tr><th>Return / ARN</th><th>Period</th><th>Date</th><th>Status</th></tr></thead>
+        <tbody>${retRows}</tbody>
+      </table>
+
+      <button type="button" class="btn btn-danger btn-sm btn-full" id="cd-delete" style="margin-top:8px">${GSTUI.ICONS.trash} Remove Taxpayer</button>
+    `;
+
+    GSTUI.openSheet(
+      displayHeader,
+      `
+        <div class="profile-summary-card">
+          <div class="profile-top-row">
+            <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${GSTUI.esc(tp.gstin)}">
+              ${GSTUI.esc(tp.gstin)} ${GSTUI.ICONS.copy}
+            </button>
+            <div style="display:flex; gap:6px; flex-shrink:0">
+              <button type="button" class="btn btn-sm" id="cd-refresh-profile" title="Update profile details from GSTIN">${GSTUI.ICONS.refresh} Profile</button>
+              <button type="button" class="btn btn-sm" id="cd-edit">Edit</button>
+            </div>
+          </div>
+          ${
+            showTradeSub
+              ? `<div class="legal-name-line"><strong>Trade Name:</strong> ${GSTUI.esc(tp.tradeName)}</div>`
+              : ''
+          }
+          ${
+            showLegalSub
+              ? `<div class="legal-name-line"><strong>Legal Name:</strong> ${GSTUI.esc(tp.legalName)}</div>`
+              : ''
+          }
+          ${
+            tp.address
+              ? `<div style="font-size:11px; color:var(--text-muted); margin-top:4px; line-height:1.35">${GSTUI.esc(tp.address)}</div>`
+              : ''
+          }
+          <div class="profile-meta-strip two-col">
+            <div>
+              <div class="meta-cell-label">Type</div>
+              <div class="meta-cell-val">${GSTUI.esc(formatRegType(tp.gstType))} · ${GSTUI.esc(formatStatusLabel(tp.status))}</div>
+            </div>
+            <div>
+              <div class="meta-cell-label">Regd</div>
+              <div class="meta-cell-val tabular">
+                ${GSTUI.esc(GSTEngine.formatShortDate(tp.activeFrom) || 'Not set')}
+                ${tp.cancelledOn ? `<span style="color:var(--rose); font-size:11px"> (Canc: ${GSTUI.esc(GSTEngine.formatShortDate(tp.cancelledOn))})</span>` : ''}
+              </div>
+            </div>
+          </div>
+          ${prefStripHtml}
+        </div>
+
+        <div class="modal-tabs">
+          <button type="button" class="modal-tab-btn ${activeTab === 'overview' ? 'active' : ''}" id="cd-tab-overview">
+            Overview &amp; Returns
+          </button>
+          <button type="button" class="modal-tab-btn ${activeTab === 'ledger' ? 'active' : ''}" id="cd-tab-ledger">
+            Ledger &amp; Turnover
+          </button>
+        </div>
+
+        <div id="cd-pane-overview" class="${activeTab === 'overview' ? '' : 'hidden'}">
+          ${overviewTabHtml}
+        </div>
+
+        <div id="cd-pane-ledger" class="${activeTab === 'ledger' ? '' : 'hidden'}">
+          ${ledgerAndTurnoverTabHtml}
+        </div>
+      `,
+      { fullScreen: true }
+    );
+
+    // Smooth in-place tab switching inside Client Detail Modal (no full sheet re-render)
+    let currentModalTab = activeTab;
+    const switchModalTab = (nextTab) => {
+      currentModalTab = nextTab;
+      const ovBtn = document.getElementById('cd-tab-overview');
+      const ltBtn = document.getElementById('cd-tab-ledger');
+      const ovPane = document.getElementById('cd-pane-overview');
+      const ltPane = document.getElementById('cd-pane-ledger');
+      if (ovBtn) ovBtn.classList.toggle('active', nextTab === 'overview');
+      if (ltBtn) ltBtn.classList.toggle('active', nextTab === 'ledger');
+      if (ovPane) ovPane.classList.toggle('hidden', nextTab !== 'overview');
+      if (ltPane) ltPane.classList.toggle('hidden', nextTab !== 'ledger');
+    };
+    document.getElementById('cd-tab-overview').onclick = () => switchModalTab('overview');
+    document.getElementById('cd-tab-ledger').onclick = () => switchModalTab('ledger');
+
+    // Shared Profile header buttons
+    document.getElementById('cd-refresh-profile').onclick = () => handleRefreshProfileFromGstin(tp, currentModalTab, selectedFy);
+    document.getElementById('cd-edit').onclick = () => openEditClientSheet(tp);
+
+    // Overview & Returns tab bindings
+    document.getElementById('cd-creds').onclick = () => openCredentialSheet(tp);
+
+    const revealBtn = document.getElementById('cd-reveal-pwd');
+    if (revealBtn) {
+      revealBtn.onclick = async () => {
+        try {
+          const ok = await GSTVault.authenticateUser(`Reveal password for ${tp.alias || tp.tradeName}`);
+          if (!ok) return;
+          const pwd = await GSTVault.getPassword(tp.gstin);
+          if (!pwd) {
+            GSTUI.toast('No password stored in Keystore.', 'warning');
+            return;
+          }
+          await GSTHttp.copyText(pwd);
+          GSTUI.toast(`Password copied to clipboard: ${pwd}`, 'success', 4500);
+        } catch (err) {
+          GSTUI.toast(err.message || 'Verification cancelled.', 'warning');
+        }
+      };
+    }
+
+    document.getElementById('cd-portal-login').onclick = () => openPortalLoginSheet(tp, 'overview', selectedFy);
+
+    document.getElementById('cd-open-webview').onclick = async () => {
+      await GSTVault.openPortalWebView(
+        GSTConfig.ENDPOINTS.PORTAL_DASHBOARD,
+        `${tp.alias || tp.tradeName} · GST Portal`
+      );
+    };
+
+    document.getElementById('cd-fy-btn').onclick = () => openModalFyPickerSheet(tp, 'overview', selectedFy);
+
+    document.getElementById('cd-sync').onclick = async () => {
+      const syncBtn = document.getElementById('cd-sync');
+      syncBtn.disabled = true;
+      try {
+        const sessionCheck = await ensureValidPortalSession(tp.gstin);
+        if (sessionCheck.valid) {
+          GSTUI.toast(`Syncing FY ${fyLabel} from authenticated portal...`, 'info', 1600);
+          if (tp.gstType === 'REGULAR') {
+            try {
+              const prefRes = await GSTApi.fetchFilingPreference(tp.gstin, selectedFy, AppState.settings);
+              if (prefRes.prefs && Object.keys(prefRes.prefs).length > 0) {
+                await GSTDB.saveFilingPref(tp.gstin, selectedFy, prefRes.prefs);
+              }
+            } catch {
+              // non-blocking
+            }
+          }
+          await GSTSync.syncAuthenticatedClientData(tp, selectedFy, AppState.settings);
+          AppState.fy = selectedFy;
+          await loadData();
+          render();
+          GSTUI.toast(`Synced FY ${fyLabel} via portal session.`, 'success');
+          openClientDetailSheet(tp.gstin, 'overview', selectedFy);
+          return;
+        }
+
+        GSTUI.toast(`Syncing FY ${fyLabel} returns (public API)...`, 'info', 1600);
+        await GSTSync.syncSingleTaxpayer(tp, selectedFy, AppState.settings);
+        AppState.fy = selectedFy;
+        await loadData();
+        render();
+        GSTUI.toast(`Synced FY ${fyLabel} returns.`, 'success');
+        openClientDetailSheet(tp.gstin, 'overview', selectedFy);
+      } catch (err) {
+        GSTUI.toast(err.message || 'Sync failed.', 'error');
+        syncBtn.disabled = false;
+      }
+    };
+
+    document.getElementById('cd-delete').onclick = async () => {
+      const ok = await GSTUI.confirmDialog({
+        title: 'Remove Taxpayer?',
+        message: `Delete ${tp.alias || tp.tradeName} (${tp.gstin}) and all locally cached return records?`,
+        confirmText: 'Remove',
+        danger: true,
+      });
+      if (!ok) return;
+      await GSTDB.deleteTaxpayer(tp.gstin);
+      GSTUI.closeSheet();
+      await loadData();
+      render();
+      GSTUI.toast('Taxpayer removed.', 'success');
+    };
+
+    // Ledger & Turnover tab bindings
+    document.getElementById('cd-lt-fy-btn').onclick = () => openModalFyPickerSheet(tp, 'ledger', selectedFy);
+    document.getElementById('cd-lt-sync-btn').onclick = () => openPortalLoginSheet(tp, 'ledger', selectedFy);
+  }
+
+  async function handleRefreshProfileFromGstin(tp, returnTab = 'overview', returnFy = AppState.fy) {
+    // 1. If logged in (or cached AuthToken validates via /ustatus), fetch /services/auth/profile/detail directly
+    const sessionCheck = await ensureValidPortalSession(tp.gstin);
+    if (sessionCheck.valid) {
+      try {
+        GSTUI.toast('Updating profile from GST portal...', 'info', 1800);
+        const prof = await GSTApi.fetchAuthProfileDetail(AppState.settings);
+        await GSTDB.upsertTaxpayer({
+          gstin: tp.gstin,
+          tradeName: prof.tradeName,
+          legalName: prof.legalName,
+          gstType: prof.gstType,
+          status: prof.status,
+          activeFrom: prof.activeFrom || tp.activeFrom,
+          cancelledOn: prof.cancelledOn,
+          einvoice: prof.einvoice,
+          constitution: prof.constitution || tp.constitution,
+          address: prof.address || tp.address,
+          contacted: prof.contacted || tp.contacted,
+          stj: prof.stj || tp.stj,
+          ctj: prof.ctj || tp.ctj,
+          lastSynced: new Date().toISOString(),
+        });
+        await loadData();
+        render();
+        GSTUI.toast('Profile updated from GST portal.', 'success');
+        openClientDetailSheet(tp.gstin, returnTab, returnFy);
+        return;
+      } catch (err) {
+        GSTUI.toast(err.message || 'Authenticated profile refresh failed.', 'error');
+        return;
+      }
+    }
+
+    // 2. Otherwise use public taxpayerDetails lookup with captcha for this GSTIN
+    GSTUI.openSheet(
+      `Refresh Profile · ${tp.gstin}`,
+      `
+        <p style="margin:0 0 12px; font-size:12.5px; color:var(--text-secondary)">
+          Re-fetch amended trade name, registration status, cancellation date, and e-Invoice flag from GSTN.
+        </p>
+        <div class="field">
+          <label>Enter GST Portal Captcha</label>
+          <div class="captcha-row">
+            <div class="captcha-img-wrap" id="rp-captcha-box"><span style="font-size:11.5px; color:var(--text-muted)">Loading...</span></div>
+            <button type="button" class="btn btn-sm" id="btn-rp-reload-cap">${GSTUI.ICONS.refresh} Refresh</button>
+          </div>
+          <div class="input-row">
+            <input type="text" class="input mono" id="rp-captcha-in" maxlength="8" inputmode="numeric" placeholder="Enter 6-digit captcha" />
+            <button type="button" class="btn btn-primary" id="btn-rp-submit">Update</button>
+          </div>
+        </div>
+      `
+    );
+
+    const loadRpCaptcha = async () => {
+      const box = document.getElementById('rp-captcha-box');
+      if (!box) return;
+      box.innerHTML = '<span style="font-size:11.5px; color:var(--text-muted)">Loading...</span>';
+      try {
+        const res = await GSTApi.fetchCaptcha(AppState.settings);
+        box.innerHTML = `<img src="${res.dataUrl}" alt="GST Captcha" />`;
+      } catch (err) {
+        box.innerHTML = '<span style="font-size:11px; color:var(--rose)">Failed</span>';
+        GSTUI.toast(err.message, 'error');
+      }
+    };
+
+    document.getElementById('btn-rp-reload-cap').onclick = loadRpCaptcha;
+
+    document.getElementById('btn-rp-submit').onclick = async () => {
+      const cap = document.getElementById('rp-captcha-in').value.trim();
+      if (!cap) {
+        GSTUI.toast('Enter the captcha text.', 'warning');
+        return;
+      }
+      const btn = document.getElementById('btn-rp-submit');
+      btn.disabled = true;
+      btn.textContent = '...';
+      try {
+        const fresh = await GSTApi.fetchTaxpayerDetails(tp.gstin, cap, AppState.settings);
+        await GSTDB.upsertTaxpayer({
+          gstin: tp.gstin,
+          tradeName: fresh.tradeName,
+          legalName: fresh.legalName,
+          gstType: fresh.gstType,
+          status: fresh.status,
+          activeFrom: fresh.activeFrom || tp.activeFrom,
+          cancelledOn: fresh.cancelledOn,
+          einvoice: fresh.einvoice,
+          lastSynced: new Date().toISOString(),
+        });
+        await loadData();
+        render();
+        GSTUI.toast('Profile details updated.', 'success');
+        openClientDetailSheet(tp.gstin, returnTab, returnFy);
+      } catch (err) {
+        GSTUI.toast(err.message || 'Profile update failed.', 'error');
+        loadRpCaptcha();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Update';
+      }
+    };
+
+    loadRpCaptcha();
+  }
+
+  function openEditClientSheet(tp) {
+    let editGstType = tp.gstType || 'REGULAR';
+
+    GSTUI.openSheet(
+      `Edit ${tp.gstin}`,
+      `
+        <div class="field">
+          <label for="ed-trade">Trade Name</label>
+          <input type="text" class="input" id="ed-trade" value="${GSTUI.esc(tp.tradeName === tp.gstin ? '' : tp.tradeName)}" placeholder="Registered trade name" />
+        </div>
+        <div class="field">
+          <label for="ed-legal">Legal Name</label>
+          <input type="text" class="input" id="ed-legal" value="${GSTUI.esc(tp.legalName || '')}" placeholder="Legal name of business" />
+        </div>
+        <div class="field">
+          <label for="ed-alias">Display Nickname / Alias (Optional)</label>
+          <input type="text" class="input" id="ed-alias" value="${GSTUI.esc(tp.alias || '')}" placeholder="Short internal label" />
+        </div>
+        <div class="field">
+          <label>GST Type</label>
+          <div class="type-cards-3" id="ed-type-cards">
+            <button type="button" class="type-choice ${editGstType === 'REGULAR' ? 'active' : ''}" data-edtype="REGULAR">
+              <span class="type-choice-title">Regular</span>
+              <span class="type-choice-sub">GSTR-1 &amp; 3B</span>
+            </button>
+            <button type="button" class="type-choice ${editGstType === 'COMPOSITION' ? 'active' : ''}" data-edtype="COMPOSITION">
+              <span class="type-choice-title">Composition</span>
+              <span class="type-choice-sub">CMP-08 (Q)</span>
+            </button>
+            <button type="button" class="type-choice ${editGstType === 'TDS' ? 'active' : ''}" data-edtype="TDS">
+              <span class="type-choice-title">TDS</span>
+              <span class="type-choice-sub">GSTR-7 (M)</span>
+            </button>
+          </div>
+        </div>
+        <div class="btn-grid">
+          <div class="field">
+            <label for="ed-active">Active From</label>
+            <input type="date" class="input" id="ed-active" value="${GSTUI.esc(tp.activeFrom || '')}" />
+          </div>
+          <div class="field">
+            <label for="ed-cancel">Cancelled On</label>
+            <input type="date" class="input" id="ed-cancel" value="${GSTUI.esc(tp.cancelledOn || '')}" />
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-full" id="btn-save-edit" style="margin-top:8px">Save Changes</button>
+      `
+    );
+
+    document.querySelectorAll('[data-edtype]').forEach((btn) => {
+      btn.onclick = () => {
+        editGstType = btn.dataset.edtype;
+        document.querySelectorAll('[data-edtype]').forEach((b) => b.classList.toggle('active', b === btn));
+      };
+    });
+
+    document.getElementById('btn-save-edit').onclick = async () => {
+      const tradeName = document.getElementById('ed-trade').value.trim();
+      const legalName = document.getElementById('ed-legal').value.trim();
+      const alias = document.getElementById('ed-alias').value.trim();
+      const activeFrom = document.getElementById('ed-active').value;
+      const cancelledOn = document.getElementById('ed-cancel').value;
+
+      await GSTDB.upsertTaxpayer({
+        gstin: tp.gstin,
+        tradeName: tradeName || legalName || tp.gstin,
+        legalName: legalName || tradeName || '',
+        alias,
+        gstType: editGstType,
+        activeFrom,
+        cancelledOn,
+        status: cancelledOn ? 'Cancelled' : 'Active',
+      });
+      GSTUI.closeSheet();
+      await loadData();
+      render();
+      GSTUI.toast('Client updated.', 'success');
+    };
+  }
+
+  // ------------------ ADD ARN & ARN DETAIL SHEETS ------------------
+  function openAddArnSheet() {
+    GSTUI.openSheet(
+      'Track GST Application (ARN)',
+      `
+        <div class="field">
+          <label for="in-arn">15-Character ARN *</label>
+          <input type="text" class="input mono" id="in-arn" maxlength="15" placeholder="e.g. AA291226020370M" style="text-transform:uppercase" />
+        </div>
+        <div class="field">
+          <label for="in-arn-label">Client / Reference Name (Optional)</label>
+          <input type="text" class="input" id="in-arn-label" placeholder="e.g. Bantwal Hardware New Reg" />
+        </div>
+        <button type="button" class="btn btn-primary btn-full" id="btn-save-arn">Save &amp; Track ARN</button>
+      `
+    );
+
+    document.getElementById('btn-save-arn').onclick = async () => {
+      try {
+        const arn = document.getElementById('in-arn').value.trim().toUpperCase();
+        const label = document.getElementById('in-arn-label').value.trim();
+        if (!GSTConfig.ARN_REGEX.test(arn)) {
+          GSTUI.toast('Enter a valid 15-character ARN (e.g. AA291226020370M).', 'warning');
+          return;
+        }
+        const saved = await GSTDB.upsertArn({ arn, label });
+        GSTUI.closeSheet();
+        await loadData();
+        render();
+        GSTUI.toast(`Tracking ${arn}...`, 'info');
+        runArnBatchSync([saved], { ignoreTerminal: false });
+      } catch (err) {
+        GSTUI.toast(err.message || 'Failed to save ARN.', 'error');
+      }
+    };
+  }
+
+  async function openArnDetailSheet(arn) {
+    const rec = await GSTDB.db.arns.get(arn);
+    if (!rec) return;
+    const existingTrackedTp = rec.gstin ? await GSTDB.db.taxpayers.get(rec.gstin) : null;
+
+    const doneStages = (rec.completedStages || []).map((s) => ({
+      stageNo: s.stageNo,
+      stageCd: s.stageCd,
+      stageValue: s.stageValue,
+      done: true,
+    }));
+    const pendStages = (rec.pendingStages || []).map((s) => ({
+      stageNo: s.stageNo,
+      stageCd: s.stageCd,
+      stageValue: s.stageValue,
+      done: false,
+    }));
+    const allStages = [...doneStages, ...pendStages].sort((a, b) => a.stageNo - b.stageNo);
+
+    const tlHtml =
+      allStages.length === 0
+        ? '<p style="font-size:12.5px; color:var(--text-muted)">No stage timeline synced yet. Tap Sync ARN.</p>'
+        : `<div class="timeline">
+            ${allStages
+              .map((st) => {
+                const lbl = GSTConfig.ARN_STAGE_MAP[st.stageCd] || st.stageCd;
+                let dotCls = st.done ? 'done' : 'pending';
+                if (st.done && st.stageCd.endsWith('_RJT')) dotCls = 'rej';
+                else if (st.done && st.stageCd.endsWith('_CLR')) dotCls = 'clar';
+                return `
+                  <div class="tl-item">
+                    <span class="tl-dot ${dotCls}"></span>
+                    <div class="tl-title">Stage ${st.stageNo}: ${GSTUI.esc(lbl)}</div>
+                    <div class="tl-meta">${st.done ? `Date: ${GSTUI.esc(st.stageValue)}` : 'Pending'} · Code: ${GSTUI.esc(st.stageCd)}</div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>`;
+
+    GSTUI.openSheet(
+      rec.label || rec.arn,
+      `
+        <div class="detail-kv">
+          <div class="kv-card">
+            <div class="kv-label">ARN</div>
+            <div class="kv-value mono" style="font-size:12px">${GSTUI.esc(rec.arn)}</div>
+          </div>
+          <div class="kv-card">
+            <div class="kv-label">Status</div>
+            <div class="kv-value">${GSTUI.esc(rec.status)}</div>
+          </div>
+          <div class="kv-card">
+            <div class="kv-label">Filed Date</div>
+            <div class="kv-value tabular">${GSTUI.esc(rec.arnDate || '—')}</div>
+          </div>
+          <div class="kv-card">
+            <div class="kv-label">Authority</div>
+            <div class="kv-value">${GSTUI.esc(rec.authority || '—')}</div>
+          </div>
+        </div>
+
+        <div class="kv-card" style="margin-bottom:12px">
+          <div class="kv-label">Jurisdiction</div>
+          <div class="kv-value" style="font-size:12.5px">${GSTUI.esc(rec.jurisdiction || 'Pending')}</div>
+        </div>
+
+        ${rec.gstin ? (
+          existingTrackedTp
+            ? `<button type="button" class="btn btn-full" id="arn-view-tp-btn" style="margin-bottom:10px">
+                ✓ View ${GSTUI.esc(existingTrackedTp.alias || existingTrackedTp.tradeName)} in Tracker
+              </button>`
+            : `<button type="button" class="btn btn-success btn-full" id="arn-promote-btn" style="margin-bottom:10px">
+                + Add ${GSTUI.esc(rec.gstin)} to Returns Tracker
+              </button>`
+        ) : ''}
+
+        <div style="font-weight:700; font-size:12.5px; margin-bottom:4px">Application Stage Timeline</div>
+        ${tlHtml}
+
+        <div class="btn-grid" style="margin-top:14px">
+          <button type="button" class="btn btn-primary btn-sm" id="arn-sync-btn">${GSTUI.ICONS.refresh} Sync ARN</button>
+          <button type="button" class="btn btn-danger btn-sm" id="arn-del-btn">${GSTUI.ICONS.trash} Delete</button>
+        </div>
+      `
+    );
+
+    if (rec.gstin) {
+      if (existingTrackedTp) {
+        document.getElementById('arn-view-tp-btn').onclick = () => {
+          GSTUI.closeSheet();
+          AppState.tab = 'tracker';
+          render();
+          openClientDetailSheet(existingTrackedTp.gstin);
+        };
+      } else {
+        document.getElementById('arn-promote-btn').onclick = () => {
+          GSTUI.closeSheet();
+          AppState.tab = 'tracker';
+          render();
+          openAddGstinSheet(rec.gstin, '');
+        };
+      }
+    }
+    document.getElementById('arn-sync-btn').onclick = () => {
+      GSTUI.closeSheet();
+      runArnBatchSync([rec], { ignoreTerminal: false });
+    };
+    document.getElementById('arn-del-btn').onclick = async () => {
+      const ok = await GSTUI.confirmDialog({
+        title: 'Delete ARN?',
+        message: `Remove ${rec.arn} from ARN dashboard?`,
+        confirmText: 'Delete',
+        danger: true,
+      });
+      if (!ok) return;
+      await GSTDB.deleteArn(rec.arn);
+      GSTUI.closeSheet();
+      await loadData();
+      render();
+      GSTUI.toast('ARN deleted.', 'success');
+    };
+  }
+
+  // ------------------ MATRIX EXCEL EXPORT (ALL RETURN TYPES) & BACKUP / RESTORE ------------------
+  function xmlEsc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  async function exportMatrixExcel() {
+    const fyLabel = `${AppState.fy}-${String(Number(AppState.fy) + 1).slice(-2)}`;
+    const sheetsSpec = [
+      { rType: 'GSTR1', sheetName: 'GSTR-1', filterFn: (tp) => tp.gstType === 'REGULAR', isComp: false },
+      { rType: 'GSTR3B', sheetName: 'GSTR-3B', filterFn: (tp) => tp.gstType === 'REGULAR', isComp: false },
+      { rType: 'CMP08', sheetName: 'CMP-08', filterFn: (tp) => tp.gstType === 'COMPOSITION', isComp: true },
+      { rType: 'GSTR7', sheetName: 'GSTR-7', filterFn: (tp) => tp.gstType === 'TDS', isComp: false },
+    ];
+
+    const worksheetsXml = sheetsSpec
+      .map(({ rType, sheetName, filterFn, isComp }) => {
+        const cols = isComp
+          ? GSTConfig.QUARTERS.map((q) => ({ key: q.key, label: q.key }))
+          : GSTConfig.MONTHS_FY.map((m) => ({ key: m.key, label: m.short }));
+        const clients = AppState.taxpayers.filter(filterFn);
+        const headers = ['GSTIN', 'Trade Name', 'Legal Name', 'Reg Type', ...cols.map((c) => c.label)];
+
+        const headerRowXml =
+          '<Row ss:Height="24">' +
+          headers
+            .map((h) => `<Cell ss:StyleID="hdr"><Data ss:Type="String">${xmlEsc(h)}</Data></Cell>`)
+            .join('') +
+          '</Row>';
+
+        const dataRowsXml =
+          clients.length === 0
+            ? `<Row><Cell ss:StyleID="muted"><Data ss:Type="String">No ${xmlEsc(sheetName)} clients</Data></Cell></Row>`
+            : clients
+                .map((tp) => {
+                  const prefs = AppState.prefsMap[tp.gstin] || {};
+                  const statusCells = cols
+                    .map((col) => {
+                      const ev = isComp
+                        ? GSTEngine.evaluateTaxpayerPeriod(
+                            tp,
+                            AppState.fy,
+                            GSTEngine.getQuarterMeta(col.key).endMonthKey,
+                            prefs,
+                            AppState.retIndex
+                          )
+                        : GSTEngine.evaluateTaxpayerPeriod(tp, AppState.fy, col.key, prefs, AppState.retIndex);
+                      const it = ev.items.find((i) => i.returnType === rType) || ev.items[0];
+                      let style = 'cell';
+                      let val = 'N/A';
+                      if (it) {
+                        if (it.state === 'FILED') {
+                          style = 'filed';
+                          val = it.dof ? `Filed (${it.dof})` : 'Filed';
+                        } else if (it.state === 'OVERDUE') {
+                          style = 'overdue';
+                          val = it.dueDate ? `Overdue (${GSTEngine.formatShortDate(it.dueDate)})` : 'Overdue';
+                        } else if (it.state === 'PENDING') {
+                          style = 'pending';
+                          val = it.dueDate ? `Pending (${GSTEngine.formatShortDate(it.dueDate)})` : 'Pending';
+                        } else if (it.state === 'NOT_DUE') {
+                          style = 'muted';
+                          val = it.dueDate ? `Not Due (${GSTEngine.formatShortDate(it.dueDate)})` : 'Not Due';
+                        } else {
+                          style = 'muted';
+                          val = it.label || 'N/A';
+                        }
+                      }
+                      return `<Cell ss:StyleID="${style}"><Data ss:Type="String">${xmlEsc(val)}</Data></Cell>`;
+                    })
+                    .join('');
+
+                  return (
+                    '<Row ss:Height="20">' +
+                    `<Cell ss:StyleID="cell"><Data ss:Type="String">${xmlEsc(tp.gstin)}</Data></Cell>` +
+                    `<Cell ss:StyleID="cell"><Data ss:Type="String">${xmlEsc(tp.alias || tp.tradeName)}</Data></Cell>` +
+                    `<Cell ss:StyleID="cell"><Data ss:Type="String">${xmlEsc(tp.legalName || '')}</Data></Cell>` +
+                    `<Cell ss:StyleID="cell"><Data ss:Type="String">${xmlEsc(formatRegType(tp.gstType))}</Data></Cell>` +
+                    statusCells +
+                    '</Row>'
+                  );
+                })
+                .join('');
+
+        return `
+          <Worksheet ss:Name="${xmlEsc(sheetName)}">
+            <Table>
+              <Column ss:Width="130"/>
+              <Column ss:Width="175"/>
+              <Column ss:Width="175"/>
+              <Column ss:Width="85"/>
+              ${cols.map(() => '<Column ss:Width="95"/>').join('')}
+              ${headerRowXml}
+              ${dataRowsXml}
+            </Table>
+          </Worksheet>
+        `;
+      })
+      .join('');
+
+    const workbookXml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:o="urn:schemas-microsoft-com:office:office"
+ xmlns:x="urn:schemas-microsoft-com:office:excel"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+  <Styles>
+    <Style ss:ID="Default" ss:Name="Normal">
+      <Font ss:FontName="Calibri" ss:Size="10" ss:Color="#0F172A"/>
+      <Alignment ss:Vertical="Center"/>
+    </Style>
+    <Style ss:ID="hdr">
+      <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/>
+      <Interior ss:Color="#0F172A" ss:Pattern="Solid"/>
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+    </Style>
+    <Style ss:ID="cell">
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>
+        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>
+      </Borders>
+    </Style>
+    <Style ss:ID="filed">
+      <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#065F46"/>
+      <Interior ss:Color="#ECFDF5" ss:Pattern="Solid"/>
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+    </Style>
+    <Style ss:ID="pending">
+      <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#92400E"/>
+      <Interior ss:Color="#FFFBEB" ss:Pattern="Solid"/>
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+    </Style>
+    <Style ss:ID="overdue">
+      <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#9F1239"/>
+      <Interior ss:Color="#FFF1F2" ss:Pattern="Solid"/>
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+    </Style>
+    <Style ss:ID="muted">
+      <Font ss:FontName="Calibri" ss:Size="10" ss:Color="#64748B"/>
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+    </Style>
+  </Styles>
+  ${worksheetsXml}
+</Workbook>`;
+
+    await GSTHttp.exportFile(`GSTPulse_Returns_FY${fyLabel}.xls`, '\uFEFF' + workbookXml, 'application/vnd.ms-excel');
+    GSTUI.toast('Excel workbook exported (all return types).', 'success');
+  }
+
+  async function handleImportFile(e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const replace = await GSTUI.confirmDialog({
+        title: 'Import Backup',
+        message: 'Replace existing local records with this backup? Click Cancel to abort.',
+        confirmText: 'Replace & Import',
+      });
+      if (!replace) return;
+      await GSTDB.importAllData(parsed, true);
+      await loadData();
+      render();
+      GSTUI.toast('Backup restored successfully.', 'success');
+    } catch (err) {
+      GSTUI.toast(err.message || 'Invalid JSON backup.', 'error');
+    } finally {
+      e.target.value = '';
+    }
+  }
+
+  // ------------------ GLOBAL DELEGATED CLICK HANDLER ------------------
+  async function handleActionClick(e) {
+    const target = e.target.closest('[data-action]');
+    if (!target) return;
+    const action = target.dataset.action;
+
+    if (action === 'copy-text') {
+      e.stopPropagation();
+      await GSTHttp.copyText(target.dataset.value);
+      GSTUI.toast(`Copied ${target.dataset.value}`, 'success', 1600);
+    } else if (action === 'pick-fy') {
+      openFyPickerSheet();
+    } else if (action === 'pick-month') {
+      openMonthPickerSheet();
+    } else if (action === 'set-kpi') {
+      AppState.kpiFilter = target.dataset.val;
+      render();
+    } else if (action === 'set-type-filter') {
+      AppState.typeFilter = target.dataset.val;
+      render();
+    } else if (action === 'clear-tracker-search') {
+      AppState.search = '';
+      render();
+    } else if (action === 'set-arn-filter') {
+      AppState.arnFilter = target.dataset.val;
+      render();
+    } else if (action === 'clear-arn-search') {
+      AppState.arnSearch = '';
+      render();
+    } else if (action === 'set-matrix-rtype') {
+      AppState.matrixReturnType = target.dataset.val;
+      render();
+    } else if (action === 'toggle-select-gstin') {
+      e.stopPropagation();
+      const g = target.dataset.gstin;
+      if (AppState.selectedGstins.has(g)) AppState.selectedGstins.delete(g);
+      else AppState.selectedGstins.add(g);
+      render();
+    } else if (action === 'toggle-select-arn') {
+      e.stopPropagation();
+      const a = target.dataset.arn;
+      if (AppState.selectedArns.has(a)) AppState.selectedArns.delete(a);
+      else AppState.selectedArns.add(a);
+      render();
+    } else if (action === 'open-client') {
+      if (AppState.selectMode) return;
+      openClientDetailSheet(target.dataset.gstin);
+    } else if (action === 'sync-one-gstin') {
+      e.stopPropagation();
+      const tp = AppState.taxpayers.find((t) => t.gstin === target.dataset.gstin);
+      if (tp) runTaxpayerBatchSync([tp]);
+    } else if (action === 'open-arn') {
+      if (AppState.selectMode) return;
+      openArnDetailSheet(target.dataset.arn);
+    } else if (action === 'sync-one-arn') {
+      e.stopPropagation();
+      const rec = AppState.arns.find((a) => a.arn === target.dataset.arn);
+      if (rec) runArnBatchSync([rec], { ignoreTerminal: false });
+    } else if (action === 'view-tracked-gstin') {
+      e.stopPropagation();
+      AppState.tab = 'tracker';
+      render();
+      openClientDetailSheet(target.dataset.gstin);
+    } else if (action === 'promote-arn-gstin') {
+      e.stopPropagation();
+      AppState.tab = 'tracker';
+      render();
+      openAddGstinSheet(target.dataset.gstin, '');
+    } else if (action === 'export-matrix-excel') {
+      exportMatrixExcel();
+    } else if (action === 'snooze-reminder') {
+      const days = Math.max(1, Number(target.dataset.days || 1));
+      const until = Date.now() + days * 24 * 60 * 60 * 1000;
+      await GSTDB.saveSetting('reminderSnoozedUntil', until);
+      AppState.settings.reminderSnoozedUntil = until;
+      render();
+      GSTUI.toast(`Reminder hidden for ${days} day${days > 1 ? 's' : ''}.`, 'info', 1800);
+    } else if (action === 'open-portal-webview') {
+      await GSTVault.openPortalWebView(GSTConfig.ENDPOINTS.PORTAL_DASHBOARD, 'GST Portal');
+    } else if (action === 'set-dev-transport') {
+      await GSTDB.saveSetting('transportMode', target.dataset.val);
+      await loadData();
+      render();
+    } else if (action === 'save-settings') {
+      const repoEl = document.getElementById('set-github-repo');
+      const autoUpdEl = document.getElementById('set-autoupdate');
+      const next = {
+        batchDelayMs: Number(document.getElementById('set-delay').value || 650),
+        autoSyncOnAdd: Boolean(document.getElementById('set-autosync').checked),
+        githubRepo: repoEl ? (repoEl.value.trim() || 'expertca/GSTPulse') : AppState.settings.githubRepo,
+        autoCheckUpdates: autoUpdEl ? Boolean(autoUpdEl.checked) : AppState.settings.autoCheckUpdates,
+      };
+      const pxEl = document.getElementById('set-proxy-url');
+      if (pxEl) next.proxyBaseUrl = GSTHttp.sanitizeProxyBase(pxEl.value);
+
+      await GSTDB.saveSettings(next);
+      AppState.settings = await GSTDB.getSettings();
+      render();
+      GSTUI.toast('Preferences saved.', 'success');
+    } else if (action === 'check-app-update') {
+      const repoEl = document.getElementById('set-github-repo');
+      if (repoEl && repoEl.value.trim()) {
+        AppState.settings.githubRepo = repoEl.value.trim();
+        await GSTDB.saveSetting('githubRepo', AppState.settings.githubRepo);
+      }
+      try {
+        GSTUI.toast('Checking GitHub releases...', 'info', 1600);
+        await GSTUpdater.checkForUpdates(AppState.settings, { manual: true });
+      } catch (err) {
+        GSTUI.toast(err.message || 'Could not check updates.', 'error', 3500);
+      }
+    } else if (action === 'test-connection') {
+      const pxEl = document.getElementById('set-proxy-url');
+      const tempSettings = Object.assign({}, AppState.settings, {
+        proxyBaseUrl: pxEl ? GSTHttp.sanitizeProxyBase(pxEl.value) : AppState.settings.proxyBaseUrl,
+      });
+      try {
+        await GSTApi.fetchCaptcha(tempSettings);
+        GSTUI.toast('Connected! GST Captcha endpoint responded 200 OK.', 'success');
+      } catch (err) {
+        GSTUI.toast(err.message || 'Connection test failed.', 'error', 4000);
+      }
+    } else if (action === 'export-backup') {
+      const dump = await GSTDB.exportAllData();
+      const stamp = new Date().toISOString().slice(0, 10);
+      await GSTHttp.exportFile(`gstpulse-backup-${stamp}.json`, JSON.stringify(dump, null, 2), 'application/json');
+      GSTUI.toast('Backup JSON exported.', 'success');
+    } else if (action === 'trigger-import') {
+      document.getElementById('import-json-input').click();
+    } else if (action === 'seed-demo') {
+      await GSTDB.seedDemoData();
+      await loadData();
+      render();
+      GSTUI.toast('Loaded sample GST clients.', 'success');
+    } else if (action === 'clear-all') {
+      const ok = await GSTUI.confirmDialog({
+        title: 'Clear All Local Data?',
+        message: 'This removes all GSTINs, return history, ledgers, and ARNs from this device.',
+        confirmText: 'Clear All',
+        danger: true,
+      });
+      if (!ok) return;
+      await GSTDB.clearAllData();
+      await loadData();
+      render();
+      GSTUI.toast('All local data cleared.', 'warning');
+    }
+  }
+
+  function setupNavigationAndHardwareBack() {
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.onclick = () => {
+        AppState.tab = btn.dataset.tab;
+        AppState.selectMode = false;
+        AppState.selectedGstins.clear();
+        AppState.selectedArns.clear();
+        render();
+      };
+    });
+
+    document.addEventListener('click', handleActionClick);
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && GSTUI.hasOpenModal()) {
+        GSTUI.closeTopModal();
+      }
+    });
+
+    const plugins = GSTHttp.getPlugins();
+    if (GSTHttp.isNativeCapacitor() && plugins.App) {
+      plugins.App.addListener('backButton', () => {
+        if (GSTUI.closeTopModal()) return;
+        if (AppState.selectMode) {
+          AppState.selectMode = false;
+          AppState.selectedGstins.clear();
+          AppState.selectedArns.clear();
+          render();
+          return;
+        }
+        if (AppState.tab !== 'tracker') {
+          AppState.tab = 'tracker';
+          render();
+          return;
+        }
+        plugins.App.exitApp();
+      });
+    }
+  }
+
+  async function boot() {
+    await GSTHttp.initNativeChrome();
+    setupNavigationAndHardwareBack();
+    try {
+      await loadData();
+      const lastGstin = GSTVault.getLastSessionGstin();
+      await ensureValidPortalSession(lastGstin);
+    } catch (err) {
+      console.error('Boot loadData error:', err);
+      GSTUI.toast(err.message || 'Database initialization warning', 'error', 4000);
+    }
+    render();
+
+    // Fetch live GSTN Important Dates (/fomessage/impdts) in background and re-evaluate due dates
+    GSTApi.fetchImportantDates(AppState.settings)
+      .then(async (impList) => {
+        if (Array.isArray(impList) && impList.length > 0) {
+          await GSTDB.saveSetting('cachedImpdts', impList);
+          AppState.settings.cachedImpdts = impList;
+          GSTEngine.setImportantDates(impList);
+          await loadData();
+          render();
+        }
+      })
+      .catch(() => {});
+
+    // Check GitHub Releases (expertca/GSTPulse) for newer APK versions in background
+    if (global.GSTUpdater) {
+      GSTUpdater.checkForUpdates(AppState.settings, { manual: false }).catch(() => {});
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})(window);

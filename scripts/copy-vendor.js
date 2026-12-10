@@ -1,0 +1,124 @@
+// Syncs offline vendor files, versionName/versionCode, APK archive name, icons, permissions, and GSTVaultPlugin
+const fs = require('fs');
+const path = require('path');
+
+const rootDir = path.join(__dirname, '..');
+
+// 1. Copy local dexie.min.js into www/vendor/
+const dexieSrc = path.join(rootDir, 'node_modules', 'dexie', 'dist', 'dexie.min.js');
+const dexieDestDir = path.join(rootDir, 'www', 'vendor');
+const dexieDest = path.join(dexieDestDir, 'dexie.min.js');
+
+if (fs.existsSync(dexieSrc)) {
+  fs.mkdirSync(dexieDestDir, { recursive: true });
+  fs.copyFileSync(dexieSrc, dexieDest);
+  console.log('[sync-meta] Copied dexie.min.js -> www/vendor/dexie.min.js');
+} else {
+  console.warn('[sync-meta] dexie.min.js not found in node_modules (run npm install first).');
+}
+
+// 2. Sync versionName, versionCode & output APK filename (GSTPulse-v<version>-debug.apk) into android/app/build.gradle
+const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+const versionName = String(pkg.version || '1.3.7').trim();
+const parts = versionName.split('.').map((n) => parseInt(n, 10) || 0);
+const versionCode = (parts[0] || 1) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
+const archiveBase = `GSTPulse-v${versionName}`;
+
+const buildGradlePath = path.join(rootDir, 'android', 'app', 'build.gradle');
+if (fs.existsSync(buildGradlePath)) {
+  let gradle = fs.readFileSync(buildGradlePath, 'utf8');
+  gradle = gradle
+    .replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
+    .replace(/versionName\s+"[^"]+"/, `versionName "${versionName}"`);
+
+  // Gradle 9+ compatible APK/AAB output naming (outputs GSTPulse-v1.3.3-debug.apk)
+  const baseBlock = `base {\n    archivesName = "${archiveBase}"\n}`;
+  if (/base\s*\{\s*archivesName\s*=\s*"[^"]*"\s*\}/.test(gradle)) {
+    gradle = gradle.replace(/base\s*\{\s*archivesName\s*=\s*"[^"]*"\s*\}/, baseBlock);
+  } else {
+    gradle = gradle.trimEnd() + `\n\n${baseBlock}\n`;
+  }
+
+  fs.writeFileSync(buildGradlePath, gradle, 'utf8');
+  console.log(`[sync-meta] Updated Android versionName="${versionName}", versionCode=${versionCode}, archivesName="${archiveBase}"`);
+}
+
+// 3. Copy custom GSTPulse launcher & adaptive icons into android/app/src/main/res/
+const resSrc = path.join(rootDir, 'resources', 'android-res');
+const resDest = path.join(rootDir, 'android', 'app', 'src', 'main', 'res');
+
+if (fs.existsSync(resSrc) && fs.existsSync(resDest)) {
+  for (const folder of fs.readdirSync(resSrc)) {
+    const srcSub = path.join(resSrc, folder);
+    if (!fs.statSync(srcSub).isDirectory()) continue;
+    const destSub = path.join(resDest, folder);
+    fs.mkdirSync(destSub, { recursive: true });
+    for (const file of fs.readdirSync(srcSub)) {
+      fs.copyFileSync(path.join(srcSub, file), path.join(destSub, file));
+    }
+  }
+  const oldBgXml = path.join(resDest, 'drawable', 'ic_launcher_background.xml');
+  if (fs.existsSync(oldBgXml)) {
+    fs.unlinkSync(oldBgXml);
+  }
+  console.log('[sync-meta] Installed custom GSTPulse launcher & adaptive icons into Android res/');
+}
+
+// 4. Ensure USE_BIOMETRIC & USE_FINGERPRINT permissions exist in AndroidManifest.xml
+const manifestPath = path.join(rootDir, 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
+if (fs.existsSync(manifestPath)) {
+  let manifest = fs.readFileSync(manifestPath, 'utf8');
+  let changed = false;
+  const perms = [
+    'android.permission.USE_BIOMETRIC',
+    'android.permission.USE_FINGERPRINT',
+    'android.permission.REQUEST_INSTALL_PACKAGES',
+  ];
+  for (const p of perms) {
+    if (!manifest.includes(p)) {
+      manifest = manifest.replace(
+        '<application',
+        `    <uses-permission android:name="${p}" />\n\n    <application`
+      );
+      changed = true;
+    }
+  }
+  if (changed) {
+    fs.writeFileSync(manifestPath, manifest, 'utf8');
+    console.log('[sync-meta] Added USE_BIOMETRIC permission to AndroidManifest.xml');
+  }
+}
+
+// 5. Copy native GSTVaultPlugin.java & register in MainActivity.java
+const javaPkgDir = path.join(rootDir, 'android', 'app', 'src', 'main', 'java', 'com', 'gstpulse', 'tracker');
+const pluginSrc = path.join(rootDir, 'resources', 'android-native', 'GSTVaultPlugin.java');
+if (fs.existsSync(javaPkgDir) && fs.existsSync(pluginSrc)) {
+  fs.copyFileSync(pluginSrc, path.join(javaPkgDir, 'GSTVaultPlugin.java'));
+  const mainActPath = path.join(javaPkgDir, 'MainActivity.java');
+  if (fs.existsSync(mainActPath)) {
+    const mainActContent = `package com.gstpulse.tracker;
+
+import android.os.Bundle;
+import android.webkit.CookieManager;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(GSTVaultPlugin.class);
+        super.onCreate(savedInstanceState);
+    }
+
+    @Override
+    public void onPause() {
+        try {
+            CookieManager.getInstance().flush();
+        } catch (Exception ignored) {}
+        super.onPause();
+    }
+}
+`;
+    fs.writeFileSync(mainActPath, mainActContent, 'utf8');
+    console.log('[sync-meta] Installed & registered native GSTVaultPlugin in MainActivity.java');
+  }
+}

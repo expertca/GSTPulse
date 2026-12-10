@@ -1,0 +1,775 @@
+(function (global) {
+  'use strict';
+
+  const ICONS = {
+    refresh: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>',
+    plus: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+    search: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+    copy: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+    close: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+    chevLeft: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>',
+    chevRight: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>',
+    chevDown: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+    download: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+    upload: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
+    trash: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
+    checkSquare: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
+    checkCircle: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+    clock: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+    alert: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
+    key: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>',
+    lock: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+    globe: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>',
+    eye: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
+  };
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatINR(val) {
+    const num = Number(val || 0);
+    return '₹' + num.toLocaleString('en-IN', { maximumFractionDigits: 0 });
+  }
+
+  function toast(message, type = 'info', duration = 2800) {
+    const wrap = document.getElementById('toast-wrap');
+    if (!wrap) return;
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.textContent = message;
+    wrap.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transition = 'opacity 0.2s';
+      setTimeout(() => el.remove(), 220);
+    }, duration);
+  }
+
+  function confirmDialog({ title, message, confirmText = 'Confirm', danger = false }) {
+    return new Promise((resolve) => {
+      const root = document.getElementById('dialog-root');
+      root.innerHTML = `
+        <div class="dialog-backdrop" id="active-dialog">
+          <div class="dialog" role="alertdialog" aria-modal="true">
+            <h3>${esc(title)}</h3>
+            <p>${esc(message)}</p>
+            <div class="dialog-actions">
+              <button type="button" class="btn btn-sm" id="dlg-cancel">Cancel</button>
+              <button type="button" class="btn btn-sm ${danger ? 'btn-danger' : 'btn-primary'}" id="dlg-ok">${esc(confirmText)}</button>
+            </div>
+          </div>
+        </div>
+      `;
+      const cleanup = (val) => {
+        root.innerHTML = '';
+        resolve(val);
+      };
+      document.getElementById('dlg-cancel').onclick = () => cleanup(false);
+      document.getElementById('dlg-ok').onclick = () => cleanup(true);
+      document.getElementById('active-dialog').onclick = (e) => {
+        if (e.target.id === 'active-dialog') cleanup(false);
+      };
+    });
+  }
+
+  function openSheet(title, bodyHtml, options = {}) {
+    const fullCls = options && options.fullScreen ? 'sheet-full' : '';
+    const root = document.getElementById('sheet-root');
+    root.innerHTML = `
+      <div class="sheet-backdrop" id="sheet-backdrop">
+        <div class="sheet ${fullCls}" role="dialog" aria-modal="true">
+          <div class="sheet-handle"></div>
+          <div class="sheet-header">
+            <h2 class="sheet-title">${esc(title)}</h2>
+            <button type="button" class="hdr-btn icon-only" id="sheet-close-btn" aria-label="Close">${ICONS.close}</button>
+          </div>
+          <div class="sheet-body" id="sheet-body">${bodyHtml}</div>
+        </div>
+      </div>
+    `;
+    document.getElementById('sheet-close-btn').onclick = closeSheet;
+    document.getElementById('sheet-backdrop').onclick = (e) => {
+      if (e.target.id === 'sheet-backdrop') closeSheet();
+    };
+  }
+
+  function closeSheet() {
+    const root = document.getElementById('sheet-root');
+    if (root) root.innerHTML = '';
+  }
+
+  function hasOpenModal() {
+    const s = document.getElementById('sheet-root');
+    const d = document.getElementById('dialog-root');
+    return Boolean((s && s.innerHTML.trim()) || (d && d.innerHTML.trim()));
+  }
+
+  function closeTopModal() {
+    const d = document.getElementById('dialog-root');
+    if (d && d.innerHTML.trim()) {
+      d.innerHTML = '';
+      return true;
+    }
+    const s = document.getElementById('sheet-root');
+    if (s && s.innerHTML.trim()) {
+      s.innerHTML = '';
+      return true;
+    }
+    return false;
+  }
+
+  function renderSyncBanner(progress) {
+    const el = document.getElementById('sync-banner');
+    if (!el) return;
+    if (!progress || !progress.running) {
+      el.classList.add('hidden');
+      return;
+    }
+    el.classList.remove('hidden');
+    const pct = progress.total ? Math.round((progress.completed / progress.total) * 100) : 0;
+    el.innerHTML = `
+      <div class="sync-banner-row">
+        <div class="sync-banner-text">
+          <span class="spin" style="display:inline-flex">${ICONS.refresh}</span>
+          <span>${esc(progress.label)}</span>
+        </div>
+        <button type="button" class="sync-cancel-btn" id="btn-cancel-sync">Stop</button>
+      </div>
+      <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+    `;
+    document.getElementById('btn-cancel-sync').onclick = () => GSTSync.cancel();
+  }
+
+  function renderTrackerView(ctx) {
+    const {
+      fy,
+      monthKey,
+      evaluations,
+      kpis,
+      kpiFilter,
+      typeFilter,
+      search,
+      selectMode,
+      selectedGstins,
+      activeSession,
+      settings,
+    } = ctx;
+
+    const RETURN_SHORT = {
+      GSTR1: 'R1',
+      GSTR3B: 'R3B',
+      CMP08: 'CMP08',
+      GSTR7: 'R7',
+      GSTR9: 'R9',
+    };
+
+    const snoozedUntil = Number((settings && settings.reminderSnoozedUntil) || 0);
+    const reminder = Date.now() > snoozedUntil ? GSTEngine.computeSmartReminder(evaluations) : null;
+    const reminderHtml = reminder
+      ? `
+        <div class="reminder-card">
+          <div class="reminder-top">
+            <div>
+              <div class="reminder-title">${ICONS.alert}
+                <span>
+                  ${reminder.overdueClients > 0 ? `${reminder.overdueClients} Overdue` : ''}
+                  ${reminder.overdueClients > 0 && reminder.dueSoonClients > 0 ? ' · ' : ''}
+                  ${reminder.dueSoonClients > 0 ? `${reminder.dueSoonClients} Due Soon` : ''}
+                </span>
+              </div>
+              <div class="reminder-desc">
+                ${reminder.dueTypes.join(', ')}${reminder.earliestDue ? ` · Earliest due ${GSTEngine.formatShortDate(reminder.earliestDue)}` : ''}
+              </div>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" style="height:28px; padding:0 10px; font-size:11px" data-action="set-kpi" data-val="${reminder.overdueClients > 0 ? 'OVERDUE' : 'PENDING'}">
+              View Due
+            </button>
+          </div>
+          <div class="reminder-actions">
+            <span class="snooze-group">Hide for:
+              <button type="button" class="snooze-btn" data-action="snooze-reminder" data-days="1">1d</button>
+              <button type="button" class="snooze-btn" data-action="snooze-reminder" data-days="3">3d</button>
+              <button type="button" class="snooze-btn" data-action="snooze-reminder" data-days="7">7d</button>
+            </span>
+          </div>
+        </div>
+      `
+      : '';
+
+    const fyLabel = `${fy}-${String(Number(fy) + 1).slice(-2)}`;
+    const mMeta = GSTEngine.getMonthMeta(monthKey);
+    const mYear = GSTEngine.calendarYearFor(fy, mMeta.num);
+
+    const filtered = evaluations.filter((ev) => {
+      const tp = ev.taxpayer;
+      if (kpiFilter === 'FILED' && ev.overall !== 'FILED') return false;
+      if (kpiFilter === 'PENDING' && ev.overall !== 'PENDING') return false;
+      if (kpiFilter === 'OVERDUE' && ev.overall !== 'OVERDUE') return false;
+      if (typeFilter !== 'ALL' && tp.gstType !== typeFilter) return false;
+      if (search) {
+        const q = search.toLowerCase();
+        const cName = (tp.contacted && tp.contacted.name) || '';
+        const cMob = (tp.contacted && tp.contacted.mobNum) || '';
+        const cMail = (tp.contacted && tp.contacted.email) || '';
+        const hay = `${tp.tradeName} ${tp.legalName} ${tp.alias || ''} ${tp.gstin} ${cName} ${cMob} ${cMail} ${tp.constitution || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const cardsHtml =
+      filtered.length === 0
+        ? `<div class="empty-state">
+            <h3>${evaluations.length === 0 ? 'No GSTINs Added Yet' : 'No Matching Clients'}</h3>
+            <p>${evaluations.length === 0 ? 'Tap + Add GSTIN to fetch live taxpayer details or quick-add a client.' : 'Adjust your search, KPI filter, or GST type filter.'}</p>
+          </div>`
+        : filtered
+            .map((ev) => {
+              const tp = ev.taxpayer;
+              const isSel = selectedGstins.has(tp.gstin);
+              const isCancelled = String(tp.status || '').toLowerCase().includes('cancel') || Boolean(tp.cancelledOn);
+              const isSessionActive = activeSession && activeSession.gstin === tp.gstin;
+              const badgeClass =
+                tp.gstType === 'COMPOSITION'
+                  ? 'type-composition'
+                  : tp.gstType === 'TDS'
+                  ? 'type-tds'
+                  : 'type-regular';
+
+              // Key symbol ONLY if login details exist
+              let credBadge = '';
+              if (tp.portalUsername) {
+                if (isSessionActive) {
+                  credBadge = `<span class="key-only-badge ok" title="Logged in">${ICONS.key}</span>`;
+                } else if (tp.credStatus === 'WRONG_PASSWORD') {
+                  credBadge = `<span class="key-only-badge bad" title="Wrong password">${ICONS.key}</span>`;
+                } else if (tp.credStatus === 'EXPIRED') {
+                  credBadge = `<span class="key-only-badge exp" title="Password expired">${ICONS.key}</span>`;
+                } else {
+                  credBadge = `<span class="key-only-badge" title="Portal login saved">${ICONS.key}</span>`;
+                }
+              }
+
+              const pills = ev.items
+                .map((it) => {
+                  const cls =
+                    it.state === 'FILED'
+                      ? 'status-filed'
+                      : it.state === 'OVERDUE'
+                      ? 'status-overdue'
+                      : it.state === 'PENDING'
+                      ? 'status-pending'
+                      : it.state === 'NOT_DUE'
+                      ? 'status-notdue'
+                      : 'status-na';
+                  const stIcon =
+                    it.state === 'FILED'
+                      ? ICONS.checkCircle
+                      : it.state === 'OVERDUE'
+                      ? ICONS.alert
+                      : it.state === 'PENDING' || it.state === 'NOT_DUE'
+                      ? ICONS.clock
+                      : '';
+                  const shortCode = RETURN_SHORT[it.returnType] || it.returnType;
+                  const qTag = it.periodKey.startsWith('Q') ? ` ${it.periodKey}` : '';
+                  const dateText =
+                    it.state === 'FILED'
+                      ? (it.dof || '')
+                      : it.state === 'NA'
+                      ? 'N/A'
+                      : it.dueDate
+                      ? GSTEngine.formatShortDate(it.dueDate)
+                      : '';
+                  return `
+                    <div class="ret-pill ${cls}">
+                      <span class="ret-pill-left">${esc(shortCode)}<span class="ret-pill-qtag">${esc(qTag)}</span></span>
+                      <span class="ret-pill-right tabular">${stIcon}${esc(dateText)}</span>
+                    </div>
+                  `;
+                })
+                .join('');
+
+              return `
+                <article class="card ${isSel ? 'selected' : ''} ${ev.overall === 'NA' ? 'inactive-card' : ''}" data-gstin="${esc(tp.gstin)}">
+                  <div class="card-top">
+                    <div class="card-left">
+                      ${selectMode ? `<input type="checkbox" class="select-check" data-action="toggle-select-gstin" data-gstin="${esc(tp.gstin)}" ${isSel ? 'checked' : ''} />` : ''}
+                      <div class="card-title-wrap" data-action="open-client" data-gstin="${esc(tp.gstin)}" style="cursor:pointer">
+                        <div class="card-title">${esc(tp.alias || tp.tradeName)}</div>
+                        <div class="gstin-row">
+                          <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${esc(tp.gstin)}">
+                            ${esc(tp.gstin)} ${ICONS.copy}
+                          </button>
+                          <span class="type-badge ${badgeClass}">${esc(ev.prefBadge)}</span>
+                          ${credBadge}
+                          ${isCancelled ? '<span class="type-badge type-cancelled">Cancelled</span>' : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <button type="button" class="mini-sync-btn" data-action="sync-one-gstin" data-gstin="${esc(tp.gstin)}" title="Sync returns">
+                      ${ICONS.refresh}
+                    </button>
+                  </div>
+                  <div class="return-grid" data-action="open-client" data-gstin="${esc(tp.gstin)}" style="cursor:pointer">
+                    ${pills}
+                  </div>
+                  ${tp.syncError ? `<div class="card-err-line">${esc(tp.syncError)}</div>` : ''}
+                </article>
+              `;
+            })
+            .join('');
+
+    return `
+      <div class="period-bar">
+        <button type="button" class="picker-btn" data-action="pick-fy">
+          <span>FY ${esc(fyLabel)}</span>
+          ${ICONS.chevDown}
+        </button>
+        <div class="period-nav-group">
+          <button type="button" class="step-btn" id="btn-prev-month" aria-label="Previous period">${ICONS.chevLeft}</button>
+          <button type="button" class="picker-btn grow" data-action="pick-month">
+            <span>${esc(mMeta.name)} ${mYear} (${esc(mMeta.quarter)})</span>
+            ${ICONS.chevDown}
+          </button>
+          <button type="button" class="step-btn" id="btn-next-month" aria-label="Next period">${ICONS.chevRight}</button>
+        </div>
+      </div>
+
+      <div class="view-container">
+        ${reminderHtml}
+        <div class="kpi-grid">
+          <button type="button" class="kpi-card ${kpiFilter === 'ALL' ? 'active' : ''}" data-action="set-kpi" data-val="ALL">
+            <span class="kpi-val tabular">${kpis.all}</span>
+            <span class="kpi-label">Clients</span>
+          </button>
+          <button type="button" class="kpi-card kpi-filed ${kpiFilter === 'FILED' ? 'active' : ''}" data-action="set-kpi" data-val="FILED">
+            <span class="kpi-val filed tabular">${kpis.filed}</span>
+            <span class="kpi-label">Filed</span>
+          </button>
+          <button type="button" class="kpi-card kpi-pending ${kpiFilter === 'PENDING' ? 'active' : ''}" data-action="set-kpi" data-val="PENDING">
+            <span class="kpi-val pending tabular">${kpis.pending}</span>
+            <span class="kpi-label">Pending</span>
+          </button>
+          <button type="button" class="kpi-card kpi-overdue ${kpiFilter === 'OVERDUE' ? 'active' : ''}" data-action="set-kpi" data-val="OVERDUE">
+            <span class="kpi-val overdue tabular">${kpis.overdue}</span>
+            <span class="kpi-label">Overdue</span>
+          </button>
+        </div>
+
+        <div class="search-box">
+          ${ICONS.search}
+          <input type="search" class="search-input" id="tracker-search" placeholder="Search trade name, legal name, or GSTIN..." value="${esc(search)}" />
+          ${search ? `<button type="button" class="search-clear" data-action="clear-tracker-search">${ICONS.close}</button>` : ''}
+        </div>
+
+        <div class="chip-row">
+          ${[
+            ['ALL', 'All Types'],
+            ['REGULAR', 'Regular'],
+            ['COMPOSITION', 'Composition'],
+            ['TDS', 'TDS (GSTR-7)'],
+          ]
+            .map(([val, lbl]) => `<button type="button" class="chip ${typeFilter === val ? 'active' : ''}" data-action="set-type-filter" data-val="${val}">${lbl}</button>`)
+            .join('')}
+        </div>
+
+        <div class="card-list">${cardsHtml}</div>
+      </div>
+    `;
+  }
+
+  function renderArnView(ctx) {
+    const { arns, taxpayers, arnFilter, arnSearch, selectMode, selectedArns } = ctx;
+    const trackedGstins = new Set((taxpayers || []).map((t) => String(t.gstin || '').toUpperCase()));
+
+    const filtered = arns.filter((a) => {
+      const cat = GSTEngine.classifyArnStatus(a);
+      if (arnFilter !== 'ALL' && cat !== arnFilter) return false;
+      if (arnSearch) {
+        const q = arnSearch.toLowerCase();
+        const hay = `${a.arn} ${a.label || ''} ${a.appType} ${a.jurisdiction} ${a.gstin || ''} ${a.status}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const cardsHtml =
+      filtered.length === 0
+        ? `<div class="empty-state">
+            <h3>${arns.length === 0 ? 'No ARNs Tracked Yet' : 'No Matching ARNs'}</h3>
+            <p>${arns.length === 0 ? 'Tap + Track ARN to monitor new registrations, amendments, cancellations, or refunds.' : 'Try changing your status filter or search text.'}</p>
+          </div>`
+        : filtered
+            .map((a) => {
+              const cat = GSTEngine.classifyArnStatus(a);
+              const isSel = selectedArns.has(a.arn);
+              const pillCls =
+                cat === 'APPROVED'
+                  ? 'arn-approved'
+                  : cat === 'REJECTED'
+                  ? 'arn-rejected'
+                  : cat === 'CLARIFICATION'
+                  ? 'arn-clarification'
+                  : 'arn-pending';
+
+              const doneCount = (a.completedStages || []).length;
+              const segs = [1, 2, 3, 4]
+                .map((n) => {
+                  let cls = '';
+                  if (n <= doneCount) {
+                    if (cat === 'REJECTED' && n === doneCount) cls = 'rej';
+                    else if (cat === 'CLARIFICATION' && n === doneCount) cls = 'clar';
+                    else cls = 'done';
+                  } else if (n === doneCount + 1 && cat === 'PENDING') {
+                    cls = 'current';
+                  }
+                  return `<div class="stage-seg ${cls}"></div>`;
+                })
+                .join('');
+
+              return `
+                <article class="card ${isSel ? 'selected' : ''}">
+                  <div class="card-top">
+                    <div class="card-left">
+                      ${selectMode ? `<input type="checkbox" class="select-check" data-action="toggle-select-arn" data-arn="${esc(a.arn)}" ${isSel ? 'checked' : ''} />` : ''}
+                      <div class="card-title-wrap" data-action="open-arn" data-arn="${esc(a.arn)}" style="cursor:pointer">
+                        <div class="card-title">${esc(a.label || a.appType)}</div>
+                        <div class="card-sub">${esc(a.appType)}${a.arnDate ? ` · Filed ${esc(a.arnDate)}` : ''}</div>
+                        <div class="gstin-row">
+                          <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${esc(a.arn)}">
+                            ${esc(a.arn)} ${ICONS.copy}
+                          </button>
+                          <span class="arn-status-pill ${pillCls}">${esc(a.status)}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <button type="button" class="mini-sync-btn" data-action="sync-one-arn" data-arn="${esc(a.arn)}" title="Track ARN">
+                      ${ICONS.refresh}
+                    </button>
+                  </div>
+
+                  <div class="stage-bars" data-action="open-arn" data-arn="${esc(a.arn)}" style="cursor:pointer">${segs}</div>
+
+                  <div class="arn-meta">
+                    <span>${esc(a.authority ? `${a.authority} · ` : '')}${esc(a.jurisdiction || 'Jurisdiction pending')}</span>
+                    <span>${GSTEngine.formatRelativeTime(a.lastSynced)}</span>
+                  </div>
+
+                  ${a.gstin ? `
+                    <div style="margin-top:9px; display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:9px; border-top:1px dashed var(--border);">
+                      <span class="mono" style="font-size:12px; font-weight:700; color:var(--emerald)">GSTIN: ${esc(a.gstin)}</span>
+                      ${
+                        trackedGstins.has(String(a.gstin).toUpperCase())
+                          ? `<button type="button" class="btn btn-sm" data-action="view-tracked-gstin" data-gstin="${esc(a.gstin)}">✓ In Tracker</button>`
+                          : `<button type="button" class="btn btn-sm btn-success" data-action="promote-arn-gstin" data-gstin="${esc(a.gstin)}">+ Add to Tracker</button>`
+                      }
+                    </div>
+                  ` : ''}
+
+                  ${a.syncError ? `
+                    <div class="arn-error-note">
+                      <span>${esc(a.syncError)}</span>
+                      <button type="button" style="font-weight:700; color:inherit; text-decoration:underline" data-action="sync-one-arn" data-arn="${esc(a.arn)}">Retry</button>
+                    </div>
+                  ` : ''}
+                </article>
+              `;
+            })
+            .join('');
+
+    return `
+      <div class="view-container">
+        <div class="search-box">
+          ${ICONS.search}
+          <input type="search" class="search-input" id="arn-search" placeholder="Search ARN, client label, jurisdiction, GSTIN..." value="${esc(arnSearch)}" />
+          ${arnSearch ? `<button type="button" class="search-clear" data-action="clear-arn-search">${ICONS.close}</button>` : ''}
+        </div>
+
+        <div class="chip-row">
+          ${[
+            ['ALL', `All (${arns.length})`],
+            ['PENDING', 'Pending'],
+            ['CLARIFICATION', 'Clarification'],
+            ['APPROVED', 'Approved'],
+            ['REJECTED', 'Rejected'],
+          ]
+            .map(([val, lbl]) => `<button type="button" class="chip ${arnFilter === val ? 'active' : ''}" data-action="set-arn-filter" data-val="${val}">${lbl}</button>`)
+            .join('')}
+        </div>
+
+        <div class="card-list">${cardsHtml}</div>
+      </div>
+    `;
+  }
+
+  function renderMatrixView(ctx) {
+    const { fy, taxpayers, prefsMap, retIndex, matrixReturnType } = ctx;
+    const fyLabel = `${fy}-${String(Number(fy) + 1).slice(-2)}`;
+
+    const isComp = matrixReturnType === 'CMP08';
+    const cols = isComp
+      ? GSTConfig.QUARTERS.map((q) => ({ key: q.key, label: q.key }))
+      : GSTConfig.MONTHS_FY.map((m) => ({ key: m.key, label: m.short }));
+
+    const filteredClients = taxpayers.filter((tp) => {
+      if (matrixReturnType === 'CMP08') return tp.gstType === 'COMPOSITION';
+      if (matrixReturnType === 'GSTR7') return tp.gstType === 'TDS';
+      return tp.gstType === 'REGULAR';
+    });
+
+    const rowsHtml = filteredClients
+      .map((tp) => {
+        const prefs = prefsMap[tp.gstin] || {};
+        const cells = cols
+          .map((col) => {
+            const ev = isComp
+              ? GSTEngine.evaluateTaxpayerPeriod(tp, fy, GSTEngine.getQuarterMeta(col.key).endMonthKey, prefs, retIndex)
+              : GSTEngine.evaluateTaxpayerPeriod(tp, fy, col.key, prefs, retIndex);
+            const item = ev.items.find((i) => i.returnType === matrixReturnType) || ev.items[0];
+            if (!item || item.state === 'NA' || item.state === 'NOT_DUE') {
+              return `<td><span class="m-cell m-na">—</span></td>`;
+            }
+            if (item.state === 'FILED') {
+              return `<td title="Filed ${esc(item.dof)}"><span class="m-cell m-filed">✓</span></td>`;
+            }
+            if (item.state === 'OVERDUE') {
+              return `<td title="Overdue (Due ${esc(item.dueDate)})"><span class="m-cell m-overdue">!</span></td>`;
+            }
+            return `<td title="Pending (Due ${esc(item.dueDate)})"><span class="m-cell m-pending">•</span></td>`;
+          })
+          .join('');
+
+        return `
+          <tr>
+            <td class="sticky-col" data-action="open-client" data-gstin="${esc(tp.gstin)}" style="cursor:pointer">
+              <div style="font-weight:700; overflow:hidden; text-overflow:ellipsis">${esc(tp.alias || tp.tradeName)}</div>
+              <div class="mono" style="font-size:10px; color:var(--text-muted)">${esc(tp.gstin)}</div>
+            </td>
+            ${cells}
+          </tr>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="matrix-shell">
+        <div class="matrix-fixed-top">
+          <div class="matrix-toolbar">
+            <button type="button" class="picker-btn" data-action="pick-fy">
+              <span>FY ${esc(fyLabel)}</span>
+              ${ICONS.chevDown}
+            </button>
+            <button type="button" class="btn btn-sm btn-primary" data-action="export-matrix-excel">
+              ${ICONS.download} Export Excel
+            </button>
+          </div>
+
+          <div class="chip-row">
+            ${[
+              ['GSTR1', 'GSTR-1'],
+              ['GSTR3B', 'GSTR-3B'],
+              ['CMP08', 'CMP-08'],
+              ['GSTR7', 'GSTR-7'],
+            ]
+              .map(([val, lbl]) => `<button type="button" class="chip ${matrixReturnType === val ? 'active' : ''}" data-action="set-matrix-rtype" data-val="${val}">${lbl}</button>`)
+              .join('')}
+          </div>
+
+          <div class="matrix-legend-top">
+            <span><strong style="color:var(--emerald)">✓</strong> Filed</span>
+            <span><strong style="color:var(--amber)">•</strong> Pending</span>
+            <span><strong style="color:var(--rose)">!</strong> Overdue</span>
+            <span><strong>—</strong> Not Due / N/A</span>
+          </div>
+        </div>
+
+        ${
+          filteredClients.length === 0
+            ? `<div class="empty-state"><h3>No ${esc(matrixReturnType)} Clients</h3><p>Switch return type above or add matching taxpayers in Tracker.</p></div>`
+            : `<div class="matrix-wrap">
+                <table class="matrix-table">
+                  <thead>
+                    <tr>
+                      <th class="sticky-col">Client</th>
+                      ${cols.map((c) => `<th>${esc(c.label)}</th>`).join('')}
+                    </tr>
+                  </thead>
+                  <tbody>${rowsHtml}</tbody>
+                </table>
+              </div>`
+        }
+      </div>
+    `;
+  }
+
+  function renderSettingsView(ctx) {
+    const { settings, stats, activeSession } = ctx;
+    const isLocalDev = GSTHttp.isLocalBrowserDev();
+    const showDevSection = isLocalDev || Boolean(settings.devUnlocked);
+    const effMode = GSTHttp.resolveEffectiveMode(settings);
+
+    const devSectionHtml = showDevSection
+      ? `
+        <section class="settings-group">
+          <h3 class="settings-title">
+            <span>Developer / Local Proxy Settings</span>
+            <span class="type-badge type-regular">${esc(effMode.toUpperCase())}</span>
+          </h3>
+
+          <div class="field">
+            <label>Transport Mode</label>
+            <div class="seg-tabs-4" id="dev-transport-group">
+              ${[
+                ['auto', 'Auto'],
+                ['proxy', 'Proxy'],
+                ['capacitor', 'Native'],
+                ['demo', 'Demo'],
+              ]
+                .map(
+                  ([val, lbl]) =>
+                    `<button type="button" class="seg-tab ${settings.transportMode === val ? 'active' : ''}" data-action="set-dev-transport" data-val="${val}">${lbl}</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="set-proxy-url">Local Proxy Base URL</label>
+            <div class="input-row">
+              <input type="url" class="input mono" id="set-proxy-url" value="${esc(settings.proxyBaseUrl)}" placeholder="http://127.0.0.1:8787" />
+              <button type="button" class="btn btn-primary" data-action="test-connection">Test</button>
+            </div>
+          </div>
+
+          <div style="margin-top:8px">
+            <button type="button" class="btn btn-sm btn-full" data-action="seed-demo">Load Sample Test Clients</button>
+          </div>
+        </section>
+      `
+      : '';
+
+    const activeSessionHtml = activeSession
+      ? `
+        <div class="session-banner">
+          <div>
+            <div style="font-size:11px; opacity:0.8">Active GST Portal Session</div>
+            <div style="font-weight:700; font-size:13.5px">${esc(activeSession.bname || activeSession.gstin)}</div>
+            <div class="mono" style="font-size:11px; opacity:0.85">${esc(activeSession.gstin)} · Login ${esc(activeSession.Llogin || '')}</div>
+          </div>
+          <button type="button" class="sync-cancel-btn" data-action="open-portal-webview" data-gstin="${esc(activeSession.gstin)}">Open Portal</button>
+        </div>
+      `
+      : '';
+
+    return `
+      <div class="view-container">
+        ${activeSessionHtml}
+
+        <section class="settings-group">
+          <h3 class="settings-title">
+            <span>Sync Preferences</span>
+          </h3>
+
+          <div class="field">
+            <label for="set-delay">Batch Sync Delay Between Requests: <strong id="delay-label" class="tabular">${settings.batchDelayMs} ms</strong></label>
+            <input type="range" id="set-delay" min="300" max="2000" step="50" value="${settings.batchDelayMs}" style="width:100%" />
+            <div style="font-size:11px; color:var(--text-muted); margin-top:2px">Protects against GST portal rate-limiting during bulk refreshes.</div>
+          </div>
+
+          <div class="toggle-row">
+            <div>
+              <div style="font-weight:600; font-size:13px">Auto-sync on adding GSTIN</div>
+              <div style="font-size:11.5px; color:var(--text-muted)">Pull filing preference &amp; returns immediately after save</div>
+            </div>
+            <input type="checkbox" id="set-autosync" ${settings.autoSyncOnAdd ? 'checked' : ''} style="width:20px; height:20px; accent-color:var(--primary)" />
+          </div>
+
+          <div style="margin-top:12px">
+            <button type="button" class="btn btn-primary btn-full" data-action="save-settings">Save Preferences</button>
+          </div>
+        </section>
+
+        ${devSectionHtml}
+
+        <section class="settings-group">
+          <h3 class="settings-title">
+            <span>App Updates (GitHub Releases)</span>
+            <span class="type-badge type-regular tabular">v${GSTConfig.APP_VERSION}</span>
+          </h3>
+
+          <div class="field">
+            <label for="set-github-repo">GitHub Repository (owner/repo)</label>
+            <input type="text" class="input mono" id="set-github-repo" value="${esc(settings.githubRepo || 'expertca/GSTPulse')}" placeholder="expertca/GSTPulse" />
+          </div>
+
+          <div class="toggle-row" style="margin-bottom:10px">
+            <div>
+              <div style="font-weight:600; font-size:13px">Auto-check for new releases</div>
+              <div style="font-size:11.5px; color:var(--text-muted)">Notify automatically when a newer APK is published</div>
+            </div>
+            <input type="checkbox" id="set-autoupdate" ${settings.autoCheckUpdates !== false ? 'checked' : ''} style="width:20px; height:20px; accent-color:var(--primary)" />
+          </div>
+
+          <button type="button" class="btn btn-primary btn-full" data-action="check-app-update">
+            ${ICONS.refresh} Check for Updates
+          </button>
+        </section>
+
+        <section class="settings-group">
+          <h3 class="settings-title">
+            <span>Data &amp; Backup</span>
+            <span style="font-size:11.5px; color:var(--text-muted)" class="tabular">${stats.clients} clients · ${stats.arns} ARNs · ${stats.returns} filings</span>
+          </h3>
+          <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:9px">
+            Passwords stay encrypted in Android Keystore and are excluded from JSON exports.
+          </div>
+          <div class="btn-grid" style="margin-bottom:8px">
+            <button type="button" class="btn" data-action="export-backup">${ICONS.download} Export JSON</button>
+            <button type="button" class="btn" data-action="trigger-import">${ICONS.upload} Import JSON</button>
+          </div>
+          <button type="button" class="btn btn-danger btn-full" data-action="clear-all">${ICONS.trash} Clear All Local Data</button>
+          <input type="file" id="import-json-input" accept="application/json,.json" class="hidden" />
+        </section>
+
+        <section class="settings-group">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px">
+            <div style="display:flex; align-items:center; gap:10px">
+              <img src="assets/icon-512.png" alt="GSTPulse" style="width:40px; height:40px; border-radius:11px; box-shadow:var(--shadow-xs)" />
+              <div>
+                <div style="font-weight:800; font-size:14.5px; color:var(--text)">GSTPulse</div>
+                <div style="font-size:11.5px; font-weight:600; color:var(--primary)">Imagined by Chithresh &middot; Built with Gemini</div>
+              </div>
+            </div>
+            <span id="about-ver-tap" class="type-badge type-regular tabular" style="cursor:pointer">v${GSTConfig.APP_VERSION}</span>
+          </div>
+          <div style="font-size:12px; color:var(--text-secondary); line-height:1.55">
+            Offline-first GST Return, Ledger &amp; ARN Application Tracker. All taxpayer profiles, return statuses, ledgers, and ARN timelines stay stored strictly on your device.
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  global.GSTUI = {
+    ICONS,
+    esc,
+    formatINR,
+    toast,
+    confirmDialog,
+    openSheet,
+    closeSheet,
+    hasOpenModal,
+    closeTopModal,
+    renderSyncBanner,
+    renderTrackerView,
+    renderArnView,
+    renderMatrixView,
+    renderSettingsView,
+  };
+})(window);

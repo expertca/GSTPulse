@@ -1,0 +1,377 @@
+(function (global) {
+  'use strict';
+
+  let activeCaptchaToken = '';
+
+  function isNativeCapacitor() {
+    return Boolean(
+      global.Capacitor &&
+        typeof global.Capacitor.isNativePlatform === 'function' &&
+        global.Capacitor.isNativePlatform()
+    );
+  }
+
+  function isLocalBrowserDev() {
+    if (isNativeCapacitor()) return false;
+    const h = (global.location && global.location.hostname) || '';
+    return h === 'localhost' || h === '127.0.0.1' || h === '';
+  }
+
+  function getPlugins() {
+    return (global.Capacitor && global.Capacitor.Plugins) || {};
+  }
+
+  function resolveEffectiveMode(settings) {
+    if (isNativeCapacitor()) return 'capacitor';
+    const mode = (settings && settings.transportMode) || 'auto';
+    if (mode === 'auto') {
+      return isLocalBrowserDev() ? 'proxy' : 'demo';
+    }
+    return mode;
+  }
+
+  function sanitizeProxyBase(url) {
+    const raw = String(url || 'http://127.0.0.1:8787').trim();
+    return raw.replace(/\/index\.html$/i, '').replace(/\/+$/, '');
+  }
+
+  function getRemoteHost(hostType) {
+    if (hostType === 'www') return GSTConfig.ENDPOINTS.WWW_BASE;
+    if (hostType === 'public') return GSTConfig.ENDPOINTS.PUBLIC_BASE;
+    if (hostType === 'return') return GSTConfig.ENDPOINTS.RETURN_BASE;
+    return GSTConfig.ENDPOINTS.SERVICES_BASE;
+  }
+
+  function buildTargetUrl(hostType, pathWithQuery, settings) {
+    const mode = resolveEffectiveMode(settings);
+    const remoteOrigin = getRemoteHost(hostType);
+    if (mode === 'capacitor') {
+      return remoteOrigin + pathWithQuery;
+    }
+    const base = sanitizeProxyBase(settings.proxyBaseUrl);
+    return `${base}${pathWithQuery}`;
+  }
+
+  function getHeaderCaseInsensitive(headersObj, name) {
+    if (!headersObj || typeof headersObj !== 'object') return '';
+    const target = name.toLowerCase();
+    for (const [k, v] of Object.entries(headersObj)) {
+      if (k.toLowerCase() === target) {
+        return Array.isArray(v) ? v.join('; ') : String(v ?? '');
+      }
+    }
+    return '';
+  }
+
+  async function fetchWithTimeout(url, options, timeoutMs) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      return await fetch(
+        url,
+        ctrl ? Object.assign({}, options, { signal: ctrl.signal }) : options
+      );
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        const toErr = new Error('GST portal timed out. Please retry in a moment.');
+        toErr.isTimeout = true;
+        toErr.status = 504;
+        throw toErr;
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function requestJson({
+    hostType = 'services',
+    path,
+    method = 'GET',
+    body = null,
+    useCaptchaCookie = false,
+    extraHeaders = {},
+    settings,
+  }) {
+    const mode = resolveEffectiveMode(settings);
+    if (mode === 'demo') {
+      return { ok: false, isDemo: true, status: 0, data: null };
+    }
+
+    const url = buildTargetUrl(hostType, path, settings);
+    const remoteOrigin = getRemoteHost(hostType);
+    const strictReferer = hostType === 'public' || hostType === 'www' ? 'https://www.gst.gov.in/' : remoteOrigin;
+
+    const headers = Object.assign(
+      {
+        Accept: 'application/json, text/plain, */*',
+        Referer: strictReferer,
+      },
+      extraHeaders
+    );
+
+    if (method === 'POST') {
+      headers['Content-Type'] = 'application/json;charset=UTF-8';
+      headers['Origin'] = hostType === 'public' ? 'https://www.gst.gov.in' : remoteOrigin;
+    }
+
+    const timeoutMs = hostType === 'public' ? 26000 : 18000;
+    const plugins = getPlugins();
+
+    // Direct native bridge call on Android: bypasses WebView _capacitor_http_interceptor_
+    // so exact Referer, Origin, and cross-subdomain AuthToken cookies are preserved.
+    if (mode === 'capacitor' && plugins.CapacitorHttp && typeof plugins.CapacitorHttp.request === 'function') {
+      let nativeRes;
+      try {
+        nativeRes = await plugins.CapacitorHttp.request({
+          url,
+          method,
+          headers,
+          data: method === 'POST' && body !== null ? body : undefined,
+          connectTimeout: timeoutMs,
+          readTimeout: timeoutMs,
+          responseType: 'text',
+        });
+      } catch (err) {
+        const msg = (err && err.message) || 'Network request failed';
+        const isTimeout = /timeout|timed out/i.test(msg);
+        const netErr = new Error(isTimeout ? 'GST portal timed out. Please retry in a moment.' : msg);
+        netErr.isTimeout = isTimeout;
+        netErr.status = isTimeout ? 504 : 0;
+        throw netErr;
+      }
+
+      const status = Number(nativeRes.status || 0);
+      const rawData = nativeRes.data;
+      let json = null;
+
+      if (rawData !== null && typeof rawData === 'object') {
+        json = rawData;
+      } else {
+        const text = String(rawData ?? '');
+        try {
+          json = text ? JSON.parse(text) : null;
+        } catch {
+          json = { raw: text };
+        }
+      }
+
+      if (status === 504) {
+        const err = new Error('GST portal timed out. Please retry in a moment.');
+        err.isTimeout = true;
+        err.status = 504;
+        throw err;
+      }
+
+      if (status < 200 || status >= 300) {
+        const rawSnippet = json && json.raw ? String(json.raw).replace(/<[^>]*>/g, ' ').trim().slice(0, 90) : '';
+        const msg =
+          (json && (json.error || json.message || json.detail)) ||
+          (rawSnippet ? `HTTP ${status}: ${rawSnippet}` : `HTTP ${status}`);
+        const err = new Error(msg);
+        err.status = status;
+        err.payload = json;
+        throw err;
+      }
+
+      return { ok: true, status, data: json };
+    }
+
+    // Local Windows Proxy / Browser Dev fallback
+    headers['X-Target-Host'] = new URL(remoteOrigin).hostname;
+    if (useCaptchaCookie && activeCaptchaToken) {
+      headers['X-GST-Captcha-Token'] = activeCaptchaToken;
+    }
+
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method,
+        headers,
+        body: method === 'POST' && body !== null ? JSON.stringify(body) : undefined,
+        credentials: 'omit',
+      },
+      timeoutMs
+    );
+
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = { raw: text };
+    }
+
+    if (res.status === 504) {
+      const err = new Error('GST portal timed out. Please retry in a moment.');
+      err.isTimeout = true;
+      err.status = 504;
+      throw err;
+    }
+
+    if (!res.ok) {
+      const msg = (json && (json.error || json.message || json.detail)) || `HTTP ${res.status}`;
+      const err = new Error(msg);
+      err.status = res.status;
+      err.payload = json;
+      throw err;
+    }
+
+    return { ok: true, status: res.status, data: json };
+  }
+
+  async function requestCaptchaImage(settings) {
+    const mode = resolveEffectiveMode(settings);
+    if (mode === 'demo') {
+      const svg = encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="172" height="54"><rect width="100%" height="100%" fill="#f1f5f9"/><text x="50%" y="56%" dominant-baseline="middle" text-anchor="middle" font-family="monospace" font-size="22" font-weight="700" fill="#1e3a8a" letter-spacing="5">482915</text></svg>`
+      );
+      activeCaptchaToken = 'CaptchaCookie=DEMO_TOKEN';
+      return { dataUrl: `data:image/svg+xml;charset=utf-8,${svg}`, token: activeCaptchaToken };
+    }
+
+    const rnd = Math.random().toString();
+    const path = `${GSTConfig.ENDPOINTS.CAPTCHA}?rnd=${rnd}`;
+    const url = buildTargetUrl('services', path, settings);
+    const plugins = getPlugins();
+
+    if (mode === 'capacitor' && plugins.CapacitorHttp && typeof plugins.CapacitorHttp.request === 'function') {
+      const nativeRes = await plugins.CapacitorHttp.request({
+        url,
+        method: 'GET',
+        headers: {
+          Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+          Referer: GSTConfig.ENDPOINTS.SERVICES_BASE,
+        },
+        connectTimeout: 16000,
+        readTimeout: 16000,
+        responseType: 'blob',
+      });
+
+      const status = Number(nativeRes.status || 0);
+      if (status < 200 || status >= 300) {
+        throw new Error(`Captcha load failed (HTTP ${status})`);
+      }
+
+      const ct = getHeaderCaseInsensitive(nativeRes.headers, 'content-type').split(';')[0].trim() || 'image/png';
+      const rawB64 = String(nativeRes.data || '').trim();
+      const dataUrl = rawB64.startsWith('data:') ? rawB64 : `data:${ct};base64,${rawB64}`;
+      return { dataUrl, token: '' };
+    }
+
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'GET',
+        headers: { Referer: GSTConfig.ENDPOINTS.SERVICES_BASE },
+        credentials: 'omit',
+      },
+      16000
+    );
+
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`Captcha load failed (HTTP ${res.status}): ${txt.slice(0, 120)}`);
+    }
+
+    const token = res.headers.get('X-GST-Captcha-Token') || '';
+    if (token) activeCaptchaToken = token;
+
+    const blob = await res.blob();
+    const dataUrl = await blobToDataUrl(blob);
+    return { dataUrl, token: activeCaptchaToken };
+  }
+
+  function blobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function copyText(text) {
+    const plugins = getPlugins();
+    try {
+      if (isNativeCapacitor() && plugins.Clipboard) {
+        await plugins.Clipboard.write({ string: String(text) });
+        return true;
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(String(text));
+        return true;
+      }
+    } catch {
+      // fallback
+    }
+    const ta = document.createElement('textarea');
+    ta.value = String(text);
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    return true;
+  }
+
+  async function exportFile(filename, content, mimeType) {
+    const plugins = getPlugins();
+    if (isNativeCapacitor() && plugins.Filesystem && plugins.Share) {
+      try {
+        const writeRes = await plugins.Filesystem.writeFile({
+          path: filename,
+          data: content,
+          directory: 'CACHE',
+          encoding: 'utf8',
+        });
+        await plugins.Share.share({
+          title: filename,
+          url: writeRes.uri,
+          dialogTitle: `Share ${filename}`,
+        });
+        return true;
+      } catch (err) {
+        console.error('Native share export failed:', err);
+      }
+    }
+    const blob = new Blob([content], { type: mimeType || 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
+  }
+
+  async function initNativeChrome() {
+    const plugins = getPlugins();
+    if (!isNativeCapacitor()) return;
+    try {
+      if (plugins.StatusBar) {
+        await plugins.StatusBar.setOverlaysWebView({ overlay: false });
+        await plugins.StatusBar.setBackgroundColor({ color: '#FFFFFF' });
+        await plugins.StatusBar.setStyle({ style: 'LIGHT' });
+      }
+    } catch (err) {
+      console.warn('StatusBar init skipped:', err);
+    }
+  }
+
+  global.GSTHttp = {
+    isNativeCapacitor,
+    isLocalBrowserDev,
+    getPlugins,
+    resolveEffectiveMode,
+    sanitizeProxyBase,
+    requestJson,
+    requestCaptchaImage,
+    copyText,
+    exportFile,
+    initNativeChrome,
+  };
+})(window);
