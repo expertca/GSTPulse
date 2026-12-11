@@ -19,7 +19,7 @@
     "@capacitor/share": "^8.0.0",
     "@capacitor/status-bar": "^8.0.0",
     "dexie": "^4.4.7",
-    "pdfmake": "^0.2.15"
+    "pdfmake": "^0.1.68"
   },
   "devDependencies": {
     "@capacitor/cli": "^9.1.0"
