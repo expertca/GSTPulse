@@ -1,6 +1,6 @@
 {
   "name": "gstpulse",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "GSTPulse \u2014 Offline-first GST Return & ARN Application Tracker",
   "private": true,
   "scripts": {
@@ -19,7 +19,7 @@
     "@capacitor/share": "^8.0.0",
     "@capacitor/status-bar": "^8.0.0",
     "dexie": "^4.4.7",
-    "pdfmake": "^0.1.68"
+    "pdfmake": "0.1.68"
   },
   "devDependencies": {
     "@capacitor/cli": "^9.1.0"

@@ -1,6 +1,10 @@
 (function (global) {
   'use strict';
 
+  function getSettings() {
+    return (global.AppState && global.AppState.settings) || {};
+  }
+
   function getPremiumPlugin() {
     return (global.Capacitor && global.Capacitor.Plugins && global.Capacitor.Plugins.GSTPremium) || null;
   }
@@ -100,7 +104,7 @@
 
       try {
         GSTUI.toast(`Generating ${rtype} (${retRow.taxp || retRow.periodKey}) PDF...`, 'info', 2200);
-        const generated = await buildSingleReturnPdfPayload(tp, retRow, fy, uPref, AppState.settings);
+        const generated = await buildSingleReturnPdfPayload(tp, retRow, fy, uPref, getSettings());
         await dispatchBase64File({
           base64: generated.base64,
           fileName: generated.fileName,
@@ -205,7 +209,7 @@
             progEl.textContent = `Generating ${i + 1}/${chosen.length}: ${r.returnType} (${r.taxp || r.periodKey})...`;
             const qKey = GSTEngine.getMonthMeta(r.periodKey).quarter;
             const uPref = (prefs && prefs[qKey]) || 'M';
-            const pdf = await buildSingleReturnPdfPayload(tp, r, fy, uPref, AppState.settings);
+            const pdf = await buildSingleReturnPdfPayload(tp, r, fy, uPref, getSettings());
             entries.push({ fileName: pdf.fileName, base64: pdf.base64 });
           }
           progEl.textContent = 'Bundling ZIP archive...';
@@ -246,7 +250,7 @@
 
       try {
         if (rtype === 'GSTR1') {
-          const bundle = await GSTPremiumApi.fetchGstr1PdfBundle(tp, rtnPrd, uPref, AppState.settings);
+          const bundle = await GSTPremiumApi.fetchGstr1PdfBundle(tp, rtnPrd, uPref, getSettings());
           const secList = (bundle.summary && bundle.summary.sec_sum) || [];
           const activeSecs = secList.filter(
             (s) => !String(s.sec_nm || '').includes('_') || s.sec_nm === 'TTL_LIAB' || s.sec_nm === 'DOC_ISSUE'
@@ -296,7 +300,7 @@
         }
 
         if (rtype === 'GSTR3B') {
-          const bundle = await GSTPremiumApi.fetchGstr3bPdfBundle(tp, rtnPrd, uPref, AppState.settings);
+          const bundle = await GSTPremiumApi.fetchGstr3bPdfBundle(tp, rtnPrd, uPref, getSettings());
           const osup = (bundle.r3b.sup_details && bundle.r3b.sup_details.osup_det) || {};
           const netItc = (bundle.r3b.itc_elg && bundle.r3b.itc_elg.itc_net) || {};
           const tt = bundle.r3b.tt_val || {};
@@ -369,7 +373,7 @@
 
       containerEl.innerHTML = `<div style="padding:14px; text-align:center; font-size:12px; color:var(--text-muted)">Fetching PMT-06 challan history for FY ${GSTUI.esc(fyLabel)}...</div>`;
       try {
-        const list = await GSTPremiumApi.fetchChallanHistory(tp.gstin, fy, AppState.settings);
+        const list = await GSTPremiumApi.fetchChallanHistory(tp.gstin, fy, getSettings());
         if (!list || list.length === 0) {
           containerEl.innerHTML = `<div style="padding:14px; text-align:center; font-size:12px; color:var(--text-muted)">No challans found for FY ${GSTUI.esc(fyLabel)}.</div>`;
           return;
@@ -406,7 +410,7 @@
             btn.disabled = true;
             try {
               GSTUI.toast(`Generating Challan ${cpin} Receipt PDF...`, 'info', 1800);
-              const receipt = await GSTPremiumApi.fetchChallanReceiptData(cpin, AppState.settings);
+              const receipt = await GSTPremiumApi.fetchChallanReceiptData(cpin, getSettings());
               const docDef = GSTPremiumPdf.buildChallanReceiptPdfDocDef(receipt);
               const base64 = await GSTPremiumPdf.renderDocDefToBase64(docDef);
               const fileName = `Challan_${cpin}_${tp.gstin}.pdf`;

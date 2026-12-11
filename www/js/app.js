@@ -3,7 +3,7 @@
 
   const defPeriod = GSTConfig.getDefaultPeriod();
 
-  const AppState = {
+  const AppState = global.AppState = {
     tab: 'tracker',
     fy: defPeriod.fy,
     monthKey: defPeriod.monthKey,
@@ -225,7 +225,7 @@
       }
       const proLic = global.GSTPremiumLicense ? GSTPremiumLicense.getStatus() : { active: false };
       const proPillHtml = proLic.active
-        ? `<span class="pro-badge" data-action="open-pro-activation" title="GSTPulse Pro Active">PRO · ${GSTUI.esc(proLic.name)}</span>`
+        ? `<span class="pro-badge" data-action="open-pro-activation" title="GSTPulse Pro (${GSTUI.esc(proLic.name)})">PRO</span>`
         : '';
       brandWrap.innerHTML = `
         <img src="assets/icon-512.png" alt="GSTPulse" class="brand-mark" style="object-fit:cover; display:block;" />

@@ -96,11 +96,14 @@
       await loadScriptOnce('vendor/pdfmake.min.js');
       await loadScriptOnce('vendor/vfs_fonts.js');
     } catch {
-      await loadScriptOnce('https://cdn.jsdelivr.net/npm/pdfmake@0.2.15/build/pdfmake.min.js');
-      await loadScriptOnce('https://cdn.jsdelivr.net/npm/pdfmake@0.2.15/build/vfs_fonts.js');
+      await loadScriptOnce('https://cdn.jsdelivr.net/npm/pdfmake@0.1.68/build/pdfmake.min.js');
+      await loadScriptOnce('https://cdn.jsdelivr.net/npm/pdfmake@0.1.68/build/vfs_fonts.js');
     }
     if (!global.pdfMake || typeof global.pdfMake.createPdf !== 'function') {
-      throw new Error('PDF engine (pdfMake) is unavailable.');
+      throw new Error('PDF engine (pdfMake v0.1.68) is unavailable.');
+    }
+    if (!global.pdfMake.vfs && global.pdfMake.pdfMake && global.pdfMake.pdfMake.vfs) {
+      global.pdfMake.vfs = global.pdfMake.pdfMake.vfs;
     }
     return global.pdfMake;
   }
@@ -1068,8 +1071,7 @@ Designation / Status: ${desig}`,
         table: {
           widths: ['*'],
           body: [
-            [{ text: 'GOODS AND SERVICES TAX
-PAYMENT RECEIPT', alignment: 'center', bold: true, fontSize: 11, color: '#000' }],
+            [{ text: 'GOODS AND SERVICES TAX\nPAYMENT RECEIPT', alignment: 'center', bold: true, fontSize: 11, color: '#000' }],
             [
               {
                 layout: 'noBorders',
@@ -1178,9 +1180,7 @@ PAYMENT RECEIPT', alignment: 'center', bold: true, fontSize: 11, color: '#000' }
             { text: 'Total', bold: true, alignment: 'center', color: '#000' },
           ],
           [
-            { text: '
-Government
-of India', rowSpan: 4, alignment: 'center', color: '#000' },
+            { text: '\nGovernment\nof India', rowSpan: 4, alignment: 'center', color: '#000' },
             { text: 'CGST(0005)', color: '#000' },
             { text: dash(a.cgst_tax_amt), alignment: 'right' },
             { text: dash(a.cgst_int_amt), alignment: 'right' },
@@ -1266,10 +1266,7 @@ of India', rowSpan: 4, alignment: 'center', color: '#000' },
           ],
           [
             {
-              text: "Notes:
-1. Status of the transaction can be tracked under 'Track Payment Status' at GST website.
-2. Payment status will be set as 'Paid' for this transaction.
-3. This is a system generated receipt.",
+              text: "Notes:\n1. Status of the transaction can be tracked under 'Track Payment Status' at GST website.\n2. Payment status will be set as 'Paid' for this transaction.\n3. This is a system generated receipt.",
               colSpan: 8,
               fontSize: 8,
             },
@@ -1356,4 +1353,5 @@ of India', rowSpan: 4, alignment: 'center', color: '#000' },
     buildChallanReceiptPdfDocDef,
     buildLedgerStatementPdfDocDef,
   };
+  global.GSTPremiumpdf = global.GSTPremiumPdf;
 })(window);

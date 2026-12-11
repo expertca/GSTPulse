@@ -928,8 +928,20 @@
             <div style="display:flex; align-items:center; gap:10px">
               <img src="assets/icon-512.png" alt="GSTPulse" style="width:42px; height:42px; border-radius:11px; box-shadow:var(--shadow-xs)" />
               <div>
-                <div style="font-weight:800; font-size:14.5px; color:var(--text)">GSTPulse</div>
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap">
+                  <span style="font-weight:800; font-size:14.5px; color:var(--text)">GSTPulse</span>
+                  ${
+                    ctx.proLicense && ctx.proLicense.active
+                      ? `<span class="pro-badge" style="max-width:none">PRO &middot; ${esc(ctx.proLicense.name)}</span>`
+                      : ''
+                  }
+                </div>
                 <div style="font-size:11.5px; font-weight:600; color:var(--primary)">Imagined by Chithresh &middot; Built with Gemini</div>
+                ${
+                  ctx.proLicense && ctx.proLicense.active
+                    ? `<div style="font-size:11px; color:var(--emerald); font-weight:700; margin-top:2px">Licensed to ${esc(ctx.proLicense.name)} (Up to FY ${esc(GSTPremiumLicense.formatFyLabel(ctx.proLicense.maxFy))})</div>`
+                    : ''
+                }
               </div>
             </div>
             <span id="about-ver-tap" class="type-badge type-regular tabular" style="cursor:pointer">v${GSTConfig.APP_VERSION}</span>
