@@ -2657,9 +2657,28 @@
       })
       .catch(() => {});
 
-    // Check GitHub Releases (expertca/GSTPulse) for newer APK versions in background
-    if (global.GSTUpdater) {
-      GSTUpdater.checkForUpdates(AppState.settings, { manual: false }).catch(() => {});
+    // Check GitHub Releases (expertca/GSTPulse) for newer APK versions in background on launch & resume
+    const runBgUpdateCheck = () => {
+      if (global.GSTUpdater) {
+        GSTUpdater.checkForUpdates(AppState.settings, { manual: false }).catch(() => {});
+      }
+    };
+
+    runBgUpdateCheck();
+
+    const plugins = GSTHttp.getPlugins();
+    if (GSTHttp.isNativeCapacitor() && plugins.App && typeof plugins.App.addListener === 'function') {
+      plugins.App.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          runBgUpdateCheck();
+        }
+      });
+    } else if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          runBgUpdateCheck();
+        }
+      });
     }
   }
 

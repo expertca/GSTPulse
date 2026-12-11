@@ -19,7 +19,7 @@ if (fs.existsSync(dexieSrc)) {
 
 // 2. Sync versionName, versionCode & output APK filename (GSTPulse-v<version>-debug.apk) into android/app/build.gradle
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const versionName = String(pkg.version || '1.3.9').trim();
+const versionName = String(pkg.version || '1.3.10').trim();
 const parts = versionName.split('.').map((n) => parseInt(n, 10) || 0);
 const versionCode = (parts[0] || 1) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
 const archiveBase = `GSTPulse-v${versionName}`;

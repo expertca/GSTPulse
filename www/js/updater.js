@@ -3,6 +3,8 @@
 
   const DEFAULT_REPO = 'expertca/GSTPulse';
   let progressListenerAttached = false;
+  let lastBgAttemptAt = 0;
+  let updateSheetVisible = false;
 
   function parseSemver(verStr) {
     const clean = String(verStr || '').trim().replace(/^v/i, '').split('-')[0];
@@ -49,6 +51,8 @@
         headers: {
           Accept: 'application/vnd.github+json',
           'User-Agent': 'GSTPulse-Android',
+          'Cache-Control': 'no-cache',
+          Pragma: 'no-cache',
         },
         connectTimeout: 12000,
         readTimeout: 12000,
@@ -64,7 +68,11 @@
       data = typeof res.data === 'object' ? res.data : JSON.parse(String(res.data || '{}'));
     } else {
       const res = await fetch(apiUrl, {
-        headers: { Accept: 'application/vnd.github+json' },
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'Cache-Control': 'no-cache',
+        },
       });
       if (res.status === 404) {
         throw new Error('No GitHub release published yet.');
@@ -115,6 +123,7 @@
   }
 
   function openUpdatePrompt(release) {
+    updateSheetVisible = true;
     const localVer = GSTConfig.APP_VERSION;
     const sizeNote = release.apkSize ? ` · ${formatBytes(release.apkSize)}` : '';
 
@@ -154,7 +163,7 @@
       `
     );
 
-    document.getElementById('btn-upd-later').onclick = () => GSTUI.closeSheet();
+    document.getElementById('btn-upd-later').onclick = () => { updateSheetVisible = false; GSTUI.closeSheet(); };
 
     document.getElementById('btn-upd-install').onclick = async () => {
       if (!release.apkUrl) {
@@ -212,10 +221,11 @@
 
     if (!manual) {
       if (settings && settings.autoCheckUpdates === false) return null;
-      const lastCheck = Number((settings && settings.lastUpdateCheck) || 0);
-      if (Date.now() - lastCheck < 6 * 60 * 60 * 1000) {
+      if (updateSheetVisible && GSTUI.hasOpenModal()) return null;
+      if (Date.now() - lastBgAttemptAt < 30 * 1000) {
         return null;
       }
+      lastBgAttemptAt = Date.now();
     }
 
     const release = await fetchLatestRelease(repo);
@@ -223,6 +233,13 @@
     if (settings) settings.lastUpdateCheck = Date.now();
 
     if (release.version && isNewerVersion(release.version, GSTConfig.APP_VERSION)) {
+      if (!manual && GSTUI.hasOpenModal()) {
+        // Defer popup until active modal/sheet is closed
+        setTimeout(() => {
+          if (!GSTUI.hasOpenModal()) openUpdatePrompt(release);
+        }, 4000);
+        return { updateAvailable: true, release, deferred: true };
+      }
       openUpdatePrompt(release);
       return { updateAvailable: true, release };
     }

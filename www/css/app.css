@@ -2355,3 +2355,18 @@ button:disabled {
   accent-color: var(--primary);
   cursor: pointer;
 }
+
+
+/* ==========================================================================
+   v1.3.10: Fix Sticky FY/Period Bar Placement Inside #main-view
+   ========================================================================== */
+.sync-banner {
+  position: relative;
+  top: auto;
+}
+
+.period-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
