@@ -25,6 +25,8 @@
     evaluations: [],
     kpis: { all: 0, active: 0, filed: 0, pending: 0, overdue: 0 },
     activeSession: null, // { gstin, bname, utype, regType, Llogin }
+    sessionBubbleMinimized: false,
+    clientDetail: null, // { gstin, activeTab, fy, prevTab, prevScrollTop }
   };
 
   let verTapCount = 0;
@@ -111,22 +113,123 @@
     return { valid: false, profile: null };
   }
 
-  function renderHeader() {
-    const effMode = GSTHttp.resolveEffectiveMode(AppState.settings);
-    const modeEl = document.getElementById('mode-indicator');
-    if (modeEl) {
-      if (AppState.activeSession) {
-        modeEl.innerHTML = `<span class="mode-dot live"></span><span>Session: ${GSTUI.esc(AppState.activeSession.gstin)}</span>`;
-      } else if (effMode === 'proxy') {
-        modeEl.innerHTML = '<span class="mode-dot proxy"></span><span>Local Proxy</span>';
-      } else if (effMode === 'demo') {
-        modeEl.innerHTML = '<span class="mode-dot demo"></span><span>Demo Mode</span>';
-      } else {
-        modeEl.textContent = 'GST Return & ARN Tracker';
-      }
+  function getSessionDisplayName(session) {
+    if (!session) return '';
+    const gstin = String(session.gstin || '').trim().toUpperCase();
+    const tracked = AppState.taxpayers.find((t) => t.gstin === gstin);
+    const raw = (tracked && (tracked.alias || tracked.tradeName)) || session.bname || gstin;
+    const words = String(raw).trim().split(/\s+/);
+    return words.length > 2 ? `${words[0]} ${words[1]}` : raw;
+  }
+
+  function openSessionQuickSheet() {
+    const sess = AppState.activeSession;
+    if (!sess) return;
+    const gstin = String(sess.gstin || '').trim().toUpperCase();
+    const tracked = AppState.taxpayers.find((t) => t.gstin === gstin);
+    const title = (tracked && (tracked.alias || tracked.tradeName)) || sess.bname || gstin;
+
+    GSTUI.openSheet(
+      'Active GST Portal Session',
+      `
+        <div class="preview-box" style="margin-top:0">
+          <div style="display:flex; align-items:center; gap:7px; margin-bottom:4px">
+            <span class="mode-dot live"></span>
+            <strong style="font-size:14.5px">${GSTUI.esc(title)}</strong>
+          </div>
+          <div class="mono" style="font-size:11.5px; color:var(--text-secondary)">${GSTUI.esc(gstin)}</div>
+          ${sess.Llogin ? `<div style="font-size:11px; color:var(--text-muted); margin-top:2px">Logged in: ${GSTUI.esc(sess.Llogin)}</div>` : ''}
+        </div>
+
+        <div class="settings-stack">
+          ${
+            tracked
+              ? `<button type="button" class="btn btn-lg btn-primary btn-full" id="sb-open-client">
+                  ${GSTUI.ICONS.key} Open Client Profile
+                </button>`
+              : ''
+          }
+          <button type="button" class="btn btn-lg btn-full" id="sb-open-portal">
+            ${GSTUI.ICONS.globe} Open GST Portal
+          </button>
+          <button type="button" class="btn btn-lg btn-danger btn-full" id="sb-end-session">
+            End Portal Session
+          </button>
+        </div>
+      `
+    );
+
+    const openClientBtn = document.getElementById('sb-open-client');
+    if (openClientBtn && tracked) {
+      openClientBtn.onclick = () => {
+        GSTUI.closeSheet();
+        openClientDetailSheet(tracked.gstin);
+      };
     }
 
+    document.getElementById('sb-open-portal').onclick = async () => {
+      GSTUI.closeSheet();
+      await GSTVault.openPortalWebView(
+        GSTConfig.ENDPOINTS.PORTAL_DASHBOARD,
+        `${title} · GST Portal`
+      );
+    };
+
+    document.getElementById('sb-end-session').onclick = async () => {
+      if (gstin) {
+        await GSTVault.clearSessionToken(gstin);
+      }
+      AppState.activeSession = null;
+      AppState.sessionBubbleMinimized = false;
+      GSTUI.closeSheet();
+      render();
+      GSTUI.toast('Portal session cleared.', 'info');
+    };
+  }
+
+  function renderHeader() {
+    const effMode = GSTHttp.resolveEffectiveMode(AppState.settings);
+    const brandWrap = document.querySelector('.topbar .brand');
     const actions = document.getElementById('topbar-actions');
+
+    if (AppState.tab === 'client' && AppState.clientDetail) {
+      const cd = AppState.clientDetail;
+      const tp = AppState.taxpayers.find((t) => t.gstin === cd.gstin);
+      const clientTitle = (tp && (tp.alias || tp.tradeName)) || cd.gstin;
+      if (brandWrap) {
+        brandWrap.innerHTML = `
+          <button type="button" class="hdr-back-btn" id="btn-client-back" aria-label="Back">
+            ${GSTUI.ICONS.arrowLeft}
+          </button>
+          <div style="min-width:0">
+            <div class="brand-title" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(clientTitle)}</div>
+            <div class="brand-sub mono">${GSTUI.esc(cd.gstin)}</div>
+          </div>
+        `;
+        const backBtn = document.getElementById('btn-client-back');
+        if (backBtn) backBtn.onclick = () => closeClientDetail();
+      }
+      actions.innerHTML = '';
+      return;
+    }
+
+    // Standard topbar across Tracker, ARNs, Matrix & Settings (never cluttered with GSTIN session)
+    if (brandWrap) {
+      let subHtml = 'GST Return &amp; ARN Tracker';
+      if (effMode === 'proxy') {
+        subHtml = '<span class="mode-dot proxy"></span><span>Local Proxy</span>';
+      } else if (effMode === 'demo') {
+        subHtml = '<span class="mode-dot demo"></span><span>Demo Mode</span>';
+      }
+      brandWrap.innerHTML = `
+        <img src="assets/icon-512.png" alt="GSTPulse" class="brand-mark" style="object-fit:cover; display:block;" />
+        <div>
+          <div class="brand-title">GSTPulse</div>
+          <div class="brand-sub" id="mode-indicator">${subHtml}</div>
+        </div>
+      `;
+    }
+
     if (AppState.tab === 'tracker' || AppState.tab === 'arn') {
       actions.innerHTML = `
         <button type="button" class="hdr-btn ${AppState.selectMode ? 'active' : ''}" id="btn-toggle-select">
@@ -151,8 +254,48 @@
   function renderFloatingControls() {
     const fab = document.getElementById('fab-btn');
     const batchBar = document.getElementById('batch-bar');
+    const bubble = document.getElementById('session-bubble');
 
-    if (AppState.selectMode && (AppState.tab === 'tracker' || AppState.tab === 'arn')) {
+    const isSelectBarVisible =
+      AppState.selectMode && (AppState.tab === 'tracker' || AppState.tab === 'arn');
+    const isViewingLoggedClient =
+      AppState.tab === 'client' &&
+      AppState.clientDetail &&
+      AppState.activeSession &&
+      AppState.clientDetail.gstin === String(AppState.activeSession.gstin || '').toUpperCase();
+
+    if (bubble) {
+      if (AppState.activeSession && !isSelectBarVisible && !isViewingLoggedClient) {
+        const shortName = getSessionDisplayName(AppState.activeSession);
+        bubble.classList.remove('hidden');
+        bubble.classList.toggle('minimized', Boolean(AppState.sessionBubbleMinimized));
+        bubble.innerHTML = `
+          <button type="button" class="session-bubble-main" id="sb-main-btn" title="Active Portal Session">
+            <span class="mode-dot live"></span>
+            ${GSTUI.ICONS.key}
+            <span class="session-bubble-label">${GSTUI.esc(shortName)}</span>
+          </button>
+          <button type="button" class="session-bubble-min" id="sb-min-btn" aria-label="Minimize session bubble" title="Minimize">−</button>
+        `;
+        document.getElementById('sb-main-btn').onclick = () => {
+          if (AppState.sessionBubbleMinimized) {
+            AppState.sessionBubbleMinimized = false;
+            renderFloatingControls();
+            return;
+          }
+          openSessionQuickSheet();
+        };
+        document.getElementById('sb-min-btn').onclick = (e) => {
+          e.stopPropagation();
+          AppState.sessionBubbleMinimized = true;
+          renderFloatingControls();
+        };
+      } else {
+        bubble.classList.add('hidden');
+      }
+    }
+
+    if (isSelectBarVisible) {
       fab.classList.add('hidden');
       batchBar.classList.remove('hidden');
       const count = AppState.tab === 'tracker' ? AppState.selectedGstins.size : AppState.selectedArns.size;
@@ -185,24 +328,48 @@
   }
 
   function renderNav() {
+    const activeNavTab =
+      AppState.tab === 'client'
+        ? ((AppState.clientDetail && AppState.clientDetail.prevTab) || 'tracker')
+        : AppState.tab;
     document.querySelectorAll('.nav-item').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.tab === AppState.tab);
+      btn.classList.toggle('active', btn.dataset.tab === activeNavTab);
     });
   }
 
   const TAB_ORDER = ['tracker', 'arn', 'matrix', 'settings'];
 
   function switchTab(nextTab) {
-    if (!nextTab || nextTab === AppState.tab) return;
-    const prevIdx = TAB_ORDER.indexOf(AppState.tab);
-    const nextIdx = TAB_ORDER.indexOf(nextTab);
-    const slideDir = nextIdx >= prevIdx ? 'right' : 'left';
+    if (!nextTab) return;
+    if (nextTab === AppState.tab && AppState.tab !== 'client') return;
 
+    const currentLogical =
+      AppState.tab === 'client'
+        ? ((AppState.clientDetail && AppState.clientDetail.prevTab) || 'tracker')
+        : AppState.tab;
+    const prevIdx = TAB_ORDER.indexOf(currentLogical);
+    const nextIdx = TAB_ORDER.indexOf(nextTab);
+    const slideDir = AppState.tab === 'client' ? 'left' : (nextIdx >= prevIdx ? 'right' : 'left');
+
+    AppState.clientDetail = null;
     AppState.tab = nextTab;
     AppState.selectMode = false;
     AppState.selectedGstins.clear();
     AppState.selectedArns.clear();
     render(slideDir);
+    const main = document.getElementById('main-view');
+    if (main) main.scrollTop = 0;
+  }
+
+  function closeClientDetail() {
+    const cd = AppState.clientDetail;
+    const targetTab = (cd && cd.prevTab) || 'tracker';
+    const restoreScroll = (cd && Number(cd.prevScrollTop)) || 0;
+    AppState.clientDetail = null;
+    AppState.tab = targetTab;
+    render('left');
+    const main = document.getElementById('main-view');
+    if (main) main.scrollTop = restoreScroll;
   }
 
   function render(slideDir = '') {
@@ -218,11 +385,14 @@
     if (main) {
       main.classList.remove('tab-slide-right', 'tab-slide-left');
       if (slideDir === 'right' || slideDir === 'left') {
-        void main.offsetWidth; // restart CSS animation cleanly
+        void main.offsetWidth;
         main.classList.add(slideDir === 'right' ? 'tab-slide-right' : 'tab-slide-left');
       }
     }
-    if (AppState.tab === 'tracker') {
+
+    if (AppState.tab === 'client' && AppState.clientDetail) {
+      renderClientDetailSection();
+    } else if (AppState.tab === 'tracker') {
       main.innerHTML = GSTUI.renderTrackerView(AppState);
       bindTrackerInputs();
     } else if (AppState.tab === 'arn') {
@@ -282,17 +452,52 @@
   }
 
   function bindSettingsInputs() {
+    const autoSyncEl = document.getElementById('set-autosync');
+    const autoSyncCard = document.getElementById('card-autosync');
+    if (autoSyncEl) {
+      autoSyncEl.onchange = async () => {
+        const val = Boolean(autoSyncEl.checked);
+        if (autoSyncCard) autoSyncCard.classList.toggle('checked', val);
+        await GSTDB.saveSetting('autoSyncOnAdd', val);
+        AppState.settings.autoSyncOnAdd = val;
+        GSTUI.toast(val ? 'Auto-sync enabled.' : 'Auto-sync disabled.', 'info', 1400);
+      };
+    }
+
+    const autoUpdEl = document.getElementById('set-autoupdate');
+    const autoUpdCard = document.getElementById('card-autoupdate');
+    if (autoUpdEl) {
+      autoUpdEl.onchange = async () => {
+        const val = Boolean(autoUpdEl.checked);
+        if (autoUpdCard) autoUpdCard.classList.toggle('checked', val);
+        await GSTDB.saveSetting('autoCheckUpdates', val);
+        AppState.settings.autoCheckUpdates = val;
+        GSTUI.toast(val ? 'Auto-update check enabled.' : 'Auto-update check disabled.', 'info', 1400);
+      };
+    }
+
     const delaySlider = document.getElementById('set-delay');
     const delayLabel = document.getElementById('delay-label');
     if (delaySlider && delayLabel) {
       delaySlider.oninput = () => {
         delayLabel.textContent = `${delaySlider.value} ms`;
+        document.querySelectorAll('[data-action="set-delay-preset"]').forEach((btn) => {
+          btn.classList.toggle('active', Number(btn.dataset.ms) === Number(delaySlider.value));
+        });
+      };
+      delaySlider.onchange = async () => {
+        const ms = Number(delaySlider.value || 650);
+        await GSTDB.saveSetting('batchDelayMs', ms);
+        AppState.settings.batchDelayMs = ms;
+        GSTUI.toast(`Batch delay set to ${ms} ms.`, 'info', 1400);
       };
     }
+
     const importInput = document.getElementById('import-json-input');
     if (importInput) {
       importInput.onchange = handleImportFile;
     }
+
     const verTap = document.getElementById('about-ver-tap');
     if (verTap) {
       verTap.onclick = async () => {
@@ -610,7 +815,7 @@
         <div id="pane-live" class="hidden">
           <div class="field">
             <label for="live-gstin">15-Character GSTIN</label>
-            <input type="text" class="input mono" id="live-gstin" maxlength="15" value="${GSTUI.esc(prefillGstin)}" placeholder="e.g. 29GKJPR0459B1ZX" style="text-transform:uppercase" />
+            <input type="text" class="input mono" id="live-gstin" maxlength="15" value="${GSTUI.esc(prefillGstin)}" placeholder="e.g. 29ABCDE1234F1Z5" style="text-transform:uppercase" />
           </div>
           <div class="field">
             <label>GST Portal Captcha</label>
@@ -629,7 +834,7 @@
         <div id="pane-quick" class="hidden">
           <div class="field">
             <label for="q-gstin">15-Character GSTIN *</label>
-            <input type="text" class="input mono" id="q-gstin" maxlength="15" value="${GSTUI.esc(prefillGstin)}" placeholder="e.g. 29GKJPR0459B1ZX" style="text-transform:uppercase" />
+            <input type="text" class="input mono" id="q-gstin" maxlength="15" value="${GSTUI.esc(prefillGstin)}" placeholder="e.g. 29ABCDE1234F1Z5" style="text-transform:uppercase" />
           </div>
           <div class="field">
             <label for="q-name">Trade / Client Name *</label>
@@ -983,6 +1188,7 @@
         });
         await loadData();
         render();
+        GSTUI.closeSheet();
         GSTUI.toast('Credentials encrypted & saved.', 'success');
         openClientDetailSheet(tp.gstin);
       } catch (err) {
@@ -1001,6 +1207,7 @@
         });
         await loadData();
         render();
+        GSTUI.closeSheet();
         GSTUI.toast('Credentials removed.', 'info');
         openClientDetailSheet(tp.gstin);
       };
@@ -1107,6 +1314,7 @@
           await GSTSync.syncAuthenticatedClientData(tp, targetFy, AppState.settings);
           await loadData();
           render();
+          GSTUI.closeSheet();
           GSTUI.toast('Logged in & synced portal data.', 'success');
           openClientDetailSheet(tp.gstin, returnTab, targetFy);
           return;
@@ -1194,85 +1402,30 @@
     return Array.from(map.values()).sort((a, b) => Number(b.value) - Number(a.value));
   }
 
-  function openModalFyPickerSheet(tp, activeTab, currentModalFy) {
-    const options = getClientFyOptions(tp);
-    GSTUI.openSheet(
-      `Select FY · ${tp.alias || tp.tradeName}`,
-      `
-        <div class="option-list">
-          ${options
-            .map(
-              (o) => `
-              <button type="button" class="option-row ${o.value === String(currentModalFy) ? 'active' : ''}" data-modal-pick-fy="${o.value}">
-                <span>FY ${GSTUI.esc(o.full)}</span>
-                <span>${o.value === String(currentModalFy) ? '✓' : ''}</span>
-              </button>
-            `
-            )
-            .join('')}
-        </div>
-      `
-    );
-
-    document.querySelectorAll('[data-modal-pick-fy]').forEach((btn) => {
-      btn.onclick = async () => {
-        const chosenFy = String(btn.dataset.modalPickFy);
-        AppState.fy = chosenFy;
-        await loadData();
-        render();
-        openClientDetailSheet(tp.gstin, activeTab, chosenFy);
-      };
-    });
+  function buildClientReturnsRowsHtml(returns, fyLabel) {
+    if (!returns || returns.length === 0) {
+      return `<tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:16px">No returns cached for FY ${GSTUI.esc(fyLabel)}. Tap Sync above.</td></tr>`;
+    }
+    return returns
+      .map((r) => {
+        const isFiled = String(r.status || '').toLowerCase() === 'filed';
+        const dateCol = isFiled ? (r.dof || '—') : r.dueDate ? `Due ${GSTEngine.formatShortDate(r.dueDate)}` : '—';
+        return `
+          <tr>
+            <td>
+              <strong>${GSTUI.esc(r.returnType)}</strong>
+              ${r.arn ? `<div class="mono" style="font-size:10px; color:var(--text-muted)">${GSTUI.esc(r.arn)}</div>` : ''}
+            </td>
+            <td>${GSTUI.esc(r.taxp || r.periodKey)}</td>
+            <td class="tabular">${GSTUI.esc(dateCol)}</td>
+            <td><span style="color:${isFiled ? 'var(--emerald)' : 'var(--amber)'}; font-weight:700">${GSTUI.esc(r.status)}</span></td>
+          </tr>
+        `;
+      })
+      .join('');
   }
 
-  async function openClientDetailSheet(gstin, activeTab = 'overview', modalFy = AppState.fy) {
-    const tp = await GSTDB.db.taxpayers.get(gstin);
-    if (!tp) return;
-    const selectedFy = String(modalFy || AppState.fy);
-
-    const [returns, fyPrefsMap, authSnap] = await Promise.all([
-      GSTDB.getReturnsByGstin(gstin, selectedFy),
-      GSTDB.getFilingPrefsForFY(selectedFy),
-      GSTDB.getAuthSnapshot(gstin),
-    ]);
-    const prefs = fyPrefsMap[gstin] || {};
-    const isLoggedThis = AppState.activeSession && AppState.activeSession.gstin === tp.gstin;
-    const fyLabel = `${selectedFy}-${String(Number(selectedFy) + 1).slice(-2)}`;
-
-    const prefStripHtml =
-      tp.gstType === 'REGULAR'
-        ? `<div class="pref-inline-strip">
-            ${['Q1', 'Q2', 'Q3', 'Q4']
-              .map(
-                (q) =>
-                  `<span>${q}: <strong style="color:var(--primary)">${prefs[q] === 'Q' ? 'QRMP' : 'M'}</strong></span>`
-              )
-              .join('')}
-          </div>`
-        : '';
-
-    const retRows =
-      returns.length === 0
-        ? `<tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:16px">No returns cached for FY ${fyLabel}. Tap Sync above.</td></tr>`
-        : returns
-            .map((r) => {
-              const isFiled = String(r.status || '').toLowerCase() === 'filed';
-              const dateCol = isFiled ? (r.dof || '—') : r.dueDate ? `Due ${GSTEngine.formatShortDate(r.dueDate)}` : '—';
-              return `
-                <tr>
-                  <td>
-                    <strong>${GSTUI.esc(r.returnType)}</strong>
-                    ${r.arn ? `<div class="mono" style="font-size:10px; color:var(--text-muted)">${GSTUI.esc(r.arn)}</div>` : ''}
-                  </td>
-                  <td>${GSTUI.esc(r.taxp || r.periodKey)}</td>
-                  <td class="tabular">${GSTUI.esc(dateCol)}</td>
-                  <td><span style="color:${isFiled ? 'var(--emerald)' : 'var(--amber)'}; font-weight:700">${GSTUI.esc(r.status)}</span></td>
-                </tr>
-              `;
-            })
-            .join('');
-
-    // Build Ledger & Turnover Tab Content (combined in one tab)
+  function buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel) {
     const fyTurnover =
       (authSnap && authSnap.turnoverByFy && authSnap.turnoverByFy[selectedFy]) ||
       (authSnap && authSnap.turnover) ||
@@ -1336,6 +1489,157 @@
       `;
     }
 
+    if (ledgerSectionHtml || turnoverSectionHtml) {
+      return `${ledgerSectionHtml}${turnoverSectionHtml}`;
+    }
+    return `
+      <div class="empty-state" style="padding:26px 16px">
+        <h3>No Ledger or Turnover Cached</h3>
+        <p>Sign in via Portal Login to pull live Cash/ITC Ledger balances and Aggregate Turnover for FY ${GSTUI.esc(fyLabel)}.</p>
+      </div>
+    `;
+  }
+
+  // Smooth in-place FY update inside Client Detail section (zero screen re-render or flicker)
+  async function updateClientDetailFyInPlace(gstin, chosenFy) {
+    const selectedFy = String(chosenFy);
+    if (AppState.clientDetail && AppState.clientDetail.gstin === gstin) {
+      AppState.clientDetail.fy = selectedFy;
+    }
+    const tp = await GSTDB.db.taxpayers.get(gstin);
+    if (!tp) return;
+
+    const [returns, fyPrefsMap, authSnap] = await Promise.all([
+      GSTDB.getReturnsByGstin(gstin, selectedFy),
+      GSTDB.getFilingPrefsForFY(selectedFy),
+      GSTDB.getAuthSnapshot(gstin),
+    ]);
+    const prefs = fyPrefsMap[gstin] || {};
+    const fyLabel = `${selectedFy}-${String(Number(selectedFy) + 1).slice(-2)}`;
+    const isLoggedThis = AppState.activeSession && AppState.activeSession.gstin === tp.gstin;
+
+    const fyBtnSpan = document.querySelector('#cd-fy-btn span');
+    if (fyBtnSpan) fyBtnSpan.textContent = `FY ${fyLabel}`;
+
+    const ltFyBtnSpan = document.querySelector('#cd-lt-fy-btn span');
+    if (ltFyBtnSpan) ltFyBtnSpan.textContent = `FY ${fyLabel}`;
+
+    const loginBtn = document.getElementById('cd-portal-login');
+    if (loginBtn) {
+      loginBtn.innerHTML = `${GSTUI.ICONS.key} ${isLoggedThis ? `Refresh Auth Data (${fyLabel})` : `Portal Login & Sync (${fyLabel})`}`;
+    }
+
+    const prefEl = document.getElementById('cd-pref-strip');
+    if (prefEl && tp.gstType === 'REGULAR') {
+      prefEl.innerHTML = ['Q1', 'Q2', 'Q3', 'Q4']
+        .map((q) => `<span>${q}: <strong style="color:var(--primary)">${prefs[q] === 'Q' ? 'QRMP' : 'M'}</strong></span>`)
+        .join('');
+    }
+
+    const tbody = document.getElementById('cd-returns-tbody');
+    if (tbody) {
+      tbody.innerHTML = buildClientReturnsRowsHtml(returns, fyLabel);
+    }
+
+    const ltBody = document.getElementById('cd-lt-body');
+    if (ltBody) {
+      ltBody.innerHTML = buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel);
+    }
+  }
+
+  function openModalFyPickerSheet(tp) {
+    const currentModalFy = (AppState.clientDetail && AppState.clientDetail.fy) || AppState.fy;
+    const options = getClientFyOptions(tp);
+    GSTUI.openSheet(
+      `Select FY · ${tp.alias || tp.tradeName}`,
+      `
+        <div class="option-list">
+          ${options
+            .map(
+              (o) => `
+              <button type="button" class="option-row ${o.value === String(currentModalFy) ? 'active' : ''}" data-modal-pick-fy="${o.value}">
+                <span>FY ${GSTUI.esc(o.full)}</span>
+                <span>${o.value === String(currentModalFy) ? '✓' : ''}</span>
+              </button>
+            `
+            )
+            .join('')}
+        </div>
+      `
+    );
+
+    document.querySelectorAll('[data-modal-pick-fy]').forEach((btn) => {
+      btn.onclick = async () => {
+        const chosenFy = String(btn.dataset.modalPickFy);
+        GSTUI.closeSheet();
+        await updateClientDetailFyInPlace(tp.gstin, chosenFy);
+      };
+    });
+  }
+
+  function openClientDetailSheet(gstin, activeTab = 'overview', modalFy = AppState.fy) {
+    const cleanGstin = String(gstin || '').trim().toUpperCase();
+    const main = document.getElementById('main-view');
+    const isAlreadyClient = AppState.tab === 'client' && AppState.clientDetail;
+    const prevTab = isAlreadyClient
+      ? (AppState.clientDetail.prevTab || 'tracker')
+      : (AppState.tab || 'tracker');
+    const prevScrollTop = isAlreadyClient
+      ? (AppState.clientDetail.prevScrollTop || 0)
+      : (main ? main.scrollTop : 0);
+
+    AppState.clientDetail = {
+      gstin: cleanGstin,
+      activeTab: activeTab || 'overview',
+      fy: String(modalFy || AppState.fy),
+      prevTab,
+      prevScrollTop,
+    };
+    AppState.tab = 'client';
+    AppState.selectMode = false;
+    AppState.selectedGstins.clear();
+    AppState.selectedArns.clear();
+    render(isAlreadyClient ? '' : 'right');
+    if (main && !isAlreadyClient) main.scrollTop = 0;
+  }
+
+  async function renderClientDetailSection() {
+    const cd = AppState.clientDetail;
+    if (!cd) return;
+    const gstin = cd.gstin;
+    const activeTab = cd.activeTab || 'overview';
+    const selectedFy = String(cd.fy || AppState.fy);
+
+    const tp = await GSTDB.db.taxpayers.get(gstin);
+    if (!tp) {
+      closeClientDetail();
+      return;
+    }
+
+    const [returns, fyPrefsMap, authSnap] = await Promise.all([
+      GSTDB.getReturnsByGstin(gstin, selectedFy),
+      GSTDB.getFilingPrefsForFY(selectedFy),
+      GSTDB.getAuthSnapshot(gstin),
+    ]);
+    const prefs = fyPrefsMap[gstin] || {};
+    const isLoggedThis = AppState.activeSession && AppState.activeSession.gstin === tp.gstin;
+    const fyLabel = `${selectedFy}-${String(Number(selectedFy) + 1).slice(-2)}`;
+
+    const prefStripHtml =
+      tp.gstType === 'REGULAR'
+        ? `<div class="pref-inline-strip" id="cd-pref-strip">
+            ${['Q1', 'Q2', 'Q3', 'Q4']
+              .map(
+                (q) =>
+                  `<span>${q}: <strong style="color:var(--primary)">${prefs[q] === 'Q' ? 'QRMP' : 'M'}</strong></span>`
+              )
+              .join('')}
+          </div>`
+        : '';
+
+    const retRows = buildClientReturnsRowsHtml(returns, fyLabel);
+    const ltBodyHtml = buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel);
+
     const ledgerAndTurnoverTabHtml = `
       <div class="section-bar" style="margin-top:2px">
         <button type="button" class="picker-btn compact" id="cd-lt-fy-btn">
@@ -1346,14 +1650,7 @@
           ${GSTUI.ICONS.refresh} ${isLoggedThis ? 'Refresh Ledger & TO' : 'Login & Fetch'}
         </button>
       </div>
-      ${
-        ledgerSectionHtml || turnoverSectionHtml
-          ? `${ledgerSectionHtml}${turnoverSectionHtml}`
-          : `<div class="empty-state" style="padding:26px 16px">
-              <h3>No Ledger or Turnover Cached</h3>
-              <p>Sign in via Portal Login to pull live Cash/ITC Ledger balances and Aggregate Turnover for FY ${GSTUI.esc(fyLabel)}.</p>
-            </div>`
-      }
+      <div id="cd-lt-body">${ltBodyHtml}</div>
     `;
 
     const credStatusLabel =
@@ -1399,7 +1696,6 @@
       `
       : '';
 
-    const displayHeader = tp.alias || tp.tradeName;
     const showTradeSub = Boolean(tp.alias && tp.tradeName && tp.alias !== tp.tradeName);
     const showLegalSub = Boolean(tp.legalName);
 
@@ -1422,10 +1718,10 @@
           </div>
         </div>
 
-        <button type="button" class="btn btn-primary btn-full" id="cd-portal-login">
+        <button type="button" class="btn btn-lg btn-primary btn-full" id="cd-portal-login">
           ${GSTUI.ICONS.key} ${isLoggedThis ? `Refresh Auth Data (${fyLabel})` : `Portal Login & Sync (${fyLabel})`}
         </button>
-        <button type="button" class="btn btn-sm btn-full" id="cd-open-webview" style="margin-top:8px">
+        <button type="button" class="btn btn-full" id="cd-open-webview" style="margin-top:8px; min-height:42px">
           ${GSTUI.ICONS.globe} Open GST Portal
         </button>
       </div>
@@ -1443,15 +1739,16 @@
 
       <table class="hist-table">
         <thead><tr><th>Return / ARN</th><th>Period</th><th>Date</th><th>Status</th></tr></thead>
-        <tbody>${retRows}</tbody>
+        <tbody id="cd-returns-tbody">${retRows}</tbody>
       </table>
 
-      <button type="button" class="btn btn-danger btn-sm btn-full" id="cd-delete" style="margin-top:8px">${GSTUI.ICONS.trash} Remove Taxpayer</button>
+      <button type="button" class="btn btn-lg btn-danger btn-full" id="cd-delete" style="margin-top:12px">${GSTUI.ICONS.trash} Remove Taxpayer</button>
     `;
 
-    GSTUI.openSheet(
-      displayHeader,
-      `
+    const main = document.getElementById('main-view');
+    if (!main) return;
+    main.innerHTML = `
+      <div class="client-detail-view">
         <div class="profile-summary-card">
           <div class="profile-top-row">
             <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${GSTUI.esc(tp.gstin)}">
@@ -1509,14 +1806,11 @@
         <div id="cd-pane-ledger" class="${activeTab === 'ledger' ? '' : 'hidden'}">
           ${ledgerAndTurnoverTabHtml}
         </div>
-      `,
-      { fullScreen: true }
-    );
+      </div>
+    `;
 
-    // Smooth in-place tab switching inside Client Detail Modal (no full sheet re-render)
-    let currentModalTab = activeTab;
     const switchModalTab = (nextTab) => {
-      currentModalTab = nextTab;
+      if (AppState.clientDetail) AppState.clientDetail.activeTab = nextTab;
       const ovBtn = document.getElementById('cd-tab-overview');
       const ltBtn = document.getElementById('cd-tab-ledger');
       const ovPane = document.getElementById('cd-pane-overview');
@@ -1529,11 +1823,13 @@
     document.getElementById('cd-tab-overview').onclick = () => switchModalTab('overview');
     document.getElementById('cd-tab-ledger').onclick = () => switchModalTab('ledger');
 
-    // Shared Profile header buttons
-    document.getElementById('cd-refresh-profile').onclick = () => handleRefreshProfileFromGstin(tp, currentModalTab, selectedFy);
+    document.getElementById('cd-refresh-profile').onclick = () =>
+      handleRefreshProfileFromGstin(
+        tp,
+        (AppState.clientDetail && AppState.clientDetail.activeTab) || 'overview',
+        (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy
+      );
     document.getElementById('cd-edit').onclick = () => openEditClientSheet(tp);
-
-    // Overview & Returns tab bindings
     document.getElementById('cd-creds').onclick = () => openCredentialSheet(tp);
 
     const revealBtn = document.getElementById('cd-reveal-pwd');
@@ -1555,7 +1851,8 @@
       };
     }
 
-    document.getElementById('cd-portal-login').onclick = () => openPortalLoginSheet(tp, 'overview', selectedFy);
+    document.getElementById('cd-portal-login').onclick = () =>
+      openPortalLoginSheet(tp, 'overview', (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy);
 
     document.getElementById('cd-open-webview').onclick = async () => {
       await GSTVault.openPortalWebView(
@@ -1564,43 +1861,43 @@
       );
     };
 
-    document.getElementById('cd-fy-btn').onclick = () => openModalFyPickerSheet(tp, 'overview', selectedFy);
+    document.getElementById('cd-fy-btn').onclick = () => openModalFyPickerSheet(tp);
 
     document.getElementById('cd-sync').onclick = async () => {
       const syncBtn = document.getElementById('cd-sync');
+      const activeClientFy = (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy;
+      const activeFyLbl = `${activeClientFy}-${String(Number(activeClientFy) + 1).slice(-2)}`;
       syncBtn.disabled = true;
       try {
         const sessionCheck = await ensureValidPortalSession(tp.gstin);
         if (sessionCheck.valid) {
-          GSTUI.toast(`Syncing FY ${fyLabel} from authenticated portal...`, 'info', 1600);
+          GSTUI.toast(`Syncing FY ${activeFyLbl} from authenticated portal...`, 'info', 1600);
           if (tp.gstType === 'REGULAR') {
             try {
-              const prefRes = await GSTApi.fetchFilingPreference(tp.gstin, selectedFy, AppState.settings);
+              const prefRes = await GSTApi.fetchFilingPreference(tp.gstin, activeClientFy, AppState.settings);
               if (prefRes.prefs && Object.keys(prefRes.prefs).length > 0) {
-                await GSTDB.saveFilingPref(tp.gstin, selectedFy, prefRes.prefs);
+                await GSTDB.saveFilingPref(tp.gstin, activeClientFy, prefRes.prefs);
               }
             } catch {
               // non-blocking
             }
           }
-          await GSTSync.syncAuthenticatedClientData(tp, selectedFy, AppState.settings);
-          AppState.fy = selectedFy;
+          await GSTSync.syncAuthenticatedClientData(tp, activeClientFy, AppState.settings);
           await loadData();
-          render();
-          GSTUI.toast(`Synced FY ${fyLabel} via portal session.`, 'success');
-          openClientDetailSheet(tp.gstin, 'overview', selectedFy);
+          await updateClientDetailFyInPlace(tp.gstin, activeClientFy);
+          renderFloatingControls();
+          GSTUI.toast(`Synced FY ${activeFyLbl} via portal session.`, 'success');
           return;
         }
 
-        GSTUI.toast(`Syncing FY ${fyLabel} returns (public API)...`, 'info', 1600);
-        await GSTSync.syncSingleTaxpayer(tp, selectedFy, AppState.settings);
-        AppState.fy = selectedFy;
+        GSTUI.toast(`Syncing FY ${activeFyLbl} returns (public API)...`, 'info', 1600);
+        await GSTSync.syncSingleTaxpayer(tp, activeClientFy, AppState.settings);
         await loadData();
-        render();
-        GSTUI.toast(`Synced FY ${fyLabel} returns.`, 'success');
-        openClientDetailSheet(tp.gstin, 'overview', selectedFy);
+        await updateClientDetailFyInPlace(tp.gstin, activeClientFy);
+        GSTUI.toast(`Synced FY ${activeFyLbl} returns.`, 'success');
       } catch (err) {
         GSTUI.toast(err.message || 'Sync failed.', 'error');
+      } finally {
         syncBtn.disabled = false;
       }
     };
@@ -1614,15 +1911,14 @@
       });
       if (!ok) return;
       await GSTDB.deleteTaxpayer(tp.gstin);
-      GSTUI.closeSheet();
       await loadData();
-      render();
+      closeClientDetail();
       GSTUI.toast('Taxpayer removed.', 'success');
     };
 
-    // Ledger & Turnover tab bindings
-    document.getElementById('cd-lt-fy-btn').onclick = () => openModalFyPickerSheet(tp, 'ledger', selectedFy);
-    document.getElementById('cd-lt-sync-btn').onclick = () => openPortalLoginSheet(tp, 'ledger', selectedFy);
+    document.getElementById('cd-lt-fy-btn').onclick = () => openModalFyPickerSheet(tp);
+    document.getElementById('cd-lt-sync-btn').onclick = () =>
+      openPortalLoginSheet(tp, 'ledger', (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy);
   }
 
   async function handleRefreshProfileFromGstin(tp, returnTab = 'overview', returnFy = AppState.fy) {
@@ -1719,6 +2015,7 @@
         });
         await loadData();
         render();
+        GSTUI.closeSheet();
         GSTUI.toast('Profile details updated.', 'success');
         openClientDetailSheet(tp.gstin, returnTab, returnFy);
       } catch (err) {
@@ -1820,11 +2117,11 @@
       `
         <div class="field">
           <label for="in-arn">15-Character ARN *</label>
-          <input type="text" class="input mono" id="in-arn" maxlength="15" placeholder="e.g. AA291226020370M" style="text-transform:uppercase" />
+          <input type="text" class="input mono" id="in-arn" maxlength="15" placeholder="e.g. AA290000000000Z" style="text-transform:uppercase" />
         </div>
         <div class="field">
           <label for="in-arn-label">Client / Reference Name (Optional)</label>
-          <input type="text" class="input" id="in-arn-label" placeholder="e.g. Bantwal Hardware New Reg" />
+          <input type="text" class="input" id="in-arn-label" placeholder="e.g. Demo Traders New Registration" />
         </div>
         <button type="button" class="btn btn-primary btn-full" id="btn-save-arn">Save &amp; Track ARN</button>
       `
@@ -1835,7 +2132,7 @@
         const arn = document.getElementById('in-arn').value.trim().toUpperCase();
         const label = document.getElementById('in-arn-label').value.trim();
         if (!GSTConfig.ARN_REGEX.test(arn)) {
-          GSTUI.toast('Enter a valid 15-character ARN (e.g. AA291226020370M).', 'warning');
+          GSTUI.toast('Enter a valid 15-character ARN (e.g. AA290000000000Z).', 'warning');
           return;
         }
         const saved = await GSTDB.upsertArn({ arn, label });
@@ -2232,20 +2529,26 @@
       await GSTDB.saveSetting('transportMode', target.dataset.val);
       await loadData();
       render();
-    } else if (action === 'save-settings') {
-      const autoUpdEl = document.getElementById('set-autoupdate');
-      const next = {
-        batchDelayMs: Number(document.getElementById('set-delay').value || 650),
-        autoSyncOnAdd: Boolean(document.getElementById('set-autosync').checked),
-        autoCheckUpdates: autoUpdEl ? Boolean(autoUpdEl.checked) : AppState.settings.autoCheckUpdates,
-      };
+    } else if (action === 'set-delay-preset') {
+      const ms = Number(target.dataset.ms || 650);
+      await GSTDB.saveSetting('batchDelayMs', ms);
+      AppState.settings.batchDelayMs = ms;
+      const delaySlider = document.getElementById('set-delay');
+      const delayLabel = document.getElementById('delay-label');
+      if (delaySlider) delaySlider.value = String(ms);
+      if (delayLabel) delayLabel.textContent = `${ms} ms`;
+      document.querySelectorAll('[data-action="set-delay-preset"]').forEach((btn) => {
+        btn.classList.toggle('active', Number(btn.dataset.ms) === ms);
+      });
+      GSTUI.toast(`Batch delay set to ${ms} ms.`, 'info', 1400);
+    } else if (action === 'save-proxy-url') {
       const pxEl = document.getElementById('set-proxy-url');
-      if (pxEl) next.proxyBaseUrl = GSTHttp.sanitizeProxyBase(pxEl.value);
-
-      await GSTDB.saveSettings(next);
-      AppState.settings = await GSTDB.getSettings();
-      render();
-      GSTUI.toast('Preferences saved.', 'success');
+      if (pxEl) {
+        const cleanUrl = GSTHttp.sanitizeProxyBase(pxEl.value);
+        await GSTDB.saveSetting('proxyBaseUrl', cleanUrl);
+        AppState.settings.proxyBaseUrl = cleanUrl;
+        GSTUI.toast('Proxy URL saved.', 'success');
+      }
     } else if (action === 'check-app-update') {
       try {
         GSTUI.toast('Checking GitHub releases...', 'info', 1600);
@@ -2313,6 +2616,10 @@
           AppState.selectedGstins.clear();
           AppState.selectedArns.clear();
           render();
+          return;
+        }
+        if (AppState.tab === 'client') {
+          closeClientDetail();
           return;
         }
         if (AppState.tab !== 'tracker') {

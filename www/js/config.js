@@ -46,7 +46,7 @@
     RF_APR: 'Refund Sanctioned',
   };
 
-  // PAN-based GSTINs (Regular/Composition/PAN-TDS) & TAN-based TDS GSTINs (e.g. 29BLRG04086F1DW)
+  // PAN-based GSTINs (Regular/Composition/PAN-TDS) & TAN-based TDS GSTINs (e.g. 29ABCD00000E1Z5)
   const GSTIN_REGEX = /^[0-9]{2}([A-Z]{5}[0-9]{4}|[A-Z]{4}[0-9]{5})[A-Z][1-9A-Z][A-Z0-9][0-9A-Z]$/;
   const ARN_REGEX = /^[A-Z]{2}[0-9]{12}[A-Z0-9]{1}$/;
 
@@ -92,7 +92,7 @@
   };
 
   global.GSTConfig = {
-    APP_VERSION: '1.3.8',
+    APP_VERSION: '1.3.9',
     GITHUB_REPO: 'expertca/GSTPulse',
     ENDPOINTS: {
       WWW_BASE: 'https://www.gst.gov.in',

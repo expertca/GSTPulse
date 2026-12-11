@@ -9,6 +9,7 @@
     close: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
     chevLeft: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>',
     chevRight: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>',
+    arrowLeft: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>`,
     chevDown: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
     download: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
     upload: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
@@ -613,6 +614,7 @@
     const isLocalDev = GSTHttp.isLocalBrowserDev();
     const showDevSection = isLocalDev || Boolean(settings.devUnlocked);
     const effMode = GSTHttp.resolveEffectiveMode(settings);
+    const delayMs = Number(settings.batchDelayMs || 650);
 
     const devSectionHtml = showDevSection
       ? `
@@ -643,12 +645,13 @@
             <label for="set-proxy-url">Local Proxy Base URL</label>
             <div class="input-row">
               <input type="url" class="input mono" id="set-proxy-url" value="${esc(settings.proxyBaseUrl)}" placeholder="http://127.0.0.1:8787" />
-              <button type="button" class="btn btn-primary" data-action="test-connection">Test</button>
+              <button type="button" class="btn btn-primary" style="min-height:42px; padding:0 16px" data-action="test-connection">Test</button>
             </div>
           </div>
 
-          <div style="margin-top:8px">
-            <button type="button" class="btn btn-sm btn-full" data-action="seed-demo">Load Sample Test Clients</button>
+          <div class="settings-stack" style="margin-top:10px">
+            <button type="button" class="btn btn-lg btn-primary btn-full" data-action="save-proxy-url">Save Proxy URL</button>
+            <button type="button" class="btn btn-lg btn-full" data-action="seed-demo">Load Sample Test Clients</button>
           </div>
         </section>
       `
@@ -656,16 +659,20 @@
 
     const activeSessionHtml = activeSession
       ? `
-        <div class="session-banner">
-          <div>
+        <div class="session-banner" style="padding:12px 14px; border-radius:14px">
+          <div style="min-width:0">
             <div style="font-size:11px; opacity:0.8">Active GST Portal Session</div>
-            <div style="font-weight:700; font-size:13.5px">${esc(activeSession.bname || activeSession.gstin)}</div>
+            <div style="font-weight:700; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${esc(activeSession.bname || activeSession.gstin)}</div>
             <div class="mono" style="font-size:11px; opacity:0.85">${esc(activeSession.gstin)} · Login ${esc(activeSession.Llogin || '')}</div>
           </div>
-          <button type="button" class="sync-cancel-btn" data-action="open-portal-webview" data-gstin="${esc(activeSession.gstin)}">Open Portal</button>
+          <button type="button" class="btn btn-sm" style="min-height:38px; padding:0 12px; background:rgba(255,255,255,0.16); color:#fff; border-color:rgba(255,255,255,0.25); flex-shrink:0" data-action="open-portal-webview" data-gstin="${esc(activeSession.gstin)}">
+            Open Portal
+          </button>
         </div>
       `
       : '';
+
+    const checkIconSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
 
     return `
       <div class="view-container">
@@ -673,25 +680,34 @@
 
         <section class="settings-group">
           <h3 class="settings-title">
-            <span>Sync Preferences</span>
+            <span>Sync &amp; Automation</span>
           </h3>
 
-          <div class="field">
-            <label for="set-delay">Batch Sync Delay Between Requests: <strong id="delay-label" class="tabular">${settings.batchDelayMs} ms</strong></label>
-            <input type="range" id="set-delay" min="300" max="2000" step="50" value="${settings.batchDelayMs}" style="width:100%" />
-            <div style="font-size:11px; color:var(--text-muted); margin-top:2px">Protects against GST portal rate-limiting during bulk refreshes.</div>
-          </div>
-
-          <div class="toggle-row">
+          <label class="toggle-card ${settings.autoSyncOnAdd ? 'checked' : ''}" id="card-autosync" for="set-autosync" style="margin-bottom:12px">
             <div>
-              <div style="font-weight:600; font-size:13px">Auto-sync on adding GSTIN</div>
-              <div style="font-size:11.5px; color:var(--text-muted)">Pull filing preference &amp; returns immediately after save</div>
+              <div class="toggle-card-title">Auto-sync on adding GSTIN</div>
+              <div class="toggle-card-sub">Immediately pull filing preference &amp; returns after adding a client</div>
             </div>
-            <input type="checkbox" id="set-autosync" ${settings.autoSyncOnAdd ? 'checked' : ''} style="width:20px; height:20px; accent-color:var(--primary)" />
-          </div>
+            <input type="checkbox" class="switch-input" id="set-autosync" ${settings.autoSyncOnAdd ? 'checked' : ''} />
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
+          </label>
 
-          <div style="margin-top:12px">
-            <button type="button" class="btn btn-primary btn-full" data-action="save-settings">Save Preferences</button>
+          <div class="field" style="margin-bottom:0">
+            <label for="set-delay">Batch Sync Request Delay: <strong id="delay-label" class="tabular">${delayMs} ms</strong></label>
+            <input type="range" class="range-lg" id="set-delay" min="300" max="2000" step="50" value="${delayMs}" />
+            <div class="preset-row">
+              ${[
+                [400, 'Fast · 400ms'],
+                [650, 'Normal · 650ms'],
+                [1200, 'Safe · 1200ms'],
+              ]
+                .map(
+                  ([ms, lbl]) =>
+                    `<button type="button" class="preset-chip ${delayMs === ms ? 'active' : ''}" data-action="set-delay-preset" data-ms="${ms}">${lbl}</button>`
+                )
+                .join('')}
+            </div>
+            <div style="font-size:11px; color:var(--text-muted); margin-top:6px">Prevents GST portal rate-limiting during bulk refreshes.</div>
           </div>
         </section>
 
@@ -703,17 +719,20 @@
             <span class="type-badge type-regular tabular">v${GSTConfig.APP_VERSION}</span>
           </h3>
 
-          <div class="toggle-row" style="margin-bottom:10px">
-            <div>
-              <div style="font-weight:600; font-size:13px">Auto-check for new releases</div>
-              <div style="font-size:11.5px; color:var(--text-muted)">Checks official releases on <span class="mono">${esc(GSTConfig.GITHUB_REPO)}</span></div>
-            </div>
-            <input type="checkbox" id="set-autoupdate" ${settings.autoCheckUpdates !== false ? 'checked' : ''} style="width:20px; height:20px; accent-color:var(--primary)" />
-          </div>
+          <div class="settings-stack">
+            <label class="toggle-card ${settings.autoCheckUpdates !== false ? 'checked' : ''}" id="card-autoupdate" for="set-autoupdate">
+              <div>
+                <div class="toggle-card-title">Auto-check for new releases</div>
+                <div class="toggle-card-sub">Checks official releases on <span class="mono">${esc(GSTConfig.GITHUB_REPO)}</span></div>
+              </div>
+              <input type="checkbox" class="switch-input" id="set-autoupdate" ${settings.autoCheckUpdates !== false ? 'checked' : ''} />
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
+            </label>
 
-          <button type="button" class="btn btn-primary btn-full" data-action="check-app-update">
-            ${ICONS.refresh} Check for Updates
-          </button>
+            <button type="button" class="btn btn-lg btn-primary btn-full" data-action="check-app-update">
+              ${ICONS.refresh} Check for Updates
+            </button>
+          </div>
         </section>
 
         <section class="settings-group">
@@ -721,21 +740,23 @@
             <span>Data &amp; Backup</span>
             <span style="font-size:11.5px; color:var(--text-muted)" class="tabular">${stats.clients} clients · ${stats.arns} ARNs · ${stats.returns} filings</span>
           </h3>
-          <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:9px">
+          <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px">
             Passwords stay encrypted in Android Keystore and are excluded from JSON exports.
           </div>
-          <div class="btn-grid" style="margin-bottom:8px">
-            <button type="button" class="btn" data-action="export-backup">${ICONS.download} Export JSON</button>
-            <button type="button" class="btn" data-action="trigger-import">${ICONS.upload} Import JSON</button>
+          <div class="settings-stack">
+            <div class="btn-grid">
+              <button type="button" class="btn btn-lg" data-action="export-backup">${ICONS.download} Export JSON</button>
+              <button type="button" class="btn btn-lg" data-action="trigger-import">${ICONS.upload} Import JSON</button>
+            </div>
+            <button type="button" class="btn btn-lg btn-danger btn-full" data-action="clear-all">${ICONS.trash} Clear All Local Data</button>
           </div>
-          <button type="button" class="btn btn-danger btn-full" data-action="clear-all">${ICONS.trash} Clear All Local Data</button>
           <input type="file" id="import-json-input" accept="application/json,.json" class="hidden" />
         </section>
 
         <section class="settings-group">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px">
             <div style="display:flex; align-items:center; gap:10px">
-              <img src="assets/icon-512.png" alt="GSTPulse" style="width:40px; height:40px; border-radius:11px; box-shadow:var(--shadow-xs)" />
+              <img src="assets/icon-512.png" alt="GSTPulse" style="width:42px; height:42px; border-radius:11px; box-shadow:var(--shadow-xs)" />
               <div>
                 <div style="font-weight:800; font-size:14.5px; color:var(--text)">GSTPulse</div>
                 <div style="font-size:11.5px; font-weight:600; color:var(--primary)">Imagined by Chithresh &middot; Built with Gemini</div>

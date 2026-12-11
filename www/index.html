@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#FFFFFF" />
   <title>GSTPulse — GST Return & ARN Tracker</title>
   <link rel="icon" type="image/png" href="assets/icon-512.png" />
-  <link rel="stylesheet" href="css/app.css?v=1.3.8" />
+  <link rel="stylesheet" href="css/app.css?v=1.3.9" />
 </head>
 <body>
   <div class="app-shell">
@@ -36,6 +36,7 @@
       </div>
     </main>
 
+    <div class="session-bubble hidden" id="session-bubble"></div>
     <button type="button" class="fab hidden" id="fab-btn"></button>
     <div class="batch-bar hidden" id="batch-bar"></div>
 
@@ -65,7 +66,7 @@
 
   <script>
     (function loadAppScripts() {
-      const v = '1.3.8';
+      const v = '1.3.9';
       const appScripts = [
         `js/config.js?v=${v}`,
         `js/vault.js?v=${v}`,

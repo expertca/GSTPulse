@@ -317,9 +317,9 @@
     const fy = String(GSTConfig.getCurrentFY());
     const taxpayers = [
       {
-        gstin: '29AABCA1234F1Z5',
-        tradeName: 'Axiom Marketing',
-        legalName: 'Axiom Marketing Partnership',
+        gstin: '29ABCDE1234F1Z5',
+        tradeName: 'Demo Retail Traders',
+        legalName: 'Demo Retail Enterprises LLP',
         gstType: 'REGULAR',
         status: 'Active',
         activeFrom: '2017-07-01',
@@ -328,9 +328,9 @@
         lastSynced: new Date().toISOString(),
       },
       {
-        gstin: '29GKJPR0459B1ZX',
-        tradeName: 'Kudradka Traders',
-        legalName: 'Kudradka Enterprises',
+        gstin: '29FGHIJ5678K1Z2',
+        tradeName: 'Sample Wholesale Co',
+        legalName: 'Sample Wholesale Distributors',
         gstType: 'REGULAR',
         status: 'Active',
         activeFrom: `${fy}-08-12`,
@@ -339,9 +339,9 @@
         lastSynced: new Date().toISOString(),
       },
       {
-        gstin: '29AALPV5521H1Z9',
-        tradeName: 'A1 Mobile World',
-        legalName: 'Vidyadhar Rao',
+        gstin: '29LMNOP9012Q1Z8',
+        tradeName: 'Demo Composition Store',
+        legalName: 'Sample Proprietor Name',
         gstType: 'COMPOSITION',
         status: 'Active',
         activeFrom: '2018-04-05',
@@ -350,9 +350,9 @@
         lastSynced: new Date().toISOString(),
       },
       {
-        gstin: '29BLRG04086F1DW',
-        tradeName: 'Grama Panchayat Rayee',
-        legalName: 'Grama Panchayat Office',
+        gstin: '29ABCD00000E1Z5',
+        tradeName: 'Sample Dept DDO',
+        legalName: 'Sample Government Office',
         gstType: 'TDS',
         status: 'Active',
         activeFrom: '2018-02-10',
@@ -363,8 +363,8 @@
     ];
 
     await db.taxpayers.bulkPut(taxpayers);
-    await saveFilingPref('29AABCA1234F1Z5', fy, { Q1: 'M', Q2: 'M', Q3: 'M', Q4: 'M' });
-    await saveFilingPref('29GKJPR0459B1ZX', fy, { Q1: 'Q', Q2: 'Q', Q3: 'Q', Q4: 'Q' });
+    await saveFilingPref('29ABCDE1234F1Z5', fy, { Q1: 'M', Q2: 'M', Q3: 'M', Q4: 'M' });
+    await saveFilingPref('29FGHIJ5678K1Z2', fy, { Q1: 'Q', Q2: 'Q', Q3: 'Q', Q4: 'Q' });
   }
 
   global.GSTDB = {
