@@ -1,6 +1,6 @@
 {
   "name": "gstpulse",
-  "version": "1.3.12",
+  "version": "1.3.13",
   "description": "GSTPulse \u2014 Offline-first GST Return & ARN Application Tracker",
   "private": true,
   "scripts": {

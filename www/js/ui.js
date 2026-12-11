@@ -285,7 +285,7 @@
                     return `
                       <div class="ret-pill filed">
                         <span class="ret-pill-left">${esc(shortCode)}${qTag}</span>
-                        <span class="ret-pill-right">${ICONS.check} ${esc(item.dof || 'Filed')}</span>
+                        <span class="ret-pill-right">${ICONS.checkCircle} ${esc(item.dof || 'Filed')}</span>
                       </div>
                     `;
                   }

@@ -75,8 +75,8 @@ jobs:
           tag_name: v${{ steps.meta.outputs.version }}
           name: GSTPulse v${{ steps.meta.outputs.version }}
           body: |
-            - Dark Mode (System, Light, Dark) & slimmer Tracker header with Urgency sorting
-            - Tap-to-inspect Matrix cells & customizable Tracker card breathing room
+            - UI improvised across Tracker, Matrix, and Settings screens
+            - Fixed filed return checkmark icon & smooth scroll reveal for Tracker filters
             - Bug fixes and performance improvements
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

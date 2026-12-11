@@ -1,4 +1,4 @@
-# GSTPulse v1.3.12
+# GSTPulse v1.3.13
 
 Offline-first mobile GST Return, Ledger & ARN Application Tracker built with **Vanilla HTML/CSS/JS**, **Dexie.js v4**, and **Capacitor 9**.
 
@@ -12,4 +12,4 @@ cd android
 .\gradlew assembleDebug
 ```
 
-Output APK: `android\app\build\outputs\apk\debug\GSTPulse-v1.3.12-debug.apk`
+Output APK: `android\app\build\outputs\apk\debug\GSTPulse-v1.3.13-debug.apk`

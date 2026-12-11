@@ -396,6 +396,7 @@
     if (AppState.tab === 'client' && AppState.clientDetail) {
       renderClientDetailSection();
     } else if (AppState.tab === 'tracker') {
+      AppState.trackerControlsTucked = false;
       main.innerHTML = GSTUI.renderTrackerView(AppState);
       bindTrackerInputs();
     } else if (AppState.tab === 'arn') {
@@ -2997,6 +2998,9 @@
     const mainViewEl = document.getElementById('main-view');
     if (mainViewEl) {
       let lastScrollY = 0;
+      let downStartY = 0;
+      let upPeakY = 0;
+
       mainViewEl.addEventListener(
         'scroll',
         () => {
@@ -3005,17 +3009,43 @@
           if (AppState.search || AppState.selectMode) return;
 
           const curY = mainViewEl.scrollTop;
-          const delta = curY - lastScrollY;
           const wrap = document.getElementById('tracker-controls-collapse');
-          if (wrap) {
-            if (curY > 56 && delta > 8 && !AppState.trackerControlsTucked) {
-              AppState.trackerControlsTucked = true;
-              wrap.classList.add('tucked');
-            } else if ((curY <= 24 || delta < -12) && AppState.trackerControlsTucked) {
+          if (!wrap) {
+            lastScrollY = curY;
+            return;
+          }
+
+          if (curY <= 28) {
+            downStartY = curY;
+            upPeakY = curY;
+            if (AppState.trackerControlsTucked) {
               AppState.trackerControlsTucked = false;
               wrap.classList.remove('tucked');
             }
+            lastScrollY = curY;
+            return;
           }
+
+          if (curY > lastScrollY) {
+            // Scrolling downward
+            if (upPeakY > downStartY) {
+              downStartY = lastScrollY;
+            }
+            upPeakY = curY;
+            const hasEnoughOverflow = mainViewEl.scrollHeight - mainViewEl.clientHeight > 160;
+            if (!AppState.trackerControlsTucked && hasEnoughOverflow && curY > 72 && curY - downStartY > 32) {
+              AppState.trackerControlsTucked = true;
+              wrap.classList.add('tucked');
+            }
+          } else if (curY < lastScrollY) {
+            // Scrolling upward — reveal immediately after 12px upward drag
+            if (AppState.trackerControlsTucked && upPeakY - curY > 12) {
+              AppState.trackerControlsTucked = false;
+              wrap.classList.remove('tucked');
+              downStartY = curY;
+            }
+          }
+
           lastScrollY = curY;
         },
         { passive: true }
