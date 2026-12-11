@@ -737,18 +737,61 @@
 
         <section class="settings-group">
           <h3 class="settings-title">
-            <span>Data &amp; Backup</span>
+            <span>Auto-Backup &amp; Restore</span>
             <span style="font-size:11.5px; color:var(--text-muted)" class="tabular">${stats.clients} clients · ${stats.arns} ARNs · ${stats.returns} filings</span>
           </h3>
-          <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px">
-            Passwords stay encrypted in Android Keystore and are excluded from JSON exports.
+
+          <div class="field">
+            <label>Auto-Backup Schedule (Phone Storage)</label>
+            <div class="seg-tabs-4">
+              ${[
+                ['off', 'Off'],
+                ['change', 'On Change'],
+                ['daily', 'Daily'],
+                ['weekly', 'Weekly'],
+              ]
+                .map(
+                  ([val, lbl]) =>
+                    `<button type="button" class="seg-tab ${(settings.autoBackupMode || 'off') === val ? 'active' : ''}" data-action="set-autobackup-mode" data-val="${val}">${lbl}</button>`
+                )
+                .join('')}
+            </div>
           </div>
+
+          <div class="preview-box" style="margin-top:0; margin-bottom:12px">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px">
+              <div style="min-width:0">
+                <div class="meta-cell-label">Phone Backup Folder</div>
+                <div style="font-size:13px; font-weight:700; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap">
+                  ${settings.phoneBackupFolderName ? esc(settings.phoneBackupFolderName) : '<span style="color:var(--text-muted); font-weight:600">Not selected yet</span>'}
+                </div>
+                <div style="font-size:11px; color:var(--text-muted); margin-top:2px" class="tabular">
+                  ${
+                    Number(settings.lastAutoBackupAt || 0) > 0
+                      ? `Last backup: ${esc(new Date(Number(settings.lastAutoBackupAt)).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true }))}`
+                      : 'Survives app uninstall when saved in Documents'
+                  }
+                </div>
+              </div>
+              <button type="button" class="btn btn-sm" style="min-height:38px; padding:0 11px; flex-shrink:0" data-action="pick-backup-folder">
+                ${settings.phoneBackupFolderName ? 'Change' : 'Select Folder'}
+              </button>
+            </div>
+          </div>
+
           <div class="settings-stack">
             <div class="btn-grid">
+              <button type="button" class="btn btn-lg btn-primary" data-action="backup-phone-now">${ICONS.download} Backup Now</button>
+              <button type="button" class="btn btn-lg" data-action="restore-from-phone">${ICONS.upload} Restore Phone</button>
+            </div>
+            <div class="btn-grid">
               <button type="button" class="btn btn-lg" data-action="export-backup">${ICONS.download} Export JSON</button>
-              <button type="button" class="btn btn-lg" data-action="trigger-import">${ICONS.upload} Import JSON</button>
+              <button type="button" class="btn btn-lg" data-action="trigger-import">${ICONS.upload} Restore JSON</button>
             </div>
             <button type="button" class="btn btn-lg btn-danger btn-full" data-action="clear-all">${ICONS.trash} Clear All Local Data</button>
+          </div>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:8px">
+            Portal passwords stay encrypted in Android Keystore and are excluded from backups.
           </div>
           <input type="file" id="import-json-input" accept="application/json,.json" class="hidden" />
         </section>

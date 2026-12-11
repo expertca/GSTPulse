@@ -31,11 +31,13 @@
 
   function formatReleaseNotes(body) {
     const raw = String(body || '').trim();
-    if (!raw) return 'Bug fixes, performance improvements, and GST portal updates.';
-    return raw
-      .replace(/^#{1,3}\s+/gm, '')
+    if (!raw) return '• UI improvised\n• Bug fixes and performance improvements';
+    const cleaned = raw
+      .replace(/^#{1,3}\s+.*$/gm, '')
       .replace(/\*\*(.+?)\*\*/g, '$1')
-      .slice(0, 650);
+      .replace(/\n{2,}/g, '\n')
+      .trim();
+    return cleaned ? cleaned.slice(0, 500) : '• UI improvised\n• Bug fixes and performance improvements';
   }
 
   async function fetchLatestRelease(repoSlug) {

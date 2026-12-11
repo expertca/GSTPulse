@@ -251,6 +251,46 @@
     await db.arns.delete(arn);
   }
 
+  let dataChangeListener = null;
+
+  function setDataChangeListener(fn) {
+    dataChangeListener = typeof fn === 'function' ? fn : null;
+  }
+
+  function notifyDataChanged() {
+    if (dataChangeListener) {
+      try {
+        dataChangeListener();
+      } catch {
+        // non-blocking
+      }
+    }
+  }
+
+  for (const tblName of ['taxpayers', 'filingPrefs', 'returns', 'arns', 'authSnapshots']) {
+    const tbl = db[tblName];
+    if (tbl && tbl.hook) {
+      tbl.hook('creating', () => notifyDataChanged());
+      tbl.hook('updating', () => notifyDataChanged());
+      tbl.hook('deleting', () => notifyDataChanged());
+    }
+  }
+
+  function getBackupSummary(payload) {
+    if (!payload || !payload.data || typeof payload.data !== 'object') {
+      throw new Error('Invalid GSTPulse backup file.');
+    }
+    const d = payload.data;
+    return {
+      version: String(payload.version || ''),
+      exportedAt: String(payload.exportedAt || ''),
+      clientsCount: Array.isArray(d.taxpayers) ? d.taxpayers.length : 0,
+      arnsCount: Array.isArray(d.arns) ? d.arns.length : 0,
+      returnsCount: Array.isArray(d.returns) ? d.returns.length : 0,
+      snapshotsCount: Array.isArray(d.authSnapshots) ? d.authSnapshots.length : 0,
+    };
+  }
+
   async function exportAllData() {
     const [taxpayers, filingPrefs, returns, arns, authSnapshots, settings] = await Promise.all([
       db.taxpayers.toArray(),
@@ -387,5 +427,7 @@
     importAllData,
     clearAllData,
     seedDemoData,
+    setDataChangeListener,
+    getBackupSummary,
   };
 })(window);

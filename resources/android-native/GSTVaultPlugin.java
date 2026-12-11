@@ -3,11 +3,15 @@ package com.gstpulse.tracker;
 import android.app.Activity;
 import android.app.Dialog;
 import android.app.KeyguardManager;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.UriPermission;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
@@ -48,9 +52,11 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -69,6 +75,8 @@ public class GSTVaultPlugin extends Plugin {
     private static final String KEYSTORE_ALIAS = "GSTPulseVaultMasterKey_v1";
     private static final String PREFS_NAME = "gstpulse_secure_vault";
     private static final String TRANSFORMATION = "AES/GCM/NoPadding";
+    private static final String PREF_BACKUP_TREE_URI = "saf_backup_tree_uri";
+    private static final String DEFAULT_BACKUP_FILENAME = "gstpulse-auto-backup.json";
 
     private SecretKey getOrCreateSecretKey() throws Exception {
         KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
@@ -637,6 +645,283 @@ public class GSTVaultPlugin extends Plugin {
                 }
             }
         });
+    }
+
+
+    private Uri getPersistedBackupTreeUri(Context context) {
+        if (context == null) return null;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String raw = prefs.getString(PREF_BACKUP_TREE_URI, null);
+        if (raw == null || raw.isEmpty()) return null;
+        Uri treeUri = Uri.parse(raw);
+        for (UriPermission perm : context.getContentResolver().getPersistedUriPermissions()) {
+            if (perm.getUri().equals(treeUri) && perm.isReadPermission() && perm.isWritePermission()) {
+                return treeUri;
+            }
+        }
+        return null;
+    }
+
+    private String queryDocumentDisplayName(ContentResolver resolver, Uri docUri) {
+        try (Cursor c = resolver.query(
+            docUri,
+            new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+            null, null, null
+        )) {
+            if (c != null && c.moveToFirst()) {
+                String name = c.getString(0);
+                if (name != null && !name.isEmpty()) return name;
+            }
+        } catch (Exception ignored) {}
+        return "Selected Folder";
+    }
+
+    private static class ChildDocInfo {
+        Uri uri;
+        long lastModified;
+        long size;
+    }
+
+    private ChildDocInfo findChildDocument(ContentResolver resolver, Uri treeUri, String targetName) {
+        String parentDocId = DocumentsContract.getTreeDocumentId(treeUri);
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        String[] proj = new String[]{
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_SIZE
+        };
+        try (Cursor c = resolver.query(childrenUri, proj, null, null, null)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    String docId = c.getString(0);
+                    String name = c.getString(1);
+                    if (targetName.equals(name) && docId != null) {
+                        ChildDocInfo info = new ChildDocInfo();
+                        info.uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                        info.lastModified = c.isNull(2) ? 0L : c.getLong(2);
+                        info.size = c.isNull(3) ? 0L : c.getLong(3);
+                        return info;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    @PluginMethod
+    public void pickBackupFolder(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Activity unavailable");
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            );
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Uri initialDocs = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADocuments");
+                intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialDocs);
+            }
+            startActivityForResult(call, intent, "handlePickBackupFolderResult");
+        } catch (Exception e) {
+            call.reject("Cannot open folder picker: " + e.getMessage());
+        }
+    }
+
+    @ActivityCallback
+    private void handlePickBackupFolderResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+        Uri treeUri = result.getData().getData();
+        Context context = getContext();
+        if (treeUri == null || context == null) {
+            call.reject("No folder selected");
+            return;
+        }
+        try {
+            ContentResolver resolver = context.getContentResolver();
+            int takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+            resolver.takePersistableUriPermission(treeUri, takeFlags);
+
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().putString(PREF_BACKUP_TREE_URI, treeUri.toString()).apply();
+
+            Uri rootDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri)
+            );
+            String folderName = queryDocumentDisplayName(resolver, rootDocUri);
+            ChildDocInfo existing = findChildDocument(resolver, treeUri, DEFAULT_BACKUP_FILENAME);
+
+            JSObject ret = new JSObject();
+            ret.put("selected", true);
+            ret.put("folderName", folderName);
+            ret.put("hasExistingBackup", existing != null);
+            ret.put("lastModified", existing != null ? existing.lastModified : 0L);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed to access selected folder: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void getPhoneBackupStatus(PluginCall call) {
+        Context context = getContext();
+        Uri treeUri = getPersistedBackupTreeUri(context);
+        JSObject ret = new JSObject();
+        if (treeUri == null) {
+            ret.put("hasFolder", false);
+            ret.put("hasBackup", false);
+            call.resolve(ret);
+            return;
+        }
+        try {
+            ContentResolver resolver = context.getContentResolver();
+            Uri rootDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri)
+            );
+            String folderName = queryDocumentDisplayName(resolver, rootDocUri);
+            ChildDocInfo existing = findChildDocument(resolver, treeUri, DEFAULT_BACKUP_FILENAME);
+
+            ret.put("hasFolder", true);
+            ret.put("folderName", folderName);
+            ret.put("hasBackup", existing != null);
+            ret.put("lastModified", existing != null ? existing.lastModified : 0L);
+            ret.put("sizeBytes", existing != null ? existing.size : 0L);
+            call.resolve(ret);
+        } catch (Exception e) {
+            ret.put("hasFolder", false);
+            ret.put("hasBackup", false);
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void writePhoneBackup(PluginCall call) {
+        String jsonStr = call.getString("json");
+        String fileName = call.getString("fileName", DEFAULT_BACKUP_FILENAME);
+        if (jsonStr == null || jsonStr.isEmpty()) {
+            call.reject("Missing backup JSON payload");
+            return;
+        }
+        Context context = getContext();
+        Uri treeUri = getPersistedBackupTreeUri(context);
+        if (treeUri == null) {
+            call.reject("NO_BACKUP_FOLDER");
+            return;
+        }
+        try {
+            ContentResolver resolver = context.getContentResolver();
+            Uri rootDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri)
+            );
+            String folderName = queryDocumentDisplayName(resolver, rootDocUri);
+
+            ChildDocInfo existing = findChildDocument(resolver, treeUri, fileName);
+            Uri targetDocUri = existing != null ? existing.uri : null;
+            if (targetDocUri == null) {
+                targetDocUri = DocumentsContract.createDocument(
+                    resolver,
+                    rootDocUri,
+                    "application/json",
+                    fileName
+                );
+            }
+            if (targetDocUri == null) {
+                call.reject("Could not create backup file in folder");
+                return;
+            }
+
+            OutputStream out = null;
+            try {
+                out = resolver.openOutputStream(targetDocUri, "wt");
+            } catch (Exception ignored) {}
+            if (out == null) {
+                out = resolver.openOutputStream(targetDocUri, "w");
+            }
+            if (out == null) {
+                call.reject("Unable to open backup file for writing");
+                return;
+            }
+            try (OutputStream stream = out) {
+                stream.write(jsonStr.getBytes(StandardCharsets.UTF_8));
+                stream.flush();
+            }
+
+            JSObject ret = new JSObject();
+            ret.put("saved", true);
+            ret.put("folderName", folderName);
+            ret.put("savedAt", System.currentTimeMillis());
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Phone backup failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void readPhoneBackup(PluginCall call) {
+        String fileName = call.getString("fileName", DEFAULT_BACKUP_FILENAME);
+        Context context = getContext();
+        Uri treeUri = getPersistedBackupTreeUri(context);
+        if (treeUri == null) {
+            JSObject ret = new JSObject();
+            ret.put("found", false);
+            ret.put("needsFolder", true);
+            call.resolve(ret);
+            return;
+        }
+        try {
+            ContentResolver resolver = context.getContentResolver();
+            Uri rootDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri)
+            );
+            String folderName = queryDocumentDisplayName(resolver, rootDocUri);
+            ChildDocInfo existing = findChildDocument(resolver, treeUri, fileName);
+            if (existing == null || existing.uri == null) {
+                JSObject ret = new JSObject();
+                ret.put("found", false);
+                ret.put("needsFolder", false);
+                ret.put("folderName", folderName);
+                call.resolve(ret);
+                return;
+            }
+
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            try (InputStream in = resolver.openInputStream(existing.uri)) {
+                if (in == null) {
+                    call.reject("Unable to open backup file");
+                    return;
+                }
+                byte[] chunk = new byte[8192];
+                int len;
+                while ((len = in.read(chunk)) != -1) {
+                    buffer.write(chunk, 0, len);
+                }
+            }
+
+            JSObject ret = new JSObject();
+            ret.put("found", true);
+            ret.put("json", buffer.toString(StandardCharsets.UTF_8.name()));
+            ret.put("folderName", folderName);
+            ret.put("lastModified", existing.lastModified);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed to read phone backup: " + e.getMessage());
+        }
     }
 
     private int dp(Context ctx, int val) {

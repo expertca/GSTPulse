@@ -180,6 +180,96 @@
     return { closed: true };
   }
 
+  const DEV_PHONE_BACKUP_KEY = 'gstpulse_dev_phone_backup';
+  const DEV_PHONE_FOLDER_KEY = 'gstpulse_dev_phone_folder';
+
+  async function pickBackupFolder() {
+    const plugin = getVaultPlugin();
+    if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.pickBackupFolder === 'function') {
+      return plugin.pickBackupFolder();
+    }
+    try {
+      localStorage.setItem(DEV_PHONE_FOLDER_KEY, 'Documents/GSTPulse');
+      const existing = localStorage.getItem(DEV_PHONE_BACKUP_KEY);
+      let lastModified = 0;
+      if (existing) {
+        try {
+          const parsed = JSON.parse(existing);
+          lastModified = parsed && parsed.exportedAt ? Date.parse(parsed.exportedAt) || Date.now() : Date.now();
+        } catch {}
+      }
+      return {
+        selected: true,
+        folderName: 'Documents/GSTPulse',
+        hasExistingBackup: Boolean(existing),
+        lastModified,
+      };
+    } catch {
+      return { cancelled: true };
+    }
+  }
+
+  async function getPhoneBackupStatus() {
+    const plugin = getVaultPlugin();
+    if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.getPhoneBackupStatus === 'function') {
+      return plugin.getPhoneBackupStatus();
+    }
+    try {
+      const folderName = localStorage.getItem(DEV_PHONE_FOLDER_KEY) || '';
+      const raw = localStorage.getItem(DEV_PHONE_BACKUP_KEY) || '';
+      let lastModified = 0;
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          lastModified = parsed && parsed.exportedAt ? Date.parse(parsed.exportedAt) || 0 : 0;
+        } catch {}
+      }
+      return {
+        hasFolder: Boolean(folderName),
+        folderName,
+        hasBackup: Boolean(raw),
+        lastModified,
+        sizeBytes: raw.length,
+      };
+    } catch {
+      return { hasFolder: false, hasBackup: false };
+    }
+  }
+
+  async function writePhoneBackup(jsonStr, fileName = 'gstpulse-auto-backup.json') {
+    const plugin = getVaultPlugin();
+    if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.writePhoneBackup === 'function') {
+      return plugin.writePhoneBackup({ json: String(jsonStr), fileName });
+    }
+    const folderName = localStorage.getItem(DEV_PHONE_FOLDER_KEY) || '';
+    if (!folderName) {
+      throw new Error('NO_BACKUP_FOLDER');
+    }
+    localStorage.setItem(DEV_PHONE_BACKUP_KEY, String(jsonStr));
+    return { saved: true, folderName, savedAt: Date.now() };
+  }
+
+  async function readPhoneBackup(fileName = 'gstpulse-auto-backup.json') {
+    const plugin = getVaultPlugin();
+    if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.readPhoneBackup === 'function') {
+      return plugin.readPhoneBackup({ fileName });
+    }
+    const folderName = localStorage.getItem(DEV_PHONE_FOLDER_KEY) || '';
+    if (!folderName) {
+      return { found: false, needsFolder: true };
+    }
+    const raw = localStorage.getItem(DEV_PHONE_BACKUP_KEY) || '';
+    if (!raw) {
+      return { found: false, needsFolder: false, folderName };
+    }
+    let lastModified = 0;
+    try {
+      const parsed = JSON.parse(raw);
+      lastModified = parsed && parsed.exportedAt ? Date.parse(parsed.exportedAt) || 0 : 0;
+    } catch {}
+    return { found: true, json: raw, folderName, lastModified };
+  }
+
   global.GSTVault = {
     authenticateUser,
     savePassword,
@@ -191,5 +281,9 @@
     restoreCachedSessionToken,
     clearSessionToken,
     openPortalWebView,
+    pickBackupFolder,
+    getPhoneBackupStatus,
+    writePhoneBackup,
+    readPhoneBackup,
   };
 })(window);

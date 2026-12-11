@@ -2423,22 +2423,236 @@
     GSTUI.toast('Excel workbook exported (all return types).', 'success');
   }
 
+  // ------------------ SMART AUTO-BACKUP & PHONE RESTORE ------------------
+  let autoBackupDebounceTimer = null;
+  let autoBackupInFlight = false;
+
+  function formatBackupDateTime(isoOrMs) {
+    if (!isoOrMs) return 'Unknown date';
+    const dt = typeof isoOrMs === 'number' ? new Date(isoOrMs) : new Date(String(isoOrMs));
+    if (Number.isNaN(dt.getTime())) return String(isoOrMs);
+    return dt.toLocaleString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  }
+
+  async function performPhoneBackup(options = {}) {
+    const silent = Boolean(options.silent);
+    const promptFolderIfMissing = Boolean(options.promptFolderIfMissing);
+    if (autoBackupInFlight) return false;
+    autoBackupInFlight = true;
+
+    try {
+      let status = await GSTVault.getPhoneBackupStatus();
+      if (!status || !status.hasFolder) {
+        if (!promptFolderIfMissing) return false;
+        const picked = await GSTVault.pickBackupFolder();
+        if (!picked || picked.cancelled || !picked.selected) return false;
+        await GSTDB.saveSetting('phoneBackupFolderName', picked.folderName || 'Selected Folder');
+        AppState.settings.phoneBackupFolderName = picked.folderName || 'Selected Folder';
+      }
+
+      const dump = await GSTDB.exportAllData();
+      const res = await GSTVault.writePhoneBackup(JSON.stringify(dump), 'gstpulse-auto-backup.json');
+      const now = Number((res && res.savedAt) || Date.now());
+      const folderName = (res && res.folderName) || AppState.settings.phoneBackupFolderName || 'Phone Folder';
+
+      await GSTDB.saveSettings({
+        lastAutoBackupAt: now,
+        phoneBackupFolderName: folderName,
+      });
+      AppState.settings.lastAutoBackupAt = now;
+      AppState.settings.phoneBackupFolderName = folderName;
+
+      if (AppState.tab === 'settings') render();
+      if (!silent) {
+        GSTUI.toast(`Backup saved to ${folderName}.`, 'success');
+      }
+      return true;
+    } catch (err) {
+      if (!silent) {
+        GSTUI.toast(err.message || 'Phone backup failed.', 'error', 3500);
+      }
+      return false;
+    } finally {
+      autoBackupInFlight = false;
+    }
+  }
+
+  function scheduleOnChangeAutoBackup() {
+    if (!AppState.settings || AppState.settings.autoBackupMode !== 'change') return;
+    if (!AppState.settings.phoneBackupFolderName) return;
+    if (autoBackupDebounceTimer) clearTimeout(autoBackupDebounceTimer);
+    autoBackupDebounceTimer = setTimeout(() => {
+      if (AppState.taxpayers.length > 0 || AppState.arns.length > 0) {
+        performPhoneBackup({ silent: true, promptFolderIfMissing: false });
+      }
+    }, 3500);
+  }
+
+  async function runScheduledAutoBackup() {
+    const mode = (AppState.settings && AppState.settings.autoBackupMode) || 'off';
+    if (mode !== 'daily' && mode !== 'weekly') return;
+    if (!AppState.settings.phoneBackupFolderName) return;
+    if (AppState.taxpayers.length === 0 && AppState.arns.length === 0) return;
+
+    const lastAt = Number(AppState.settings.lastAutoBackupAt || 0);
+    const intervalMs = mode === 'daily' ? 24 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000;
+    if (Date.now() - lastAt >= intervalMs) {
+      await performPhoneBackup({ silent: true, promptFolderIfMissing: false });
+    }
+  }
+
+  function openRestorePreviewSheet(parsedPayload, sourceLabel, fallbackModifiedMs = 0) {
+    const summary = GSTDB.getBackupSummary(parsedPayload);
+    const dateText = formatBackupDateTime(summary.exportedAt || fallbackModifiedMs);
+
+    GSTUI.openSheet(
+      'Restore Backup',
+      `
+        <div class="preview-box" style="margin-top:0">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px">
+            <strong style="font-size:14px; color:var(--primary)">${GSTUI.esc(sourceLabel)}</strong>
+            ${summary.version ? `<span class="type-badge type-regular tabular">v${GSTUI.esc(summary.version)}</span>` : ''}
+          </div>
+          <div style="font-size:12px; font-weight:700; color:var(--text)">
+            Backup Date: ${GSTUI.esc(dateText)}
+          </div>
+          <div style="font-size:11.5px; color:var(--text-secondary); margin-top:4px" class="tabular">
+            ${summary.clientsCount} Clients · ${summary.arnsCount} ARNs · ${summary.returnsCount} Filings
+          </div>
+        </div>
+
+        <p style="font-size:12px; color:var(--text-secondary); margin:0 0 12px; line-height:1.45">
+          Choose whether to replace all current records on this device or merge this backup with existing data.
+        </p>
+
+        <div class="settings-stack">
+          <button type="button" class="btn btn-lg btn-primary btn-full" id="btn-restore-replace">
+            ${GSTUI.ICONS.upload} Replace All &amp; Restore
+          </button>
+          <button type="button" class="btn btn-lg btn-full" id="btn-restore-merge">
+            Merge with Current Data
+          </button>
+          <button type="button" class="btn btn-sm btn-full" id="btn-restore-cancel">Cancel</button>
+        </div>
+      `
+    );
+
+    const execRestore = async (replaceExisting) => {
+      try {
+        await GSTDB.importAllData(parsedPayload, replaceExisting);
+        GSTUI.closeSheet();
+        await loadData();
+        render();
+        GSTUI.toast(
+          `Restored ${summary.clientsCount} clients & ${summary.arnsCount} ARNs.`,
+          'success',
+          3500
+        );
+      } catch (err) {
+        GSTUI.toast(err.message || 'Restore failed.', 'error');
+      }
+    };
+
+    document.getElementById('btn-restore-replace').onclick = () => execRestore(true);
+    document.getElementById('btn-restore-merge').onclick = () => execRestore(false);
+    document.getElementById('btn-restore-cancel').onclick = () => GSTUI.closeSheet();
+  }
+
+  async function handleRestoreFromPhone() {
+    try {
+      let res = await GSTVault.readPhoneBackup('gstpulse-auto-backup.json');
+      if (res && res.needsFolder) {
+        GSTUI.toast('Select your GSTPulse backup folder (e.g. Documents/GSTPulse).', 'info', 2800);
+        const picked = await GSTVault.pickBackupFolder();
+        if (!picked || picked.cancelled || !picked.selected) return;
+        await GSTDB.saveSetting('phoneBackupFolderName', picked.folderName || 'Selected Folder');
+        AppState.settings.phoneBackupFolderName = picked.folderName || 'Selected Folder';
+        if (AppState.tab === 'settings') render();
+        res = await GSTVault.readPhoneBackup('gstpulse-auto-backup.json');
+      }
+
+      if (!res || !res.found || !res.json) {
+        const folderLbl = (res && res.folderName) || AppState.settings.phoneBackupFolderName || 'selected folder';
+        GSTUI.toast(`No backup file found in ${folderLbl}.`, 'warning', 3200);
+        return;
+      }
+
+      const parsed = JSON.parse(res.json);
+      openRestorePreviewSheet(
+        parsed,
+        `Phone Backup (${res.folderName || 'Storage'})`,
+        Number(res.lastModified || 0)
+      );
+    } catch (err) {
+      GSTUI.toast(err.message || 'Could not read phone backup.', 'error', 3500);
+    }
+  }
+
+  function promptReinstallRestoreIfEmpty() {
+    if (AppState.taxpayers.length > 0 || AppState.arns.length > 0) return;
+    try {
+      if (sessionStorage.getItem('gstpulse_reinstall_prompt_shown') === '1') return;
+      sessionStorage.setItem('gstpulse_reinstall_prompt_shown', '1');
+    } catch {}
+
+    GSTUI.openSheet(
+      'Welcome to GSTPulse',
+      `
+        <div class="preview-box" style="margin-top:0">
+          <div style="font-weight:700; font-size:13.5px; color:var(--text); margin-bottom:4px">
+            Reinstalled or Switching Devices?
+          </div>
+          <div style="font-size:12px; color:var(--text-secondary); line-height:1.45">
+            If you previously enabled Phone Auto-Backup or exported a JSON file, you can restore all your clients, return history, and ARNs right now.
+          </div>
+        </div>
+
+        <div class="settings-stack">
+          <button type="button" class="btn btn-lg btn-primary btn-full" id="btn-welcome-restore-phone">
+            ${GSTUI.ICONS.upload} Restore from Phone Backup
+          </button>
+          <button type="button" class="btn btn-lg btn-full" id="btn-welcome-restore-json">
+            ${GSTUI.ICONS.upload} Restore from JSON File
+          </button>
+          <button type="button" class="btn btn-sm btn-full" id="btn-welcome-skip">Start Fresh</button>
+        </div>
+      `
+    );
+
+    document.getElementById('btn-welcome-restore-phone').onclick = () => {
+      GSTUI.closeSheet();
+      handleRestoreFromPhone();
+    };
+    document.getElementById('btn-welcome-restore-json').onclick = () => {
+      GSTUI.closeSheet();
+      const inp = document.getElementById('import-json-input');
+      if (inp) {
+        inp.click();
+      } else {
+        switchTab('settings');
+        setTimeout(() => {
+          const sInp = document.getElementById('import-json-input');
+          if (sInp) sInp.click();
+        }, 120);
+      }
+    };
+    document.getElementById('btn-welcome-skip').onclick = () => GSTUI.closeSheet();
+  }
+
   async function handleImportFile(e) {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
-      const replace = await GSTUI.confirmDialog({
-        title: 'Import Backup',
-        message: 'Replace existing local records with this backup? Click Cancel to abort.',
-        confirmText: 'Replace & Import',
-      });
-      if (!replace) return;
-      await GSTDB.importAllData(parsed, true);
-      await loadData();
-      render();
-      GSTUI.toast('Backup restored successfully.', 'success');
+      openRestorePreviewSheet(parsed, file.name || 'Backup JSON File', file.lastModified || 0);
     } catch (err) {
       GSTUI.toast(err.message || 'Invalid JSON backup.', 'error');
     } finally {
@@ -2567,6 +2781,42 @@
       } catch (err) {
         GSTUI.toast(err.message || 'Connection test failed.', 'error', 4000);
       }
+    } else if (action === 'set-autobackup-mode') {
+      const mode = String(target.dataset.val || 'off');
+      if (mode !== 'off' && !AppState.settings.phoneBackupFolderName) {
+        const picked = await GSTVault.pickBackupFolder();
+        if (!picked || picked.cancelled || !picked.selected) {
+          return;
+        }
+        await GSTDB.saveSetting('phoneBackupFolderName', picked.folderName || 'Selected Folder');
+        AppState.settings.phoneBackupFolderName = picked.folderName || 'Selected Folder';
+      }
+      await GSTDB.saveSetting('autoBackupMode', mode);
+      AppState.settings.autoBackupMode = mode;
+      render();
+      const labelMap = { off: 'Off', change: 'On Change', daily: 'Daily', weekly: 'Weekly' };
+      GSTUI.toast(`Auto-backup set to ${labelMap[mode] || mode}.`, 'success', 1800);
+      if (mode !== 'off' && (AppState.taxpayers.length > 0 || AppState.arns.length > 0)) {
+        performPhoneBackup({ silent: true, promptFolderIfMissing: false });
+      }
+    } else if (action === 'pick-backup-folder') {
+      try {
+        const picked = await GSTVault.pickBackupFolder();
+        if (!picked || picked.cancelled || !picked.selected) return;
+        await GSTDB.saveSetting('phoneBackupFolderName', picked.folderName || 'Selected Folder');
+        AppState.settings.phoneBackupFolderName = picked.folderName || 'Selected Folder';
+        render();
+        GSTUI.toast(`Backup folder: ${picked.folderName}`, 'success');
+        if (picked.hasExistingBackup && (AppState.taxpayers.length === 0 && AppState.arns.length === 0)) {
+          handleRestoreFromPhone();
+        }
+      } catch (err) {
+        GSTUI.toast(err.message || 'Could not select backup folder.', 'error');
+      }
+    } else if (action === 'backup-phone-now') {
+      await performPhoneBackup({ silent: false, promptFolderIfMissing: true });
+    } else if (action === 'restore-from-phone') {
+      await handleRestoreFromPhone();
     } else if (action === 'export-backup') {
       const dump = await GSTDB.exportAllData();
       const stamp = new Date().toISOString().slice(0, 10);
@@ -2644,6 +2894,22 @@
     }
     render();
 
+    // Sync persisted phone backup folder status & wire on-change auto-backup hook
+    GSTDB.setDataChangeListener(() => scheduleOnChangeAutoBackup());
+    GSTVault.getPhoneBackupStatus()
+      .then(async (st) => {
+        if (st && st.hasFolder && st.folderName && st.folderName !== AppState.settings.phoneBackupFolderName) {
+          await GSTDB.saveSetting('phoneBackupFolderName', st.folderName);
+          AppState.settings.phoneBackupFolderName = st.folderName;
+          if (AppState.tab === 'settings') render();
+        }
+        await runScheduledAutoBackup();
+      })
+      .catch(() => {});
+
+    // Offer quick backup restore on fresh install / empty database
+    promptReinstallRestoreIfEmpty();
+
     // Fetch live GSTN Important Dates (/fomessage/impdts) in background and re-evaluate due dates
     GSTApi.fetchImportantDates(AppState.settings)
       .then(async (impList) => {
@@ -2671,6 +2937,7 @@
       plugins.App.addListener('appStateChange', ({ isActive }) => {
         if (isActive) {
           runBgUpdateCheck();
+          runScheduledAutoBackup();
         }
       });
     } else if (typeof document !== 'undefined') {

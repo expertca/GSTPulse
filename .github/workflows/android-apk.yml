@@ -75,8 +75,8 @@ jobs:
           tag_name: v${{ steps.meta.outputs.version }}
           name: GSTPulse v${{ steps.meta.outputs.version }}
           body: |
-            ### GSTPulse v${{ steps.meta.outputs.version }}
-            - Install or update directly in place on Android (`GSTPulse-v${{ steps.meta.outputs.version }}.apk`).
-            - In-app updater checks `expertca/GSTPulse` releases automatically.
+            - UI improvised across Tracker, Settings, and Client Detail screens
+            - Smart auto-backup (On Change, Daily, Weekly) & Phone Restore added
+            - Bug fixes and performance improvements
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
-          generate_release_notes: true
+          generate_release_notes: false

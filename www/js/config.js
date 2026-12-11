@@ -89,10 +89,13 @@
     cachedImpdts: [],
     autoCheckUpdates: true,
     lastUpdateCheck: 0,
+    autoBackupMode: 'off',
+    lastAutoBackupAt: 0,
+    phoneBackupFolderName: '',
   };
 
   global.GSTConfig = {
-    APP_VERSION: '1.3.10',
+    APP_VERSION: '1.3.11',
     GITHUB_REPO: 'expertca/GSTPulse',
     ENDPOINTS: {
       WWW_BASE: 'https://www.gst.gov.in',
