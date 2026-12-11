@@ -2370,3 +2370,270 @@ button:disabled {
   top: 0;
   z-index: 20;
 }
+
+
+/* ==========================================================================
+   v1.3.12: Dark Mode Theme, Slimmer Tracker Header + Urgency Sort,
+            Optional Card Breathing Room & Interactive Matrix Cells
+   ========================================================================== */
+
+/* Dark Slate Theme */
+[data-theme="dark"] {
+  --bg: #0b1120;
+  --surface: #111827;
+  --surface-subtle: #1e293b;
+  --border: #1e293b;
+  --border-strong: #334155;
+
+  --text: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+
+  --primary: #3b82f6;
+  --primary-hover: #60a5fa;
+  --primary-soft: rgba(59, 130, 246, 0.16);
+  --primary-border: rgba(59, 130, 246, 0.38);
+
+  --emerald: #34d399;
+  --emerald-bg: rgba(16, 185, 129, 0.15);
+  --emerald-border: rgba(16, 185, 129, 0.34);
+
+  --amber: #fbbf24;
+  --amber-bg: rgba(245, 158, 11, 0.15);
+  --amber-border: rgba(245, 158, 11, 0.34);
+
+  --rose: #fb7185;
+  --rose-bg: rgba(244, 63, 94, 0.16);
+  --rose-border: rgba(244, 63, 94, 0.36);
+
+  --violet: #a78bfa;
+  --violet-bg: rgba(139, 92, 246, 0.16);
+  --violet-border: rgba(139, 92, 246, 0.36);
+
+  --slate-pill-bg: #1e293b;
+  --slate-pill-text: #cbd5e1;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.42);
+  --shadow-md: 0 6px 16px rgba(0, 0, 0, 0.52);
+  --shadow-lg: 0 20px 28px rgba(0, 0, 0, 0.65);
+}
+
+[data-theme="dark"] .topbar {
+  background: rgba(15, 23, 42, 0.94);
+}
+
+[data-theme="dark"] .bottom-nav {
+  background: rgba(15, 23, 42, 0.96);
+}
+
+[data-theme="dark"] .card.selected {
+  background: rgba(59, 130, 246, 0.14);
+}
+
+[data-theme="dark"] .card.inactive-card {
+  background: #0f172a;
+}
+
+[data-theme="dark"] .return-grid {
+  border-top-color: #1e293b;
+}
+
+[data-theme="dark"] .matrix-table td {
+  border-right-color: #1e293b;
+}
+
+[data-theme="dark"] .chip.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+[data-theme="dark"] .reminder-card {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.14) 0%, rgba(244, 63, 94, 0.14) 100%);
+  border-color: rgba(245, 158, 11, 0.32);
+}
+
+[data-theme="dark"] .reminder-desc {
+  color: #fde68a;
+}
+
+[data-theme="dark"] .snooze-btn {
+  background: rgba(30, 41, 59, 0.85);
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+[data-theme="dark"] .kv-card {
+  background: var(--surface-subtle) !important;
+}
+
+[data-theme="dark"] .switch-track {
+  background: #334155;
+}
+
+[data-theme="dark"] .switch-thumb {
+  background: #f8fafc;
+}
+
+/* Slimmer Tracker Header & Compact Single-Row KPI Strip */
+.period-bar {
+  padding: 7px 14px;
+  gap: 6px;
+}
+
+.period-bar .picker-btn {
+  height: 33px;
+  padding: 0 9px;
+  font-size: 12.5px;
+}
+
+.period-bar .step-btn {
+  width: 32px;
+  height: 33px;
+}
+
+.view-container {
+  padding: 10px 14px;
+}
+
+.kpi-grid.slim {
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.kpi-grid.slim .kpi-card {
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 6px;
+  border-radius: 9px;
+}
+
+.kpi-grid.slim .kpi-val {
+  font-size: 14.5px;
+}
+
+.kpi-grid.slim .kpi-label {
+  font-size: 10px;
+}
+
+/* Collapsible Tracker Search + Sort + Filter Strip */
+.tracker-controls-collapse {
+  max-height: 110px;
+  overflow: hidden;
+  opacity: 1;
+  transition: max-height 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, margin 0.2s ease;
+}
+
+.tracker-controls-collapse.tucked {
+  max-height: 0;
+  opacity: 0;
+  pointer-events: none;
+  margin-bottom: 0;
+}
+
+.tracker-search-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 8px;
+}
+
+.tracker-search-row .search-box {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.sort-pill-btn {
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: var(--shadow-xs);
+}
+.sort-pill-btn:active {
+  transform: scale(0.97);
+}
+.sort-pill-btn.urgent {
+  border-color: var(--amber-border);
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+.sort-pill-btn.recent {
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+/* Optional Card Breathing Room (Comfortable vs Compact) */
+.card-list.spacious {
+  gap: 11px;
+}
+
+.card-list.spacious .card {
+  border-radius: 14px;
+  padding: 13px 14px;
+}
+
+.card-list.spacious .card-title {
+  font-size: 14.5px;
+}
+
+.card-list.spacious .gstin-row {
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.card-list.spacious .copy-pill {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.card-list.spacious .type-badge {
+  padding: 2.5px 7px;
+  font-size: 10px;
+}
+
+.card-list.spacious .mini-sync-btn {
+  width: 33px;
+  height: 33px;
+  border-radius: 9px;
+}
+
+.card-list.spacious .return-grid {
+  gap: 7px;
+  margin-top: 10px;
+  padding-top: 9px;
+}
+
+.card-list.spacious .ret-pill {
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+}
+
+/* Interactive Tap-to-Inspect Matrix Cells */
+.m-cell-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border-radius: 7px;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+.m-cell-btn:active {
+  transform: scale(0.9);
+  background: var(--primary-soft);
+}

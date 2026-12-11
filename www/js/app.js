@@ -10,6 +10,8 @@
     kpiFilter: 'ALL',
     typeFilter: 'ALL',
     search: '',
+    sortBy: 'az', // 'az' | 'urgent' | 'recent'
+    trackerControlsTucked: false,
     arnFilter: 'ALL',
     arnSearch: '',
     matrixReturnType: 'GSTR1',
@@ -353,6 +355,7 @@
 
     AppState.clientDetail = null;
     AppState.tab = nextTab;
+    AppState.trackerControlsTucked = false;
     AppState.selectMode = false;
     AppState.selectedGstins.clear();
     AppState.selectedArns.clear();
@@ -452,6 +455,31 @@
   }
 
   function bindSettingsInputs() {
+    const spaciousEl = document.getElementById('set-card-spacious');
+    const spaciousCard = document.getElementById('card-density-toggle');
+    if (spaciousEl) {
+      spaciousEl.onchange = async () => {
+        const density = spaciousEl.checked ? 'comfortable' : 'compact';
+        if (spaciousCard) spaciousCard.classList.toggle('checked', spaciousEl.checked);
+        await GSTDB.saveSetting('cardDensity', density);
+        AppState.settings.cardDensity = density;
+        GSTUI.toast(spaciousEl.checked ? 'Comfortable card spacing enabled.' : 'Compact card spacing enabled.', 'info', 1400);
+      };
+    }
+
+    const autoHideEl = document.getElementById('set-autohide-filters');
+    const autoHideCard = document.getElementById('card-autohide-toggle');
+    if (autoHideEl) {
+      autoHideEl.onchange = async () => {
+        const val = Boolean(autoHideEl.checked);
+        if (autoHideCard) autoHideCard.classList.toggle('checked', val);
+        await GSTDB.saveSetting('autoHideFilters', val);
+        AppState.settings.autoHideFilters = val;
+        if (!val) AppState.trackerControlsTucked = false;
+        GSTUI.toast(val ? 'Filters auto-hide on scroll.' : 'Filters pinned.', 'info', 1400);
+      };
+    }
+
     const autoSyncEl = document.getElementById('set-autosync');
     const autoSyncCard = document.getElementById('card-autosync');
     if (autoSyncEl) {
@@ -2660,6 +2688,107 @@
     }
   }
 
+  // ------------------ MATRIX CELL INSPECTOR SHEET ------------------
+  function openMatrixCellSheet(gstin, colKey, rtype) {
+    const tp = AppState.taxpayers.find((t) => t.gstin === gstin);
+    if (!tp) return;
+    const fy = AppState.fy;
+    const fyLabel = `${fy}-${String(Number(fy) + 1).slice(-2)}`;
+    const prefs = AppState.prefsMap[tp.gstin] || {};
+    const isComp = rtype === 'CMP08';
+
+    const ev = isComp
+      ? GSTEngine.evaluateTaxpayerPeriod(tp, fy, GSTEngine.getQuarterMeta(colKey).endMonthKey, prefs, AppState.retIndex)
+      : GSTEngine.evaluateTaxpayerPeriod(tp, fy, colKey, prefs, AppState.retIndex);
+    const item = ev.items.find((i) => i.returnType === rtype) || ev.items[0];
+
+    let periodLabel = colKey;
+    if (isComp) {
+      const qMeta = GSTEngine.getQuarterMeta(colKey);
+      periodLabel = `${qMeta.label} (${qMeta.key})`;
+    } else {
+      const mMeta = GSTEngine.getMonthMeta(colKey);
+      const mYear = GSTEngine.calendarYearFor(fy, mMeta.num);
+      periodLabel = `${mMeta.name} ${mYear} (${mMeta.quarter})`;
+    }
+
+    const rtypeLabel =
+      rtype === 'GSTR1' ? 'GSTR-1' : rtype === 'GSTR3B' ? 'GSTR-3B' : rtype === 'CMP08' ? 'CMP-08' : 'GSTR-7';
+
+    const state = (item && item.state) || 'NA';
+    let badgeHtml = `<span class="type-badge">${GSTUI.esc((item && item.reason) || 'Not Due / N/A')}</span>`;
+    if (state === 'FILED') {
+      badgeHtml = `<span class="type-badge" style="background:var(--emerald-bg); color:var(--emerald); border:1px solid var(--emerald-border)">✓ Filed</span>`;
+    } else if (state === 'OVERDUE') {
+      badgeHtml = `<span class="type-badge" style="background:var(--rose-bg); color:var(--rose); border:1px solid var(--rose-border)">! Overdue</span>`;
+    } else if (state === 'PENDING') {
+      badgeHtml = `<span class="type-badge" style="background:var(--amber-bg); color:var(--amber); border:1px solid var(--amber-border)">• Pending</span>`;
+    }
+
+    GSTUI.openSheet(
+      `${rtypeLabel} · ${periodLabel}`,
+      `
+        <div class="preview-box" style="margin-top:0">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px">
+            <strong style="font-size:14.5px; color:var(--text)">${GSTUI.esc(tp.alias || tp.tradeName)}</strong>
+            ${badgeHtml}
+          </div>
+          <div class="mono" style="font-size:11.5px; color:var(--text-secondary)">${GSTUI.esc(tp.gstin)} · FY ${GSTUI.esc(fyLabel)}</div>
+        </div>
+
+        <div class="detail-kv">
+          <div class="kv-card">
+            <div class="kv-label">${state === 'FILED' ? 'Date of Filing' : 'Due Date'}</div>
+            <div class="kv-value tabular">
+              ${
+                state === 'FILED'
+                  ? GSTUI.esc((item && item.dof) || 'Filed')
+                  : item && item.dueDate
+                  ? GSTUI.esc(GSTEngine.formatShortDate(item.dueDate))
+                  : '—'
+              }
+            </div>
+          </div>
+          <div class="kv-card">
+            <div class="kv-label">Frequency</div>
+            <div class="kv-value">${item && item.freq === 'Q' ? 'Quarterly (QRMP)' : 'Monthly'}</div>
+          </div>
+        </div>
+
+        ${
+          item && item.arn
+            ? `<div class="auth-card" style="display:flex; align-items:center; justify-content:space-between; gap:8px">
+                <div style="min-width:0">
+                  <div class="meta-cell-label">Filing ARN</div>
+                  <div class="mono" style="font-size:12px; font-weight:700; overflow:hidden; text-overflow:ellipsis">${GSTUI.esc(item.arn)}</div>
+                </div>
+                <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${GSTUI.esc(item.arn)}">Copy ${GSTUI.ICONS.copy}</button>
+              </div>`
+            : ''
+        }
+
+        <div class="settings-stack" style="margin-top:10px">
+          <button type="button" class="btn btn-lg btn-primary btn-full" id="mx-cell-sync">
+            ${GSTUI.ICONS.refresh} Sync Client Returns
+          </button>
+          <button type="button" class="btn btn-lg btn-full" id="mx-cell-profile">
+            Open Client Profile
+          </button>
+        </div>
+      `
+    );
+
+    document.getElementById('mx-cell-sync').onclick = async () => {
+      GSTUI.closeSheet();
+      await runTaxpayerBatchSync([tp]);
+    };
+
+    document.getElementById('mx-cell-profile').onclick = () => {
+      GSTUI.closeSheet();
+      openClientDetailSheet(tp.gstin, 'overview', fy);
+    };
+  }
+
   // ------------------ GLOBAL DELEGATED CLICK HANDLER ------------------
   async function handleActionClick(e) {
     const target = e.target.closest('[data-action]');
@@ -2682,6 +2811,22 @@
       render();
     } else if (action === 'clear-tracker-search') {
       AppState.search = '';
+      AppState.trackerControlsTucked = false;
+      render();
+    } else if (action === 'cycle-tracker-sort') {
+      const order = ['az', 'urgent', 'recent'];
+      const next = order[(order.indexOf(AppState.sortBy || 'az') + 1) % order.length];
+      AppState.sortBy = next;
+      render();
+      const names = { az: 'Sorted A–Z', urgent: 'Sorted by Urgency (Overdue first)', recent: 'Sorted by Recently Synced' };
+      GSTUI.toast(names[next], 'info', 1400);
+    } else if (action === 'inspect-matrix-cell') {
+      openMatrixCellSheet(target.dataset.gstin, target.dataset.col, target.dataset.rtype);
+    } else if (action === 'set-theme-mode') {
+      const mode = String(target.dataset.val || 'system');
+      await GSTDB.saveSetting('themeMode', mode);
+      AppState.settings.themeMode = mode;
+      await GSTHttp.applyThemeChrome(mode);
       render();
     } else if (action === 'set-arn-filter') {
       AppState.arnFilter = target.dataset.val;
@@ -2849,6 +2994,34 @@
       btn.onclick = () => switchTab(btn.dataset.tab);
     });
 
+    const mainViewEl = document.getElementById('main-view');
+    if (mainViewEl) {
+      let lastScrollY = 0;
+      mainViewEl.addEventListener(
+        'scroll',
+        () => {
+          if (AppState.tab !== 'tracker') return;
+          if (AppState.settings && AppState.settings.autoHideFilters === false) return;
+          if (AppState.search || AppState.selectMode) return;
+
+          const curY = mainViewEl.scrollTop;
+          const delta = curY - lastScrollY;
+          const wrap = document.getElementById('tracker-controls-collapse');
+          if (wrap) {
+            if (curY > 56 && delta > 8 && !AppState.trackerControlsTucked) {
+              AppState.trackerControlsTucked = true;
+              wrap.classList.add('tucked');
+            } else if ((curY <= 24 || delta < -12) && AppState.trackerControlsTucked) {
+              AppState.trackerControlsTucked = false;
+              wrap.classList.remove('tucked');
+            }
+          }
+          lastScrollY = curY;
+        },
+        { passive: true }
+      );
+    }
+
     document.addEventListener('click', handleActionClick);
 
     document.addEventListener('keydown', (e) => {
@@ -2886,6 +3059,17 @@
     setupNavigationAndHardwareBack();
     try {
       await loadData();
+      await GSTHttp.applyThemeChrome(AppState.settings.themeMode || 'system');
+      if (typeof window !== 'undefined' && window.matchMedia) {
+        const mq = window.matchMedia('(prefers-color-scheme: dark)');
+        const onSysThemeChange = () => {
+          if ((AppState.settings.themeMode || 'system') === 'system') {
+            GSTHttp.applyThemeChrome('system');
+          }
+        };
+        if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onSysThemeChange);
+        else if (typeof mq.addListener === 'function') mq.addListener(onSysThemeChange);
+      }
       const lastGstin = GSTVault.getLastSessionGstin();
       await ensureValidPortalSession(lastGstin);
     } catch (err) {

@@ -92,10 +92,13 @@
     autoBackupMode: 'off',
     lastAutoBackupAt: 0,
     phoneBackupFolderName: '',
+    themeMode: 'system',
+    cardDensity: 'comfortable',
+    autoHideFilters: true,
   };
 
   global.GSTConfig = {
-    APP_VERSION: '1.3.11',
+    APP_VERSION: '1.3.12',
     GITHUB_REPO: 'expertca/GSTPulse',
     ENDPOINTS: {
       WWW_BASE: 'https://www.gst.gov.in',

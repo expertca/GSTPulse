@@ -75,8 +75,8 @@ jobs:
           tag_name: v${{ steps.meta.outputs.version }}
           name: GSTPulse v${{ steps.meta.outputs.version }}
           body: |
-            - UI improvised across Tracker, Settings, and Client Detail screens
-            - Smart auto-backup (On Change, Daily, Weekly) & Phone Restore added
+            - Dark Mode (System, Light, Dark) & slimmer Tracker header with Urgency sorting
+            - Tap-to-inspect Matrix cells & customizable Tracker card breathing room
             - Bug fixes and performance improvements
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

@@ -348,18 +348,52 @@
     return true;
   }
 
-  async function initNativeChrome() {
+  function isDarkThemeActive(themeMode) {
+    const mode = String(themeMode || 'system').toLowerCase();
+    if (mode === 'dark') return true;
+    if (mode === 'light') return false;
+    return Boolean(
+      typeof window !== 'undefined' &&
+        window.matchMedia &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches
+    );
+  }
+
+  async function applyThemeChrome(themeMode) {
+    const mode = String(themeMode || 'system').toLowerCase();
+    try {
+      localStorage.setItem('gstpulse_theme_mode', mode);
+    } catch {}
+
+    const dark = isDarkThemeActive(mode);
+    if (typeof document !== 'undefined' && document.documentElement) {
+      if (dark) {
+        document.documentElement.setAttribute('data-theme', 'dark');
+      } else {
+        document.documentElement.removeAttribute('data-theme');
+      }
+    }
+
     const plugins = getPlugins();
-    if (!isNativeCapacitor()) return;
+    if (!isNativeCapacitor()) return dark;
     try {
       if (plugins.StatusBar) {
         await plugins.StatusBar.setOverlaysWebView({ overlay: false });
-        await plugins.StatusBar.setBackgroundColor({ color: '#FFFFFF' });
-        await plugins.StatusBar.setStyle({ style: 'LIGHT' });
+        await plugins.StatusBar.setBackgroundColor({ color: dark ? '#0F172A' : '#FFFFFF' });
+        await plugins.StatusBar.setStyle({ style: dark ? 'DARK' : 'LIGHT' });
       }
     } catch (err) {
-      console.warn('StatusBar init skipped:', err);
+      console.warn('StatusBar theme update skipped:', err);
     }
+    return dark;
+  }
+
+  async function initNativeChrome() {
+    let savedMode = 'system';
+    try {
+      savedMode = localStorage.getItem('gstpulse_theme_mode') || 'system';
+    } catch {}
+    await applyThemeChrome(savedMode);
   }
 
   global.GSTHttp = {
@@ -372,6 +406,8 @@
     requestCaptchaImage,
     copyText,
     exportFile,
+    isDarkThemeActive,
+    applyThemeChrome,
     initNativeChrome,
   };
 })(window);

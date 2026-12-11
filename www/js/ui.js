@@ -9,6 +9,7 @@
     close: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
     chevLeft: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>',
     chevRight: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>',
+    sort: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="16" y2="6"/><line x1="4" y1="12" x2="13" y2="12"/><line x1="4" y1="18" x2="10" y2="18"/><polyline points="15 15 18 18 21 15"/><line x1="18" y1="10" x2="18" y2="18"/></svg>`,
     arrowLeft: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>`,
     chevDown: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
     download: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
@@ -156,6 +157,8 @@
       kpiFilter,
       typeFilter,
       search,
+      sortBy,
+      trackerControlsTucked,
       selectMode,
       selectedGstins,
       activeSession,
@@ -224,13 +227,30 @@
       return true;
     });
 
+    const activeSort = sortBy || 'az';
+    const URGENCY_RANK = { OVERDUE: 0, PENDING: 1, FILED: 2, NA: 3 };
+    const sorted = [...filtered].sort((a, b) => {
+      if (activeSort === 'urgent') {
+        const ra = URGENCY_RANK[a.overall] ?? 3;
+        const rb = URGENCY_RANK[b.overall] ?? 3;
+        if (ra !== rb) return ra - rb;
+      } else if (activeSort === 'recent') {
+        const ta = a.taxpayer.lastSynced || '';
+        const tb = b.taxpayer.lastSynced || '';
+        if (ta !== tb) return tb.localeCompare(ta);
+      }
+      const na = a.taxpayer.alias || a.taxpayer.tradeName || '';
+      const nb = b.taxpayer.alias || b.taxpayer.tradeName || '';
+      return na.localeCompare(nb);
+    });
+
     const cardsHtml =
-      filtered.length === 0
+      sorted.length === 0
         ? `<div class="empty-state">
             <h3>${evaluations.length === 0 ? 'No GSTINs Added Yet' : 'No Matching Clients'}</h3>
             <p>${evaluations.length === 0 ? 'Tap + Add GSTIN to fetch live taxpayer details or quick-add a client.' : 'Adjust your search, KPI filter, or GST type filter.'}</p>
           </div>`
-        : filtered
+        : sorted
             .map((ev) => {
               const tp = ev.taxpayer;
               const isSel = selectedGstins.has(tp.gstin);
@@ -243,7 +263,6 @@
                   ? 'type-tds'
                   : 'type-regular';
 
-              // Key symbol ONLY if login details exist
               let credBadge = '';
               if (tp.portalUsername) {
                 if (isSessionActive) {
@@ -257,74 +276,98 @@
                 }
               }
 
-              const pills = ev.items
-                .map((it) => {
-                  const cls =
-                    it.state === 'FILED'
-                      ? 'status-filed'
-                      : it.state === 'OVERDUE'
-                      ? 'status-overdue'
-                      : it.state === 'PENDING'
-                      ? 'status-pending'
-                      : it.state === 'NOT_DUE'
-                      ? 'status-notdue'
-                      : 'status-na';
-                  const stIcon =
-                    it.state === 'FILED'
-                      ? ICONS.checkCircle
-                      : it.state === 'OVERDUE'
-                      ? ICONS.alert
-                      : it.state === 'PENDING' || it.state === 'NOT_DUE'
-                      ? ICONS.clock
-                      : '';
-                  const shortCode = RETURN_SHORT[it.returnType] || it.returnType;
-                  const qTag = it.periodKey.startsWith('Q') ? ` ${it.periodKey}` : '';
-                  const dateText =
-                    it.state === 'FILED'
-                      ? (it.dof || '')
-                      : it.state === 'NA'
-                      ? 'N/A'
-                      : it.dueDate
-                      ? GSTEngine.formatShortDate(it.dueDate)
-                      : '';
+              const pillsHtml = ev.items
+                .map((item) => {
+                  const shortCode = RETURN_SHORT[item.returnType] || item.returnType;
+                  const qTag = item.freq === 'Q' ? `<span class="ret-pill-qtag">(${esc(item.periodKey)})</span>` : '';
+
+                  if (item.state === 'FILED') {
+                    return `
+                      <div class="ret-pill filed">
+                        <span class="ret-pill-left">${esc(shortCode)}${qTag}</span>
+                        <span class="ret-pill-right">${ICONS.check} ${esc(item.dof || 'Filed')}</span>
+                      </div>
+                    `;
+                  }
+                  if (item.state === 'OVERDUE') {
+                    return `
+                      <div class="ret-pill overdue">
+                        <span class="ret-pill-left">${esc(shortCode)}${qTag}</span>
+                        <span class="ret-pill-right">${ICONS.alert} ${esc(GSTEngine.formatShortDate(item.dueDate))}</span>
+                      </div>
+                    `;
+                  }
+                  if (item.state === 'PENDING') {
+                    return `
+                      <div class="ret-pill pending">
+                        <span class="ret-pill-left">${esc(shortCode)}${qTag}</span>
+                        <span class="ret-pill-right">${ICONS.clock} ${esc(GSTEngine.formatShortDate(item.dueDate))}</span>
+                      </div>
+                    `;
+                  }
                   return `
-                    <div class="ret-pill ${cls}">
-                      <span class="ret-pill-left">${esc(shortCode)}<span class="ret-pill-qtag">${esc(qTag)}</span></span>
-                      <span class="ret-pill-right tabular">${stIcon}${esc(dateText)}</span>
+                    <div class="ret-pill na">
+                      <span class="ret-pill-left">${esc(shortCode)}</span>
+                      <span class="ret-pill-right">${esc(item.reason || 'N/A')}</span>
                     </div>
                   `;
                 })
                 .join('');
 
+              const displayTitle = tp.alias || tp.tradeName;
+              const isSpacious = !settings || settings.cardDensity !== 'compact';
+              const subName =
+                isSpacious && tp.alias && tp.tradeName && tp.alias !== tp.tradeName
+                  ? `<div class="card-sub">${esc(tp.tradeName)}</div>`
+                  : '';
+
               return `
-                <article class="card ${isSel ? 'selected' : ''} ${ev.overall === 'NA' ? 'inactive-card' : ''}" data-gstin="${esc(tp.gstin)}">
+                <article class="card ${isSel ? 'selected' : ''} ${isCancelled ? 'inactive-card' : ''}" data-action="open-client" data-gstin="${esc(tp.gstin)}">
                   <div class="card-top">
                     <div class="card-left">
-                      ${selectMode ? `<input type="checkbox" class="select-check" data-action="toggle-select-gstin" data-gstin="${esc(tp.gstin)}" ${isSel ? 'checked' : ''} />` : ''}
-                      <div class="card-title-wrap" data-action="open-client" data-gstin="${esc(tp.gstin)}" style="cursor:pointer">
-                        <div class="card-title">${esc(tp.alias || tp.tradeName)}</div>
+                      ${selectMode ? `<input type="checkbox" class="select-check" ${isSel ? 'checked' : ''} data-action="toggle-select-gstin" data-gstin="${esc(tp.gstin)}" />` : ''}
+                      <div class="card-title-wrap">
+                        <div class="card-title-line">
+                          <div class="card-title">${esc(displayTitle)}</div>
+                          ${credBadge}
+                        </div>
+                        ${subName}
                         <div class="gstin-row">
                           <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${esc(tp.gstin)}">
                             ${esc(tp.gstin)} ${ICONS.copy}
                           </button>
-                          <span class="type-badge ${badgeClass}">${esc(ev.prefBadge)}</span>
-                          ${credBadge}
+                          <span class="type-badge ${badgeClass}">${esc(tp.gstType)}</span>
+                          ${tp.einvoice ? '<span class="type-badge type-einvoice">e-Inv</span>' : ''}
                           ${isCancelled ? '<span class="type-badge type-cancelled">Cancelled</span>' : ''}
                         </div>
                       </div>
                     </div>
-                    <button type="button" class="mini-sync-btn" data-action="sync-one-gstin" data-gstin="${esc(tp.gstin)}" title="Sync returns">
-                      ${ICONS.refresh}
-                    </button>
+                    ${
+                      !selectMode
+                        ? `<button type="button" class="mini-sync-btn" data-action="sync-one-gstin" data-gstin="${esc(tp.gstin)}" aria-label="Sync ${esc(displayTitle)}">
+                            ${ICONS.refresh}
+                          </button>`
+                        : ''
+                    }
                   </div>
-                  <div class="return-grid" data-action="open-client" data-gstin="${esc(tp.gstin)}" style="cursor:pointer">
-                    ${pills}
-                  </div>
-                  ${tp.syncError ? `<div class="card-err-line">${esc(tp.syncError)}</div>` : ''}
+
+                  <div class="return-grid">${pillsHtml}</div>
+
+                  ${tp.lastError ? `<div class="card-err-line">${esc(tp.lastError)}</div>` : ''}
                 </article>
               `;
             })
             .join('');
+
+    const isSpaciousList = !settings || settings.cardDensity !== 'compact';
+    const allowAutoHide = !settings || settings.autoHideFilters !== false;
+    const isTucked = Boolean(allowAutoHide && trackerControlsTucked && !search && !selectMode);
+    const sortMeta =
+      activeSort === 'urgent'
+        ? { label: 'Urgent', cls: 'urgent' }
+        : activeSort === 'recent'
+        ? { label: 'Recent', cls: 'recent' }
+        : { label: 'A–Z', cls: '' };
 
     return `
       <div class="period-bar">
@@ -344,7 +387,7 @@
 
       <div class="view-container">
         ${reminderHtml}
-        <div class="kpi-grid">
+        <div class="kpi-grid slim">
           <button type="button" class="kpi-card ${kpiFilter === 'ALL' ? 'active' : ''}" data-action="set-kpi" data-val="ALL">
             <span class="kpi-val tabular">${kpis.all}</span>
             <span class="kpi-label">Clients</span>
@@ -363,24 +406,31 @@
           </button>
         </div>
 
-        <div class="search-box">
-          ${ICONS.search}
-          <input type="search" class="search-input" id="tracker-search" placeholder="Search trade name, legal name, or GSTIN..." value="${esc(search)}" />
-          ${search ? `<button type="button" class="search-clear" data-action="clear-tracker-search">${ICONS.close}</button>` : ''}
+        <div class="tracker-controls-collapse ${isTucked ? 'tucked' : ''}" id="tracker-controls-collapse">
+          <div class="tracker-search-row">
+            <div class="search-box">
+              ${ICONS.search}
+              <input type="search" class="search-input" id="tracker-search" placeholder="Search name or GSTIN..." value="${esc(search)}" />
+              ${search ? `<button type="button" class="search-clear" data-action="clear-tracker-search">${ICONS.close}</button>` : ''}
+            </div>
+            <button type="button" class="sort-pill-btn ${sortMeta.cls}" data-action="cycle-tracker-sort" title="Change sort order">
+              ${ICONS.sort} ${sortMeta.label}
+            </button>
+          </div>
+
+          <div class="chip-row">
+            ${[
+              ['ALL', 'All Types'],
+              ['REGULAR', 'Regular'],
+              ['COMPOSITION', 'Composition'],
+              ['TDS', 'TDS (GSTR-7)'],
+            ]
+              .map(([val, lbl]) => `<button type="button" class="chip ${typeFilter === val ? 'active' : ''}" data-action="set-type-filter" data-val="${val}">${lbl}</button>`)
+              .join('')}
+          </div>
         </div>
 
-        <div class="chip-row">
-          ${[
-            ['ALL', 'All Types'],
-            ['REGULAR', 'Regular'],
-            ['COMPOSITION', 'Composition'],
-            ['TDS', 'TDS (GSTR-7)'],
-          ]
-            .map(([val, lbl]) => `<button type="button" class="chip ${typeFilter === val ? 'active' : ''}" data-action="set-type-filter" data-val="${val}">${lbl}</button>`)
-            .join('')}
-        </div>
-
-        <div class="card-list">${cardsHtml}</div>
+        <div class="card-list ${isSpaciousList ? 'spacious' : ''}">${cardsHtml}</div>
       </div>
     `;
   }
@@ -533,16 +583,17 @@
               ? GSTEngine.evaluateTaxpayerPeriod(tp, fy, GSTEngine.getQuarterMeta(col.key).endMonthKey, prefs, retIndex)
               : GSTEngine.evaluateTaxpayerPeriod(tp, fy, col.key, prefs, retIndex);
             const item = ev.items.find((i) => i.returnType === matrixReturnType) || ev.items[0];
+            const cellAttrs = `class="m-cell-btn" data-action="inspect-matrix-cell" data-gstin="${esc(tp.gstin)}" data-col="${esc(col.key)}" data-rtype="${esc(matrixReturnType)}"`;
             if (!item || item.state === 'NA' || item.state === 'NOT_DUE') {
-              return `<td><span class="m-cell m-na">—</span></td>`;
+              return `<td><button type="button" ${cellAttrs}><span class="m-cell m-na">—</span></button></td>`;
             }
             if (item.state === 'FILED') {
-              return `<td title="Filed ${esc(item.dof)}"><span class="m-cell m-filed">✓</span></td>`;
+              return `<td><button type="button" ${cellAttrs}><span class="m-cell m-filed">✓</span></button></td>`;
             }
             if (item.state === 'OVERDUE') {
-              return `<td title="Overdue (Due ${esc(item.dueDate)})"><span class="m-cell m-overdue">!</span></td>`;
+              return `<td><button type="button" ${cellAttrs}><span class="m-cell m-overdue">!</span></button></td>`;
             }
-            return `<td title="Pending (Due ${esc(item.dueDate)})"><span class="m-cell m-pending">•</span></td>`;
+            return `<td><button type="button" ${cellAttrs}><span class="m-cell m-pending">•</span></button></td>`;
           })
           .join('');
 
@@ -677,6 +728,48 @@
     return `
       <div class="view-container">
         ${activeSessionHtml}
+
+        <section class="settings-group">
+          <h3 class="settings-title">
+            <span>Appearance &amp; Layout</span>
+          </h3>
+
+          <div class="field">
+            <label>App Theme</label>
+            <div class="seg-tabs-3">
+              ${[
+                ['system', 'System'],
+                ['light', 'Light'],
+                ['dark', 'Dark'],
+              ]
+                .map(
+                  ([val, lbl]) =>
+                    `<button type="button" class="seg-tab ${(settings.themeMode || 'system') === val ? 'active' : ''}" data-action="set-theme-mode" data-val="${val}">${lbl}</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="settings-stack">
+            <label class="toggle-card ${settings.cardDensity !== 'compact' ? 'checked' : ''}" id="card-density-toggle" for="set-card-spacious">
+              <div>
+                <div class="toggle-card-title">Client Card Breathing Room</div>
+                <div class="toggle-card-sub">Extra padding, larger title &amp; trade name subtitle on Tracker cards</div>
+              </div>
+              <input type="checkbox" class="switch-input" id="set-card-spacious" ${settings.cardDensity !== 'compact' ? 'checked' : ''} />
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
+            </label>
+
+            <label class="toggle-card ${settings.autoHideFilters !== false ? 'checked' : ''}" id="card-autohide-toggle" for="set-autohide-filters">
+              <div>
+                <div class="toggle-card-title">Auto-Hide Search &amp; Filters on Scroll</div>
+                <div class="toggle-card-sub">Tuck search &amp; type chips when scrolling down to show more clients</div>
+              </div>
+              <input type="checkbox" class="switch-input" id="set-autohide-filters" ${settings.autoHideFilters !== false ? 'checked' : ''} />
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
+            </label>
+          </div>
+        </section>
 
         <section class="settings-group">
           <h3 class="settings-title">
