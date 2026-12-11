@@ -95,16 +95,18 @@
     themeMode: 'system',
     cardDensity: 'comfortable',
     autoHideFilters: true,
+    vaultPinConfigured: false,
   };
 
   global.GSTConfig = {
-    APP_VERSION: '1.3.13',
+    APP_VERSION: '2.0.0',
     GITHUB_REPO: 'expertca/GSTPulse',
     ENDPOINTS: {
       WWW_BASE: 'https://www.gst.gov.in',
       SERVICES_BASE: 'https://services.gst.gov.in',
       PUBLIC_BASE: 'https://publicservices.gst.gov.in',
       RETURN_BASE: 'https://return.gst.gov.in',
+      PAYMENT_BASE: 'https://payment.gst.gov.in',
       CAPTCHA: '/services/captcha',
       TAXPAYER_DETAILS: '/services/api/search/taxpayerDetails',
       FILING_PREF: '/services/api/search/taxpayerProfileDetails',

@@ -223,10 +223,17 @@
       } else if (effMode === 'demo') {
         subHtml = '<span class="mode-dot demo"></span><span>Demo Mode</span>';
       }
+      const proLic = global.GSTPremiumLicense ? GSTPremiumLicense.getStatus() : { active: false };
+      const proPillHtml = proLic.active
+        ? `<span class="pro-badge" data-action="open-pro-activation" title="GSTPulse Pro Active">PRO · ${GSTUI.esc(proLic.name)}</span>`
+        : '';
       brandWrap.innerHTML = `
         <img src="assets/icon-512.png" alt="GSTPulse" class="brand-mark" style="object-fit:cover; display:block;" />
-        <div>
-          <div class="brand-title">GSTPulse</div>
+        <div style="min-width:0">
+          <div style="display:flex; align-items:center; gap:6px">
+            <span class="brand-title">GSTPulse</span>
+            ${proPillHtml}
+          </div>
           <div class="brand-sub" id="mode-indicator">${subHtml}</div>
         </div>
       `;
@@ -407,6 +414,7 @@
     } else {
       main.innerHTML = GSTUI.renderSettingsView({
         settings: AppState.settings,
+        proLicense: global.GSTPremiumLicense ? GSTPremiumLicense.getStatus() : { active: false },
         activeSession: AppState.activeSession,
         stats: {
           clients: AppState.taxpayers.length,
@@ -476,7 +484,11 @@
         if (autoHideCard) autoHideCard.classList.toggle('checked', val);
         await GSTDB.saveSetting('autoHideFilters', val);
         AppState.settings.autoHideFilters = val;
-        if (!val) AppState.trackerControlsTucked = false;
+        if (!val) {
+          AppState.trackerControlsTucked = false;
+          const wrap = document.getElementById('tracker-controls-collapse');
+          if (wrap) wrap.classList.remove('tucked');
+        }
         GSTUI.toast(val ? 'Filters auto-hide on scroll.' : 'Filters pinned.', 'info', 1400);
       };
     }
@@ -1431,14 +1443,44 @@
     return Array.from(map.values()).sort((a, b) => Number(b.value) - Number(a.value));
   }
 
+  function normalizeWhatsAppDigits(raw) {
+    const digits = String(raw || '').replace(/[^0-9]/g, '');
+    if (!digits) return '';
+    if (digits.length === 10) return `91${digits}`;
+    return digits;
+  }
+
   function buildClientReturnsRowsHtml(returns, fyLabel) {
     if (!returns || returns.length === 0) {
       return `<tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:16px">No returns cached for FY ${GSTUI.esc(fyLabel)}. Tap Sync above.</td></tr>`;
     }
     return returns
-      .map((r) => {
+      .map((r, idx) => {
         const isFiled = String(r.status || '').toLowerCase() === 'filed';
+        const rtype = String(r.returnType || '').toUpperCase();
+        const isComingSoon = rtype === 'CMP08' || rtype === 'GSTR7';
         const dateCol = isFiled ? (r.dof || '—') : r.dueDate ? `Due ${GSTEngine.formatShortDate(r.dueDate)}` : '—';
+
+        let actionHtml = `<span style="color:var(--amber); font-weight:700">${GSTUI.esc(r.status)}</span>`;
+        if (isFiled) {
+          if (isComingSoon) {
+            actionHtml = `
+              <div style="display:flex; flex-direction:column; align-items:flex-end; gap:2px">
+                <span style="color:var(--emerald); font-weight:700">Filed</span>
+                <span style="font-size:9.5px; color:var(--text-muted)">PDF Soon</span>
+              </div>
+            `;
+          } else {
+            actionHtml = `
+              <div style="display:flex; align-items:center; justify-content:flex-end; gap:4px">
+                <button type="button" class="copy-pill" data-cd-ret-sum="${idx}" title="View Return Summary" style="padding:2px 6px; font-size:10px">View</button>
+                <button type="button" class="copy-pill" data-cd-ret-pdf="${idx}" data-share="0" title="Download PDF" style="padding:2px 6px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">PDF</button>
+                <button type="button" class="copy-pill" data-cd-ret-pdf="${idx}" data-share="1" title="Share PDF" style="padding:2px 6px; font-size:10px">${GSTUI.ICONS.upload}</button>
+              </div>
+            `;
+          }
+        }
+
         return `
           <tr>
             <td>
@@ -1447,7 +1489,7 @@
             </td>
             <td>${GSTUI.esc(r.taxp || r.periodKey)}</td>
             <td class="tabular">${GSTUI.esc(dateCol)}</td>
-            <td><span style="color:${isFiled ? 'var(--emerald)' : 'var(--amber)'}; font-weight:700">${GSTUI.esc(r.status)}</span></td>
+            <td style="text-align:right">${actionHtml}</td>
           </tr>
         `;
       })
@@ -1465,7 +1507,12 @@
       const l = authSnap.ledger;
       ledgerSectionHtml = `
         <div class="auth-card">
-          <div style="font-weight:700; font-size:12.5px; margin-bottom:4px">Electronic Cash &amp; ITC Ledger</div>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px">
+            <span style="font-weight:700; font-size:12.5px">Electronic Cash &amp; ITC Ledger</span>
+            <button type="button" class="btn btn-sm" id="cd-ledger-pdf-btn" style="height:28px; padding:0 9px; font-size:11px">
+              ${GSTUI.ICONS.download} Statement PDF
+            </button>
+          </div>
           <table class="ledger-table tabular">
             <thead>
               <tr><th>Ledger</th><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th></tr>
@@ -1522,14 +1569,73 @@
       return `${ledgerSectionHtml}${turnoverSectionHtml}`;
     }
     return `
-      <div class="empty-state" style="padding:26px 16px">
+      <div class="empty-state" style="padding:20px 14px">
         <h3>No Ledger or Turnover Cached</h3>
         <p>Sign in via Portal Login to pull live Cash/ITC Ledger balances and Aggregate Turnover for FY ${GSTUI.esc(fyLabel)}.</p>
       </div>
     `;
   }
 
-  // Smooth in-place FY update inside Client Detail section (zero screen re-render or flicker)
+  async function ensureClientSessionInteractive(tp) {
+    const check = await ensureValidPortalSession(tp.gstin);
+    if (check.valid) return true;
+    GSTUI.toast('Sign in to GST Portal first to download live documents.', 'info', 2600);
+    openPortalLoginSheet(
+      tp,
+      (AppState.clientDetail && AppState.clientDetail.activeTab) || 'returns',
+      (AppState.clientDetail && AppState.clientDetail.fy) || AppState.fy
+    );
+    return false;
+  }
+
+  function bindClientReturnRowHandlers(tp, returns, selectedFy, prefs, authSnap) {
+    document.querySelectorAll('[data-cd-ret-pdf]').forEach((btn) => {
+      btn.onclick = () => {
+        const retRow = returns[Number(btn.dataset.cdRetPdf)];
+        if (!retRow) return;
+        const shareMode = btn.dataset.share === '1';
+        const qKey = GSTEngine.getMonthMeta(retRow.periodKey).quarter;
+        const uPref = (prefs && prefs[qKey]) || 'M';
+        GSTPremiumUI.handleSingleReturnPdfAction(
+          tp,
+          retRow,
+          selectedFy,
+          uPref,
+          shareMode,
+          ensureClientSessionInteractive
+        );
+      };
+    });
+
+    document.querySelectorAll('[data-cd-ret-sum]').forEach((btn) => {
+      btn.onclick = () => {
+        const retRow = returns[Number(btn.dataset.cdRetSum)];
+        if (!retRow) return;
+        const qKey = GSTEngine.getMonthMeta(retRow.periodKey).quarter;
+        const uPref = (prefs && prefs[qKey]) || 'M';
+        GSTPremiumUI.openReturnSummaryInspector(
+          tp,
+          retRow,
+          selectedFy,
+          uPref,
+          ensureClientSessionInteractive
+        );
+      };
+    });
+
+    const batchPdfBtn = document.getElementById('cd-batch-pdf-btn');
+    if (batchPdfBtn) {
+      batchPdfBtn.onclick = () =>
+        GSTPremiumUI.openBatchReturnPdfSheet(tp, selectedFy, returns, prefs, ensureClientSessionInteractive);
+    }
+
+    const ledgerPdfBtn = document.getElementById('cd-ledger-pdf-btn');
+    if (ledgerPdfBtn && authSnap) {
+      ledgerPdfBtn.onclick = () => GSTPremiumUI.downloadLedgerStatementPdf(tp, authSnap, selectedFy);
+    }
+  }
+
+  // Smooth in-place FY update inside Client Detail section
   async function updateClientDetailFyInPlace(gstin, chosenFy) {
     const selectedFy = String(chosenFy);
     if (AppState.clientDetail && AppState.clientDetail.gstin === gstin) {
@@ -1574,6 +1680,8 @@
     if (ltBody) {
       ltBody.innerHTML = buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel);
     }
+
+    bindClientReturnRowHandlers(tp, returns, selectedFy, prefs, authSnap);
   }
 
   function openModalFyPickerSheet(tp) {
@@ -1606,20 +1714,25 @@
     });
   }
 
-  function openClientDetailSheet(gstin, activeTab = 'overview', modalFy = AppState.fy) {
+  function openClientDetailSheet(gstin, activeTab = 'returns', modalFy = AppState.fy) {
     const cleanGstin = String(gstin || '').trim().toUpperCase();
     const main = document.getElementById('main-view');
     const isAlreadyClient = AppState.tab === 'client' && AppState.clientDetail;
     const prevTab = isAlreadyClient
-      ? (AppState.clientDetail.prevTab || 'tracker')
-      : (AppState.tab || 'tracker');
+      ? AppState.clientDetail.prevTab || 'tracker'
+      : AppState.tab || 'tracker';
     const prevScrollTop = isAlreadyClient
-      ? (AppState.clientDetail.prevScrollTop || 0)
-      : (main ? main.scrollTop : 0);
+      ? AppState.clientDetail.prevScrollTop || 0
+      : main
+      ? main.scrollTop
+      : 0;
+
+    // Normalize legacy 'overview' tab name to 'returns'
+    const normalizedTab = activeTab === 'overview' ? 'returns' : activeTab || 'returns';
 
     AppState.clientDetail = {
       gstin: cleanGstin,
-      activeTab: activeTab || 'overview',
+      activeTab: normalizedTab,
       fy: String(modalFy || AppState.fy),
       prevTab,
       prevScrollTop,
@@ -1636,7 +1749,7 @@
     const cd = AppState.clientDetail;
     if (!cd) return;
     const gstin = cd.gstin;
-    const activeTab = cd.activeTab || 'overview';
+    const activeTab = cd.activeTab === 'overview' ? 'returns' : cd.activeTab || 'returns';
     const selectedFy = String(cd.fy || AppState.fy);
 
     const tp = await GSTDB.db.taxpayers.get(gstin);
@@ -1669,7 +1782,31 @@
     const retRows = buildClientReturnsRowsHtml(returns, fyLabel);
     const ltBodyHtml = buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel);
 
-    const ledgerAndTurnoverTabHtml = `
+    // Tab 1: Returns & PDFs
+    const returnsTabHtml = `
+      <div class="section-bar" style="margin-top:2px">
+        <button type="button" class="picker-btn compact" id="cd-fy-btn">
+          <span>FY ${GSTUI.esc(fyLabel)}</span>
+          ${GSTUI.ICONS.chevDown}
+        </button>
+        <div style="display:flex; align-items:center; gap:6px">
+          <button type="button" class="btn btn-sm" id="cd-batch-pdf-btn" title="Bulk Download / Share PDFs">
+            ${GSTUI.ICONS.download} Bulk ZIP
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" id="cd-sync">
+            ${GSTUI.ICONS.refresh} Sync
+          </button>
+        </div>
+      </div>
+
+      <table class="hist-table">
+        <thead><tr><th>Return / ARN</th><th>Period</th><th>Date</th><th style="text-align:right">Actions</th></tr></thead>
+        <tbody id="cd-returns-tbody">${retRows}</tbody>
+      </table>
+    `;
+
+    // Tab 2: Ledger & Challans
+    const ledgerTabHtml = `
       <div class="section-bar" style="margin-top:2px">
         <button type="button" class="picker-btn compact" id="cd-lt-fy-btn">
           <span>FY ${GSTUI.esc(fyLabel)}</span>
@@ -1680,8 +1817,101 @@
         </button>
       </div>
       <div id="cd-lt-body">${ltBodyHtml}</div>
+
+      <div class="section-bar" style="margin-top:12px">
+        <span class="section-bar-title">PMT-06 Challan History</span>
+        <button type="button" class="btn btn-sm btn-primary" id="cd-fetch-challans-btn">
+          ${GSTUI.ICONS.refresh} Fetch Challans
+        </button>
+      </div>
+      <div id="cd-challans-body">
+        <div style="padding:12px; text-align:center; font-size:12px; color:var(--text-muted)">
+          Tap <strong>Fetch Challans</strong> to load paid PMT-06 challans &amp; download receipts for FY ${GSTUI.esc(fyLabel)}.
+        </div>
+      </div>
     `;
 
+    // Tab 3: Profile & Contacts (WhatsApp Master + Email Master + GSTN Profile)
+    const waDigits = normalizeWhatsAppDigits(tp.whatsapp);
+    const cInfo = tp.contacted || null;
+    const hasGstnContact = Boolean(cInfo && (cInfo.name || cInfo.mobNum || cInfo.email));
+
+    const profileTabHtml = `
+      <div class="contact-card" style="margin-bottom:10px">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px">
+          <div class="meta-cell-label">Client Communication Master</div>
+          <button type="button" class="btn btn-sm" id="cd-edit-contacts" style="height:26px; padding:0 9px; font-size:11px">Edit</button>
+        </div>
+
+        <div class="contact-row">
+          <span style="font-size:12px; color:var(--text-secondary)">WhatsApp:</span>
+          ${
+            tp.whatsapp
+              ? `<div style="display:flex; align-items:center; gap:6px">
+                  <a href="https://wa.me/${GSTUI.esc(waDigits)}" target="_blank" rel="noopener" class="wa-btn-pill tabular">WhatsApp ${GSTUI.esc(tp.whatsapp)}</a>
+                  <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${GSTUI.esc(tp.whatsapp)}">${GSTUI.ICONS.copy}</button>
+                </div>`
+              : `<span style="font-size:12px; color:var(--text-muted)">Not added</span>`
+          }
+        </div>
+
+        <div class="contact-row">
+          <span style="font-size:12px; color:var(--text-secondary)">Email Master:</span>
+          ${
+            tp.emailMaster
+              ? `<div style="display:flex; align-items:center; gap:6px; min-width:0">
+                  <a href="mailto:${GSTUI.esc(tp.emailMaster)}" class="contact-link" style="overflow:hidden; text-overflow:ellipsis">${GSTUI.esc(tp.emailMaster)}</a>
+                  <button type="button" class="copy-pill" data-action="copy-text" data-value="${GSTUI.esc(tp.emailMaster)}">${GSTUI.ICONS.copy}</button>
+                </div>`
+              : `<span style="font-size:12px; color:var(--text-muted)">Not added</span>`
+          }
+        </div>
+      </div>
+
+      ${
+        hasGstnContact
+          ? `<div class="contact-card" style="margin-bottom:10px">
+              <div class="meta-cell-label" style="margin-bottom:4px">GSTN Registered Contact</div>
+              ${
+                cInfo.name
+                  ? `<div class="contact-row">
+                      <span style="font-weight:700; color:var(--text)">${GSTUI.esc(cInfo.name)}</span>
+                      ${tp.constitution ? `<span class="type-badge type-regular">${GSTUI.esc(tp.constitution)}</span>` : ''}
+                    </div>`
+                  : ''
+              }
+              ${
+                cInfo.mobNum
+                  ? `<div class="contact-row">
+                      <a href="tel:${GSTUI.esc(cInfo.mobNum)}" class="contact-link tabular">${GSTUI.esc(cInfo.mobNum)}</a>
+                      <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${GSTUI.esc(cInfo.mobNum)}">Copy ${GSTUI.ICONS.copy}</button>
+                    </div>`
+                  : ''
+              }
+              ${
+                cInfo.email
+                  ? `<div class="contact-row">
+                      <a href="mailto:${GSTUI.esc(cInfo.email)}" class="contact-link">${GSTUI.esc(cInfo.email)}</a>
+                      <button type="button" class="copy-pill" data-action="copy-text" data-value="${GSTUI.esc(cInfo.email)}">Copy ${GSTUI.ICONS.copy}</button>
+                    </div>`
+                  : ''
+              }
+            </div>`
+          : ''
+      }
+
+      <div class="auth-card">
+        <div class="meta-cell-label" style="margin-bottom:6px">Registration &amp; Jurisdiction</div>
+        ${tp.constitution ? `<div style="font-size:12px; margin-bottom:4px"><strong>Constitution:</strong> ${GSTUI.esc(tp.constitution)}</div>` : ''}
+        ${tp.stj ? `<div style="font-size:12px; margin-bottom:4px"><strong>State Jurisdiction:</strong> ${GSTUI.esc(tp.stj)}</div>` : ''}
+        ${tp.ctj ? `<div style="font-size:12px; margin-bottom:4px"><strong>Central Jurisdiction:</strong> ${GSTUI.esc(tp.ctj)}</div>` : ''}
+        <div style="font-size:12px; color:var(--text-secondary)">
+          <strong>Principal Address:</strong> ${GSTUI.esc(tp.address || 'Refresh profile from GSTN to pull address.')}
+        </div>
+      </div>
+    `;
+
+    // Tab 4: Portal & Vault
     const credStatusLabel =
       tp.credStatus === 'WRONG_PASSWORD'
         ? '<span style="color:var(--rose); font-weight:700">Wrong Password</span>'
@@ -1691,50 +1921,11 @@
         ? `<span class="mono">${GSTUI.esc(tp.portalUsername)}</span>`
         : '<span style="color:var(--text-muted)">Not saved</span>';
 
-    const cInfo = tp.contacted || null;
-    const hasContact = Boolean(cInfo && (cInfo.name || cInfo.mobNum || cInfo.email));
-    const contactCardHtml = hasContact
-      ? `
-        <div class="contact-card">
-          <div class="meta-cell-label" style="margin-bottom:4px">Primary Contact</div>
-          ${
-            cInfo.name
-              ? `<div class="contact-row">
-                  <span style="font-weight:700; color:var(--text)">${GSTUI.esc(cInfo.name)}</span>
-                  ${tp.constitution ? `<span class="type-badge type-regular">${GSTUI.esc(tp.constitution)}</span>` : ''}
-                </div>`
-              : ''
-          }
-          ${
-            cInfo.mobNum
-              ? `<div class="contact-row">
-                  <a href="tel:${GSTUI.esc(cInfo.mobNum)}" class="contact-link tabular">${GSTUI.esc(cInfo.mobNum)}</a>
-                  <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${GSTUI.esc(cInfo.mobNum)}">Copy ${GSTUI.ICONS.copy}</button>
-                </div>`
-              : ''
-          }
-          ${
-            cInfo.email
-              ? `<div class="contact-row">
-                  <a href="mailto:${GSTUI.esc(cInfo.email)}" class="contact-link">${GSTUI.esc(cInfo.email)}</a>
-                  <button type="button" class="copy-pill" data-action="copy-text" data-value="${GSTUI.esc(cInfo.email)}">Copy ${GSTUI.ICONS.copy}</button>
-                </div>`
-              : ''
-          }
-        </div>
-      `
-      : '';
-
-    const showTradeSub = Boolean(tp.alias && tp.tradeName && tp.alias !== tp.tradeName);
-    const showLegalSub = Boolean(tp.legalName);
-
-    const overviewTabHtml = `
-      ${contactCardHtml}
-
+    const portalTabHtml = `
       <div class="auth-card">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px">
           <div style="min-width:0">
-            <div class="meta-cell-label">GST Portal Access</div>
+            <div class="meta-cell-label">GST Portal Credentials</div>
             <div style="font-size:13px; font-weight:700; margin-top:1px; overflow:hidden; text-overflow:ellipsis">${credStatusLabel}</div>
           </div>
           <div style="display:flex; align-items:center; gap:7px; flex-shrink:0">
@@ -1755,24 +1946,11 @@
         </button>
       </div>
 
-      <div class="section-bar">
-        <span class="section-bar-title">Returns &amp; Filings</span>
-        <div style="display:flex; align-items:center; gap:6px">
-          <button type="button" class="picker-btn compact" id="cd-fy-btn">
-            <span>FY ${GSTUI.esc(fyLabel)}</span>
-            ${GSTUI.ICONS.chevDown}
-          </button>
-          <button type="button" class="btn btn-sm" id="cd-sync">${GSTUI.ICONS.refresh} Sync</button>
-        </div>
-      </div>
-
-      <table class="hist-table">
-        <thead><tr><th>Return / ARN</th><th>Period</th><th>Date</th><th>Status</th></tr></thead>
-        <tbody id="cd-returns-tbody">${retRows}</tbody>
-      </table>
-
       <button type="button" class="btn btn-lg btn-danger btn-full" id="cd-delete" style="margin-top:12px">${GSTUI.ICONS.trash} Remove Taxpayer</button>
     `;
+
+    const showTradeSub = Boolean(tp.alias && tp.tradeName && tp.alias !== tp.tradeName);
+    const showLegalSub = Boolean(tp.legalName);
 
     const main = document.getElementById('main-view');
     if (!main) return;
@@ -1788,21 +1966,8 @@
               <button type="button" class="btn btn-sm" id="cd-edit">Edit</button>
             </div>
           </div>
-          ${
-            showTradeSub
-              ? `<div class="legal-name-line"><strong>Trade Name:</strong> ${GSTUI.esc(tp.tradeName)}</div>`
-              : ''
-          }
-          ${
-            showLegalSub
-              ? `<div class="legal-name-line"><strong>Legal Name:</strong> ${GSTUI.esc(tp.legalName)}</div>`
-              : ''
-          }
-          ${
-            tp.address
-              ? `<div style="font-size:11px; color:var(--text-muted); margin-top:4px; line-height:1.35">${GSTUI.esc(tp.address)}</div>`
-              : ''
-          }
+          ${showTradeSub ? `<div class="legal-name-line"><strong>Trade Name:</strong> ${GSTUI.esc(tp.tradeName)}</div>` : ''}
+          ${showLegalSub ? `<div class="legal-name-line"><strong>Legal Name:</strong> ${GSTUI.esc(tp.legalName)}</div>` : ''}
           <div class="profile-meta-strip two-col">
             <div>
               <div class="meta-cell-label">Type</div>
@@ -1819,46 +1984,46 @@
           ${prefStripHtml}
         </div>
 
-        <div class="modal-tabs">
-          <button type="button" class="modal-tab-btn ${activeTab === 'overview' ? 'active' : ''}" id="cd-tab-overview">
-            Overview &amp; Returns
-          </button>
-          <button type="button" class="modal-tab-btn ${activeTab === 'ledger' ? 'active' : ''}" id="cd-tab-ledger">
-            Ledger &amp; Turnover
-          </button>
+        <div class="client-tabs-4">
+          <button type="button" class="client-tab-btn ${activeTab === 'returns' ? 'active' : ''}" data-cd-tab="returns">Returns</button>
+          <button type="button" class="client-tab-btn ${activeTab === 'ledger' ? 'active' : ''}" data-cd-tab="ledger">Ledger</button>
+          <button type="button" class="client-tab-btn ${activeTab === 'profile' ? 'active' : ''}" data-cd-tab="profile">Profile</button>
+          <button type="button" class="client-tab-btn ${activeTab === 'portal' ? 'active' : ''}" data-cd-tab="portal">Portal</button>
         </div>
 
-        <div id="cd-pane-overview" class="${activeTab === 'overview' ? '' : 'hidden'}">
-          ${overviewTabHtml}
-        </div>
-
-        <div id="cd-pane-ledger" class="${activeTab === 'ledger' ? '' : 'hidden'}">
-          ${ledgerAndTurnoverTabHtml}
-        </div>
+        <div id="cd-pane-returns" class="${activeTab === 'returns' ? '' : 'hidden'}">${returnsTabHtml}</div>
+        <div id="cd-pane-ledger" class="${activeTab === 'ledger' ? '' : 'hidden'}">${ledgerTabHtml}</div>
+        <div id="cd-pane-profile" class="${activeTab === 'profile' ? '' : 'hidden'}">${profileTabHtml}</div>
+        <div id="cd-pane-portal" class="${activeTab === 'portal' ? '' : 'hidden'}">${portalTabHtml}</div>
       </div>
     `;
 
-    const switchModalTab = (nextTab) => {
-      if (AppState.clientDetail) AppState.clientDetail.activeTab = nextTab;
-      const ovBtn = document.getElementById('cd-tab-overview');
-      const ltBtn = document.getElementById('cd-tab-ledger');
-      const ovPane = document.getElementById('cd-pane-overview');
-      const ltPane = document.getElementById('cd-pane-ledger');
-      if (ovBtn) ovBtn.classList.toggle('active', nextTab === 'overview');
-      if (ltBtn) ltBtn.classList.toggle('active', nextTab === 'ledger');
-      if (ovPane) ovPane.classList.toggle('hidden', nextTab !== 'overview');
-      if (ltPane) ltPane.classList.toggle('hidden', nextTab !== 'ledger');
+    const switchClientSubTab = (nextSub) => {
+      if (AppState.clientDetail) AppState.clientDetail.activeTab = nextSub;
+      document.querySelectorAll('[data-cd-tab]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.cdTab === nextSub);
+      });
+      ['returns', 'ledger', 'profile', 'portal'].forEach((paneName) => {
+        const p = document.getElementById(`cd-pane-${paneName}`);
+        if (p) p.classList.toggle('hidden', paneName !== nextSub);
+      });
     };
-    document.getElementById('cd-tab-overview').onclick = () => switchModalTab('overview');
-    document.getElementById('cd-tab-ledger').onclick = () => switchModalTab('ledger');
+    document.querySelectorAll('[data-cd-tab]').forEach((btn) => {
+      btn.onclick = () => switchClientSubTab(btn.dataset.cdTab);
+    });
+
+    bindClientReturnRowHandlers(tp, returns, selectedFy, prefs, authSnap);
 
     document.getElementById('cd-refresh-profile').onclick = () =>
       handleRefreshProfileFromGstin(
         tp,
-        (AppState.clientDetail && AppState.clientDetail.activeTab) || 'overview',
+        (AppState.clientDetail && AppState.clientDetail.activeTab) || 'returns',
         (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy
       );
     document.getElementById('cd-edit').onclick = () => openEditClientSheet(tp);
+    const editContactsBtn = document.getElementById('cd-edit-contacts');
+    if (editContactsBtn) editContactsBtn.onclick = () => openEditClientSheet(tp);
+
     document.getElementById('cd-creds').onclick = () => openCredentialSheet(tp);
 
     const revealBtn = document.getElementById('cd-reveal-pwd');
@@ -1881,7 +2046,7 @@
     }
 
     document.getElementById('cd-portal-login').onclick = () =>
-      openPortalLoginSheet(tp, 'overview', (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy);
+      openPortalLoginSheet(tp, 'returns', (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy);
 
     document.getElementById('cd-open-webview').onclick = async () => {
       await GSTVault.openPortalWebView(
@@ -1907,9 +2072,7 @@
               if (prefRes.prefs && Object.keys(prefRes.prefs).length > 0) {
                 await GSTDB.saveFilingPref(tp.gstin, activeClientFy, prefRes.prefs);
               }
-            } catch {
-              // non-blocking
-            }
+            } catch {}
           }
           await GSTSync.syncAuthenticatedClientData(tp, activeClientFy, AppState.settings);
           await loadData();
@@ -1948,6 +2111,15 @@
     document.getElementById('cd-lt-fy-btn').onclick = () => openModalFyPickerSheet(tp);
     document.getElementById('cd-lt-sync-btn').onclick = () =>
       openPortalLoginSheet(tp, 'ledger', (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy);
+
+    const fetchChlnBtn = document.getElementById('cd-fetch-challans-btn');
+    if (fetchChlnBtn) {
+      fetchChlnBtn.onclick = () => {
+        const activeClientFy = (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy;
+        const chlnContainer = document.getElementById('cd-challans-body');
+        GSTPremiumUI.fetchAndRenderChallans(tp, activeClientFy, chlnContainer, ensureClientSessionInteractive);
+      };
+    }
   }
 
   async function handleRefreshProfileFromGstin(tp, returnTab = 'overview', returnFy = AppState.fy) {
@@ -2096,6 +2268,16 @@
         </div>
         <div class="btn-grid">
           <div class="field">
+            <label for="ed-whatsapp">WhatsApp Number</label>
+            <input type="tel" class="input tabular" id="ed-whatsapp" value="${GSTUI.esc(tp.whatsapp || '')}" placeholder="e.g. 9876543210" />
+          </div>
+          <div class="field">
+            <label for="ed-email-master">Email Master</label>
+            <input type="email" class="input" id="ed-email-master" value="${GSTUI.esc(tp.emailMaster || '')}" placeholder="client@example.com" />
+          </div>
+        </div>
+        <div class="btn-grid">
+          <div class="field">
             <label for="ed-active">Active From</label>
             <input type="date" class="input" id="ed-active" value="${GSTUI.esc(tp.activeFrom || '')}" />
           </div>
@@ -2119,6 +2301,8 @@
       const tradeName = document.getElementById('ed-trade').value.trim();
       const legalName = document.getElementById('ed-legal').value.trim();
       const alias = document.getElementById('ed-alias').value.trim();
+      const whatsapp = document.getElementById('ed-whatsapp').value.trim();
+      const emailMaster = document.getElementById('ed-email-master').value.trim();
       const activeFrom = document.getElementById('ed-active').value;
       const cancelledOn = document.getElementById('ed-cancel').value;
 
@@ -2127,6 +2311,8 @@
         tradeName: tradeName || legalName || tp.gstin,
         legalName: legalName || tradeName || '',
         alias,
+        whatsapp,
+        emailMaster,
         gstType: editGstType,
         activeFrom,
         cancelledOn,
@@ -2576,6 +2762,57 @@
     const execRestore = async (replaceExisting) => {
       try {
         await GSTDB.importAllData(parsedPayload, replaceExisting);
+
+        // Recover Pro License automatically if embedded in backup or phone folder
+        if (global.GSTPremiumLicense) {
+          if (parsedPayload.premiumLicenseToken) {
+            await GSTPremiumLicense.tryRecoverLicenseFromToken(parsedPayload.premiumLicenseToken);
+          }
+          if (!GSTPremiumLicense.getStatus().active) {
+            await GSTPremiumLicense.tryRecoverLicenseFromPhoneFolder();
+          }
+        }
+
+        // If backup contains encrypted portal passwords (vaultBlob), prompt once for Vault Passphrase
+        if (parsedPayload.vaultBlob && global.GSTVault) {
+          GSTUI.openSheet(
+            'Unlock Encrypted Portal Passwords',
+            `
+              <p style="font-size:12.5px; color:var(--text-secondary); margin:0 0 10px">
+                This backup contains encrypted GST portal passwords. Enter your Backup Vault Passphrase to restore them into this device's Keystore.
+              </p>
+              <div class="field">
+                <label for="unlock-vault-pin">Backup Vault Passphrase</label>
+                <input type="password" class="input" id="unlock-vault-pin" placeholder="Enter Vault Passphrase" />
+              </div>
+              <div class="settings-stack">
+                <button type="button" class="btn btn-lg btn-primary btn-full" id="btn-unlock-vault-now">Unlock &amp; Restore Passwords</button>
+                <button type="button" class="btn btn-sm btn-full" id="btn-skip-vault-unlock">Skip Passwords</button>
+              </div>
+            `
+          );
+          document.getElementById('btn-unlock-vault-now').onclick = async () => {
+            const pin = document.getElementById('unlock-vault-pin').value;
+            try {
+              const restoredCount = await GSTVault.importEncryptedVaultBlob(parsedPayload.vaultBlob, pin);
+              await GSTDB.saveSetting('vaultPinConfigured', true);
+              GSTUI.closeSheet();
+              await loadData();
+              render();
+              GSTUI.toast(`Restored ${summary.clientsCount} clients & ${restoredCount} portal passwords.`, 'success', 4000);
+            } catch (e) {
+              GSTUI.toast(e.message || 'Wrong Vault Passphrase.', 'error');
+            }
+          };
+          document.getElementById('btn-skip-vault-unlock').onclick = async () => {
+            GSTUI.closeSheet();
+            await loadData();
+            render();
+            GSTUI.toast(`Restored ${summary.clientsCount} clients & ${summary.arnsCount} ARNs.`, 'success', 3500);
+          };
+          return;
+        }
+
         GSTUI.closeSheet();
         await loadData();
         render();
@@ -2730,9 +2967,9 @@
       `${rtypeLabel} · ${periodLabel}`,
       `
         <div class="preview-box" style="margin-top:0">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px">
-            <strong style="font-size:14.5px; color:var(--text)">${GSTUI.esc(tp.alias || tp.tradeName)}</strong>
-            ${badgeHtml}
+          <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:8px; margin-bottom:4px">
+            <strong style="font-size:14.5px; color:var(--text); flex:1; min-width:0; line-height:1.3">${GSTUI.esc(tp.alias || tp.tradeName)}</strong>
+            <span style="flex-shrink:0; white-space:nowrap">${badgeHtml}</span>
           </div>
           <div class="mono" style="font-size:11.5px; color:var(--text-secondary)">${GSTUI.esc(tp.gstin)} · FY ${GSTUI.esc(fyLabel)}</div>
         </div>
@@ -2945,6 +3182,51 @@
       if (mode !== 'off' && (AppState.taxpayers.length > 0 || AppState.arns.length > 0)) {
         performPhoneBackup({ silent: true, promptFolderIfMissing: false });
       }
+    } else if (action === 'open-pro-activation') {
+      if (global.GSTPremiumLicense) {
+        GSTPremiumLicense.openActivationSheet(AppState.fy, () => render());
+      }
+    } else if (action === 'configure-vault-pin') {
+      GSTUI.openSheet(
+        'Backup Vault Passphrase',
+        `
+          <p style="font-size:12.5px; color:var(--text-secondary); margin:0 0 10px; line-height:1.45">
+            Set a passphrase to encrypt your GST portal passwords (AES-256-GCM) inside Phone &amp; JSON backups so they restore automatically after reinstalling GSTPulse.
+          </p>
+          <div class="field">
+            <label for="new-vault-pin">Passphrase (min 4 characters)</label>
+            <input type="password" class="input" id="new-vault-pin" placeholder="Enter passphrase" />
+          </div>
+          <div class="settings-stack">
+            <button type="button" class="btn btn-lg btn-primary btn-full" id="btn-save-vault-pin">Save Vault Passphrase</button>
+            ${AppState.settings.vaultPinConfigured ? '<button type="button" class="btn btn-lg btn-danger btn-full" id="btn-clear-vault-pin">Disable Vault Passphrase</button>' : ''}
+          </div>
+        `
+      );
+      document.getElementById('btn-save-vault-pin').onclick = async () => {
+        const pin = document.getElementById('new-vault-pin').value;
+        if (!pin || pin.length < 4) {
+          GSTUI.toast('Passphrase must be at least 4 characters.', 'warning');
+          return;
+        }
+        await GSTVault.saveVaultPassphrase(pin);
+        await GSTDB.saveSetting('vaultPinConfigured', true);
+        AppState.settings.vaultPinConfigured = true;
+        GSTUI.closeSheet();
+        render();
+        GSTUI.toast('Backup Vault Passphrase saved.', 'success');
+      };
+      const clrPinBtn = document.getElementById('btn-clear-vault-pin');
+      if (clrPinBtn) {
+        clrPinBtn.onclick = async () => {
+          await GSTVault.saveVaultPassphrase('');
+          await GSTDB.saveSetting('vaultPinConfigured', false);
+          AppState.settings.vaultPinConfigured = false;
+          GSTUI.closeSheet();
+          render();
+          GSTUI.toast('Backup Vault Passphrase disabled.', 'info');
+        };
+      }
     } else if (action === 'pick-backup-folder') {
       try {
         const picked = await GSTVault.pickBackupFolder();
@@ -3000,49 +3282,58 @@
       let lastScrollY = 0;
       let downStartY = 0;
       let upPeakY = 0;
+      let scrollLockUntil = 0;
 
       mainViewEl.addEventListener(
         'scroll',
         () => {
-          if (AppState.tab !== 'tracker') return;
-          if (AppState.settings && AppState.settings.autoHideFilters === false) return;
-          if (AppState.search || AppState.selectMode) return;
-
           const curY = mainViewEl.scrollTop;
           const wrap = document.getElementById('tracker-controls-collapse');
-          if (!wrap) {
+          const autoHideEnabled = Boolean(AppState.settings && AppState.settings.autoHideFilters === true);
+
+          if (!autoHideEnabled || AppState.tab !== 'tracker' || AppState.search || AppState.selectMode) {
+            if (AppState.trackerControlsTucked) {
+              AppState.trackerControlsTucked = false;
+              if (wrap) wrap.classList.remove('tucked');
+            }
+            lastScrollY = curY;
+            downStartY = curY;
+            upPeakY = curY;
+            return;
+          }
+
+          if (!wrap || Date.now() < scrollLockUntil) {
             lastScrollY = curY;
             return;
           }
 
-          if (curY <= 28) {
+          if (curY <= 24) {
             downStartY = curY;
             upPeakY = curY;
             if (AppState.trackerControlsTucked) {
               AppState.trackerControlsTucked = false;
               wrap.classList.remove('tucked');
+              scrollLockUntil = Date.now() + 260;
             }
             lastScrollY = curY;
             return;
           }
 
           if (curY > lastScrollY) {
-            // Scrolling downward
-            if (upPeakY > downStartY) {
-              downStartY = lastScrollY;
-            }
+            if (upPeakY > downStartY) downStartY = lastScrollY;
             upPeakY = curY;
-            const hasEnoughOverflow = mainViewEl.scrollHeight - mainViewEl.clientHeight > 160;
-            if (!AppState.trackerControlsTucked && hasEnoughOverflow && curY > 72 && curY - downStartY > 32) {
+            const hasEnoughOverflow = mainViewEl.scrollHeight - mainViewEl.clientHeight > 220;
+            if (!AppState.trackerControlsTucked && hasEnoughOverflow && curY > 80 && curY - downStartY > 36) {
               AppState.trackerControlsTucked = true;
               wrap.classList.add('tucked');
+              scrollLockUntil = Date.now() + 260;
             }
           } else if (curY < lastScrollY) {
-            // Scrolling upward — reveal immediately after 12px upward drag
-            if (AppState.trackerControlsTucked && upPeakY - curY > 12) {
+            if (AppState.trackerControlsTucked && upPeakY - curY > 14) {
               AppState.trackerControlsTucked = false;
               wrap.classList.remove('tucked');
               downStartY = curY;
+              scrollLockUntil = Date.now() + 260;
             }
           }
 
@@ -3089,6 +3380,12 @@
     setupNavigationAndHardwareBack();
     try {
       await loadData();
+      if (global.GSTPremiumLicense) {
+        await GSTPremiumLicense.refreshStatus();
+        if (!GSTPremiumLicense.getStatus().active) {
+          await GSTPremiumLicense.tryRecoverLicenseFromPhoneFolder();
+        }
+      }
       await GSTHttp.applyThemeChrome(AppState.settings.themeMode || 'system');
       if (typeof window !== 'undefined' && window.matchMedia) {
         const mq = window.matchMedia('(prefers-color-scheme: dark)');

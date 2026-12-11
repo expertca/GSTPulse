@@ -12,6 +12,7 @@ const ALLOWED_HOSTS = new Set([
   'services.gst.gov.in',
   'publicservices.gst.gov.in',
   'return.gst.gov.in',
+  'payment.gst.gov.in',
   'www.gst.gov.in',
 ]);
 
@@ -62,6 +63,13 @@ function resolveTargetUrl(req) {
   const foIdx = p.indexOf('/fomessage/');
   if (foIdx !== -1) {
     return `https://www.gst.gov.in${p.slice(foIdx)}${q}`;
+  }
+  const payIdx = p.indexOf('/payment/');
+  if (payIdx !== -1) {
+    return `https://payment.gst.gov.in${p.slice(payIdx)}${q}`;
+  }
+  if (p.endsWith('/allstates')) {
+    return `https://payment.gst.gov.in/master/allstates${q}`;
   }
   const svcIdx = p.indexOf('/services/');
   if (svcIdx !== -1) {

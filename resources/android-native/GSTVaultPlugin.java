@@ -64,10 +64,15 @@ import java.security.KeyStore;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
+import java.security.SecureRandom;
+import java.security.spec.KeySpec;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
+import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.PBEKeySpec;
+import javax.crypto.spec.SecretKeySpec;
 
 @CapacitorPlugin(name = "GSTVault")
 public class GSTVaultPlugin extends Plugin {
@@ -921,6 +926,77 @@ public class GSTVaultPlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("Failed to read phone backup: " + e.getMessage());
+        }
+    }
+
+
+    private SecretKey derivePassphraseKey(String passphrase, byte[] salt) throws Exception {
+        SecretKeyFactory factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+        KeySpec spec = new PBEKeySpec(passphrase.toCharArray(), salt, 65536, 256);
+        byte[] keyBytes = factory.generateSecret(spec).getEncoded();
+        return new SecretKeySpec(keyBytes, "AES");
+    }
+
+    @PluginMethod
+    public void encryptWithPassphrase(PluginCall call) {
+        String plainText = call.getString("plainText", "");
+        String passphrase = call.getString("passphrase", "");
+        if (plainText == null || plainText.isEmpty() || passphrase == null || passphrase.length() < 4) {
+            call.reject("Passphrase must be at least 4 characters");
+            return;
+        }
+        try {
+            SecureRandom rng = new SecureRandom();
+            byte[] salt = new byte[16];
+            byte[] iv = new byte[12];
+            rng.nextBytes(salt);
+            rng.nextBytes(iv);
+
+            SecretKey key = derivePassphraseKey(passphrase, salt);
+            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+            cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            byte[] cipherBytes = cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8));
+
+            String blob = Base64.encodeToString(salt, Base64.NO_WRAP)
+                + ":" + Base64.encodeToString(iv, Base64.NO_WRAP)
+                + ":" + Base64.encodeToString(cipherBytes, Base64.NO_WRAP);
+
+            JSObject ret = new JSObject();
+            ret.put("blob", blob);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Vault encryption failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void decryptWithPassphrase(PluginCall call) {
+        String blob = call.getString("blob", "");
+        String passphrase = call.getString("passphrase", "");
+        if (blob == null || !blob.contains(":") || passphrase == null || passphrase.isEmpty()) {
+            call.reject("Invalid encrypted vault blob or passphrase");
+            return;
+        }
+        try {
+            String[] parts = blob.split(":", 3);
+            if (parts.length != 3) {
+                call.reject("Malformed vault blob");
+                return;
+            }
+            byte[] salt = Base64.decode(parts[0], Base64.NO_WRAP);
+            byte[] iv = Base64.decode(parts[1], Base64.NO_WRAP);
+            byte[] cipherBytes = Base64.decode(parts[2], Base64.NO_WRAP);
+
+            SecretKey key = derivePassphraseKey(passphrase, salt);
+            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            byte[] plainBytes = cipher.doFinal(cipherBytes);
+
+            JSObject ret = new JSObject();
+            ret.put("plainText", new String(plainBytes, StandardCharsets.UTF_8));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Wrong Vault Passphrase or corrupted vault data.");
         }
     }
 

@@ -62,6 +62,8 @@
         constitution: '',
         address: '',
         contacted: null,
+        whatsapp: '',
+        emailMaster: '',
         stj: '',
         ctj: '',
         availableFys: [],
@@ -300,10 +302,27 @@
       db.authSnapshots.toArray(),
       db.settings.toArray(),
     ]);
+
+    let vaultBlob = '';
+    try {
+      if (global.GSTVault && typeof global.GSTVault.exportEncryptedVaultBlob === 'function') {
+        vaultBlob = await global.GSTVault.exportEncryptedVaultBlob(taxpayers.map((t) => t.gstin));
+      }
+    } catch {}
+
+    let premiumLicenseToken = '';
+    try {
+      if (global.GSTPremiumLicense && typeof global.GSTPremiumLicense.getActiveToken === 'function') {
+        premiumLicenseToken = global.GSTPremiumLicense.getActiveToken() || '';
+      }
+    } catch {}
+
     return {
       app: 'GSTPulse',
       version: GSTConfig.APP_VERSION,
       exportedAt: new Date().toISOString(),
+      vaultBlob: vaultBlob || undefined,
+      premiumLicenseToken: premiumLicenseToken || undefined,
       data: { taxpayers, filingPrefs, returns, arns, authSnapshots, settings },
     };
   }

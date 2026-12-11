@@ -17,9 +17,19 @@ if (fs.existsSync(dexieSrc)) {
   console.warn('[sync-meta] dexie.min.js not found in node_modules (run npm install first).');
 }
 
+// 1b. Copy local pdfmake.min.js & vfs_fonts.js into www/vendor/ for offline V2 PDFs
+for (const pmFile of ['pdfmake.min.js', 'vfs_fonts.js']) {
+  const pmSrc = path.join(rootDir, 'node_modules', 'pdfmake', 'build', pmFile);
+  if (fs.existsSync(pmSrc)) {
+    fs.mkdirSync(dexieDestDir, { recursive: true });
+    fs.copyFileSync(pmSrc, path.join(dexieDestDir, pmFile));
+    console.log(`[sync-meta] Copied ${pmFile} -> www/vendor/${pmFile}`);
+  }
+}
+
 // 2. Sync versionName, versionCode & output APK filename (GSTPulse-v<version>-debug.apk) into android/app/build.gradle
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const versionName = String(pkg.version || '1.3.13').trim();
+const versionName = String(pkg.version || '2.0.0').trim();
 const parts = versionName.split('.').map((n) => parseInt(n, 10) || 0);
 const versionCode = (parts[0] || 1) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
 const archiveBase = `GSTPulse-v${versionName}`;
@@ -89,11 +99,15 @@ if (fs.existsSync(manifestPath)) {
   }
 }
 
-// 5. Copy native GSTVaultPlugin.java & register in MainActivity.java
+// 5. Copy native GSTVaultPlugin.java & GSTPremiumPlugin.java and register in MainActivity.java
 const javaPkgDir = path.join(rootDir, 'android', 'app', 'src', 'main', 'java', 'com', 'gstpulse', 'tracker');
-const pluginSrc = path.join(rootDir, 'resources', 'android-native', 'GSTVaultPlugin.java');
-if (fs.existsSync(javaPkgDir) && fs.existsSync(pluginSrc)) {
-  fs.copyFileSync(pluginSrc, path.join(javaPkgDir, 'GSTVaultPlugin.java'));
+const vaultPluginSrc = path.join(rootDir, 'resources', 'android-native', 'GSTVaultPlugin.java');
+const premiumPluginSrc = path.join(rootDir, 'resources', 'android-native', 'GSTPremiumPlugin.java');
+if (fs.existsSync(javaPkgDir) && fs.existsSync(vaultPluginSrc)) {
+  fs.copyFileSync(vaultPluginSrc, path.join(javaPkgDir, 'GSTVaultPlugin.java'));
+  if (fs.existsSync(premiumPluginSrc)) {
+    fs.copyFileSync(premiumPluginSrc, path.join(javaPkgDir, 'GSTPremiumPlugin.java'));
+  }
   const mainActPath = path.join(javaPkgDir, 'MainActivity.java');
   if (fs.existsSync(mainActPath)) {
     const mainActContent = `package com.gstpulse.tracker;
@@ -106,6 +120,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(GSTVaultPlugin.class);
+        registerPlugin(GSTPremiumPlugin.class);
         super.onCreate(savedInstanceState);
     }
 
@@ -119,6 +134,6 @@ public class MainActivity extends BridgeActivity {
 }
 `;
     fs.writeFileSync(mainActPath, mainActContent, 'utf8');
-    console.log('[sync-meta] Installed & registered native GSTVaultPlugin in MainActivity.java');
+    console.log('[sync-meta] Installed & registered GSTVaultPlugin + GSTPremiumPlugin in MainActivity.java');
   }
 }

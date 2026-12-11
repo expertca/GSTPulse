@@ -1,0 +1,1359 @@
+(function (global) {
+  'use strict';
+
+  const MONTH_NAMES = [
+    '',
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
+  ];
+
+  const GSTR1_SECTION_LABELS = {
+    B2B: '4A, 4B, 6B, 6C - Taxable outward supplies made to registered persons (including UIN-holders)',
+    B2BA: '9A - Amended B2B Invoices',
+    B2CL: '5A - Taxable outward inter-State supplies to un-registered persons (Invoice value > Rs 2.5 lakh)',
+    B2CLA: '9A - Amended B2CL Invoices',
+    EXP: '6A - Exports supplies (with/without payment of tax)',
+    EXPA: '9A - Amended Exports Invoices',
+    B2CS: '7 - Taxable supplies (Net of debit and credit notes) to unregistered persons',
+    B2CSA: '10 - Amended B2CS supplies',
+    CDNR: '9B - Credit / Debit Notes (Registered)',
+    CDNRA: '9C - Amended Credit / Debit Notes (Registered)',
+    CDNUR: '9B - Credit / Debit Notes (Unregistered)',
+    CDNURA: '9C - Amended Credit / Debit Notes (Unregistered)',
+    AT: '11A(1), 11A(2) - Advances received for which invoice has not been issued',
+    ATA: '11B(1), 11B(2) - Amended Advances received',
+    TXPD: '11B(1), 11B(2) - Advance amount received in earlier tax period and adjusted against supplies',
+    TXPDA: '11B - Amended Adjustment of Advances',
+    NIL: '8 - Nil rated, exempted and non-GST outward supplies',
+    HSN: '12 - HSN-wise summary of outward supplies',
+    HSN_B2B: '12A - HSN-wise summary of outward supplies (B2B)',
+    HSN_B2C: '12B - HSN-wise summary of outward supplies (B2C)',
+    DOC_ISSUE: '13 - Documents issued during the tax period',
+    SUPECO: '14 - Supplies made through e-commerce operators',
+    SUPECOA: '14A - Amended supplies made through e-commerce operators',
+    ECOM: '15 - Supplies u/s 9(5) made through e-commerce operators',
+    ECOMA: '15A - Amended supplies u/s 9(5)',
+    TTL_LIAB: 'Total Outward Supply Liability (Net of Credit/Debit Notes)',
+  };
+
+  function num(v) {
+    const n = parseFloat(String(v ?? 0).replace(/[^0-9.-]/g, ''));
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  function fmt2(v) {
+    return num(v).toFixed(2);
+  }
+
+  function formatPeriodText(rtnPrd, uPref) {
+    const s = String(rtnPrd || '');
+    const mm = parseInt(s.slice(0, 2), 10) || 4;
+    if (String(uPref || '').toUpperCase() === 'Q' && mm % 3 === 0) {
+      const startM = mm - 2;
+      return `${(MONTH_NAMES[startM] || '').slice(0, 3)}-${(MONTH_NAMES[mm] || '').slice(0, 3)}`;
+    }
+    return MONTH_NAMES[mm] || s;
+  }
+
+  function formatFyFromRtnPrd(rtnPrd) {
+    const s = String(rtnPrd || '');
+    const mm = parseInt(s.slice(0, 2), 10) || 4;
+    const yyyy = parseInt(s.slice(2, 6), 10) || new Date().getFullYear();
+    const fyStart = mm >= 4 ? yyyy : yyyy - 1;
+    return `${fyStart}-${String(fyStart + 1).slice(-2)}`;
+  }
+
+  function loadScriptOnce(src) {
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector(`script[src="${src}"]`);
+      if (existing) {
+        resolve();
+        return;
+      }
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error(`Failed to load ${src}`));
+      document.head.appendChild(s);
+    });
+  }
+
+  async function ensurePdfMakeLoaded() {
+    if (global.pdfMake && typeof global.pdfMake.createPdf === 'function') {
+      return global.pdfMake;
+    }
+    try {
+      await loadScriptOnce('vendor/pdfmake.min.js');
+      await loadScriptOnce('vendor/vfs_fonts.js');
+    } catch {
+      await loadScriptOnce('https://cdn.jsdelivr.net/npm/pdfmake@0.2.15/build/pdfmake.min.js');
+      await loadScriptOnce('https://cdn.jsdelivr.net/npm/pdfmake@0.2.15/build/vfs_fonts.js');
+    }
+    if (!global.pdfMake || typeof global.pdfMake.createPdf !== 'function') {
+      throw new Error('PDF engine (pdfMake) is unavailable.');
+    }
+    return global.pdfMake;
+  }
+
+  async function renderDocDefToBase64(docDef) {
+    const pm = await ensurePdfMakeLoaded();
+    return new Promise((resolve, reject) => {
+      try {
+        pm.createPdf(docDef).getBase64((b64) => {
+          if (!b64) reject(new Error('Empty PDF output'));
+          else resolve(b64);
+        });
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  // -------------------- 1. FORM GSTR-1 / IFF PDF BUILDER --------------------
+  function buildGstr1PdfDocDef(bundle) {
+    const fd = bundle.formDetails || {};
+    const sum = bundle.summary || {};
+    const status = String(fd.status || '').toUpperCase();
+    const isFiled = status === 'FIL' || status === 'FRZ';
+    const isIff = String(bundle.uPref || '').toUpperCase() === 'Q' && (parseInt(String(bundle.rtnPrd).slice(0, 2), 10) % 3 !== 0);
+    const watermarkText = status === 'FIL' ? '  FINAL  ' : '  DRAFT  ';
+
+    const finYr = fd.fy || formatFyFromRtnPrd(bundle.rtnPrd);
+    const periodLabel = fd.fm || formatPeriodText(bundle.rtnPrd, bundle.uPref);
+    const arnDate = String(fd.fil_dt || '').replace(/-/g, '/');
+
+    const secList = Array.isArray(sum.sec_sum) ? sum.sec_sum : [];
+    const tableBody = [
+      [
+        { text: 'Description', style: 'tableHeader' },
+        { text: 'No. of Records', style: 'tableHeader' },
+        { text: 'Document Type', style: 'tableHeader' },
+        { text: 'Value (₹)', style: 'tableHeader' },
+        { text: 'Integrated Tax (₹)', style: 'tableHeader' },
+        { text: 'Central Tax (₹)', style: 'tableHeader' },
+        { text: 'State/UT Tax (₹)', style: 'tableHeader' },
+        { text: 'Cess (₹)', style: 'tableHeader' },
+      ],
+    ];
+
+    for (const sec of secList) {
+      const code = String(sec.sec_nm || '').toUpperCase();
+      // Skip duplicate granular sub-codes if parent row exists, except HSN_B2B / HSN_B2C
+      if (code.includes('_') && code !== 'DOC_ISSUE' && code !== 'TTL_LIAB' && code !== 'HSN_B2B' && code !== 'HSN_B2C') {
+        continue;
+      }
+      const label = GSTR1_SECTION_LABELS[code] || code;
+      const isTotal = code === 'TTL_LIAB';
+      const fill = isTotal ? '#fbe4d5' : undefined;
+
+      if (code === 'NIL') {
+        tableBody.push([
+          { text: label, bold: true, fillColor: fill },
+          { text: String(sec.ttl_rec ?? 0), alignment: 'center', fillColor: fill },
+          { text: 'Nil / Exempt / Non-GST', alignment: 'center', fillColor: fill },
+          {
+            text: fmt2(num(sec.ttl_nilsup_amt) + num(sec.ttl_expt_amt) + num(sec.ttl_ngsup_amt)),
+            alignment: 'right',
+            fillColor: fill,
+          },
+          { text: '-', alignment: 'center', fillColor: fill },
+          { text: '-', alignment: 'center', fillColor: fill },
+          { text: '-', alignment: 'center', fillColor: fill },
+          { text: '-', alignment: 'center', fillColor: fill },
+        ]);
+        continue;
+      }
+
+      if (code === 'DOC_ISSUE') {
+        tableBody.push([
+          { text: label, bold: true, fillColor: fill },
+          { text: String(sec.ttl_rec ?? 0), alignment: 'center', fillColor: fill },
+          {
+            text: `Issued: ${sec.ttl_doc_issued ?? 0} | Canc: ${sec.ttl_doc_cancelled ?? 0} | Net: ${sec.net_doc_issued ?? 0}`,
+            alignment: 'center',
+            fillColor: fill,
+          },
+          { text: '-', alignment: 'center', fillColor: fill },
+          { text: '-', alignment: 'center', fillColor: fill },
+          { text: '-', alignment: 'center', fillColor: fill },
+          { text: '-', alignment: 'center', fillColor: fill },
+          { text: '-', alignment: 'center', fillColor: fill },
+        ]);
+        continue;
+      }
+
+      tableBody.push([
+        { text: label, bold: isTotal || num(sec.ttl_rec) > 0, fillColor: fill },
+        { text: String(sec.ttl_rec ?? 0), alignment: 'center', bold: isTotal, fillColor: fill },
+        { text: isTotal ? 'Total' : 'Invoice / Note', alignment: 'center', bold: isTotal, fillColor: fill },
+        { text: fmt2(sec.ttl_val), alignment: 'right', bold: isTotal, fillColor: fill },
+        { text: fmt2(sec.ttl_igst), alignment: 'right', bold: isTotal, fillColor: fill },
+        { text: fmt2(sec.ttl_cgst), alignment: 'right', bold: isTotal, fillColor: fill },
+        { text: fmt2(sec.ttl_sgst), alignment: 'right', bold: isTotal, fillColor: fill },
+        { text: fmt2(sec.ttl_cess), alignment: 'right', bold: isTotal, fillColor: fill },
+      ]);
+    }
+
+    const content = [
+      { text: isIff ? 'Invoice Furnishing Facility' : 'FORM GSTR-1', style: 'header' },
+      { text: '[See rule 59(1)]', style: 'header' },
+      { text: 'Details of outward supplies of goods or services', style: 'header' },
+      {
+        style: 'retprd',
+        table: {
+          widths: ['55%', '45%'],
+          body: [
+            [{ text: 'Financial year', fillColor: '#fbe4d5' }, finYr],
+            [{ text: 'Tax period', fillColor: '#fbe4d5' }, periodLabel],
+          ],
+        },
+        layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+      },
+      {
+        style: 'tableExample',
+        table: {
+          widths: ['5%', '5%', '30%', '60%'],
+          body: [
+            [{ text: '1' }, { text: 'GSTIN', colSpan: 2, fillColor: '#fbe4d5' }, '', { text: fd.gstin || bundle.gstin || '' }],
+            [{ text: '2', rowSpan: 4 }, { text: '(a)', fillColor: '#fbe4d5' }, { text: 'Legal name of the registered person', fillColor: '#fbe4d5' }, fd.ln || fd.bn || ''],
+            ['', { text: '(b)', fillColor: '#fbe4d5' }, { text: 'Trade name if any', fillColor: '#fbe4d5' }, fd.tn || fd.bn || ''],
+            ['', { text: '(c)', fillColor: '#fbe4d5' }, { text: 'ARN', fillColor: '#fbe4d5' }, fd.arn || '-'],
+            ['', { text: '(d)', fillColor: '#fbe4d5' }, { text: 'ARN date', fillColor: '#fbe4d5' }, arnDate || '-'],
+          ],
+        },
+        layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+      },
+      {
+        style: 'tableExample',
+        table: {
+          headerRows: 1,
+          widths: ['30%', '7%', '8%', '11%', '11%', '11%', '11%', '11%'],
+          body: tableBody,
+        },
+        layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+      },
+    ];
+
+    if (isFiled) {
+      content.push(
+        { text: 'Verification:', alignment: 'left', margin: [0, 6, 0, 2], fontSize: 9, bold: true },
+        {
+          text: 'I hereby solemnly affirm and declare that the information given herein above is true and correct to the best of my knowledge and belief and nothing has been concealed therefrom and in case of any reduction in output tax liability the benefit thereof has been/ will be passed on to the recipient of supply.',
+          alignment: 'left',
+          fontSize: 8.5,
+        },
+        { text: `Date: ${arnDate}`, alignment: 'left', margin: [0, 8, 0, 0], fontSize: 8.5 },
+        { text: 'Signature', alignment: 'left', fontSize: 8.5 },
+        { text: `Name of Authorized Signatory: ${fd.auth_name || ''}`, alignment: 'left', fontSize: 8.5 },
+        { text: `Designation/Status: ${fd.auth_dg || ''}`, alignment: 'left', fontSize: 8.5 }
+      );
+    }
+
+    return {
+      pageSize: 'A4',
+      pageOrientation: 'landscape',
+      watermark: { text: watermarkText, color: 'black', opacity: 0.12, bold: true, fontSize: 24 },
+      content,
+      styles: {
+        header: { fontSize: 11.5, bold: true, alignment: 'center', margin: [0, 3, 0, 0] },
+        tableExample: { fontSize: 7.5, margin: [0, 5, 0, 8] },
+        retprd: { fontSize: 7.5, margin: [560, 4, 0, 6] },
+        tableHeader: { fontSize: 8, alignment: 'center', bold: true, fillColor: '#002060', color: '#ffffff' },
+      },
+    };
+  }
+
+  // -------------------- 2. FORM GSTR-3B PDF BUILDER (ALL VERSIONS) --------------------
+  function buildGstr3bPdfDocDef(bundle) {
+    const fd = bundle.formDetails || {};
+    const payload = bundle.payload || {};
+    const r3b = bundle.r3b || {};
+    const tpData = bundle.taxPayableData || {};
+    const sysInt = bundle.sysInt || {};
+
+    const rtnPrd = String(bundle.rtnPrd || '');
+    const mm = parseInt(rtnPrd.slice(0, 2), 10) || 4;
+    const yyyy = parseInt(rtnPrd.slice(2, 6), 10) || 2026;
+    const prdNum = yyyy * 100 + mm;
+
+    // Period era flags matching GSTN portal versions
+    const isPortraitEra = prdNum >= 202008 || String(bundle.uPref || '').toUpperCase() === 'Q';
+    const isSettlementEra = prdNum >= 202208; // SETL_1_06_STRT_PRD = '082022'
+    const isNegLiabEra = prdNum >= 202301; // CR21773C 11-column Table 6.1
+
+    const isFiled = String(fd.status || '').toUpperCase() === 'FIL' || Boolean(payload.arn);
+    const watermarkText = isFiled ? (isPortraitEra ? '  FILED  ' : '  FINAL  ') : '  DRAFT  ';
+
+    const finYr = fd.fy || formatFyFromRtnPrd(rtnPrd);
+    const periodLabel = fd.fm || formatPeriodText(rtnPrd, bundle.uPref);
+    const arn = payload.arn || fd.arn || '-';
+    const arnDt = String(payload.arnDt || fd.fil_dt || '-').replace(/-/g, '/');
+    const legalName = payload.lglnm || fd.ln || fd.bn || '-';
+    const tradeName = payload.trdnm || fd.tn || fd.bn || '-';
+    const authSig = payload.authSig || fd.auth_name || '';
+    const desig = payload.desig || fd.auth_dg || '';
+
+    const sup = r3b.sup_details || {};
+    const osup = sup.osup_det || {};
+    const zero = sup.osup_zero || {};
+    const nilEx = sup.osup_nil_exmp || {};
+    const isupRev = sup.isup_rev || {};
+    const nonGst = sup.osup_nongst || {};
+    const eco = (r3b.eco_dtls && r3b.eco_dtls.eco_sup) || {};
+    const ecoReg = (r3b.eco_dtls && r3b.eco_dtls.eco_reg_sup) || {};
+
+    // Table 3.2 inter-state supplies
+    const interSup = r3b.inter_sup || {};
+    const sumArr = (arr, field) =>
+      Array.isArray(arr) ? arr.reduce((acc, o) => acc + num(o && o[field]), 0) : 0;
+    const unregTx = sumArr(interSup.unreg_details, 'txval');
+    const unregIgst = sumArr(interSup.unreg_details, 'iamt');
+    const compTx = sumArr(interSup.comp_details, 'txval');
+    const compIgst = sumArr(interSup.comp_details, 'iamt');
+    const uinTx = sumArr(interSup.uin_details, 'txval');
+    const uinIgst = sumArr(interSup.uin_details, 'iamt');
+
+    // Table 4 Eligible ITC
+    const itcElg = r3b.itc_elg || {};
+    const findItcRow = (arr, ty) =>
+      (Array.isArray(arr) ? arr.find((x) => String(x.ty || '').toUpperCase() === ty) : null) || {};
+    const sumItc = (arr, field) =>
+      Array.isArray(arr) ? arr.reduce((acc, o) => acc + num(o && o[field]), 0) : 0;
+
+    const impg = findItcRow(itcElg.itc_avl, 'IMPG');
+    const imps = findItcRow(itcElg.itc_avl, 'IMPS');
+    const isrc = findItcRow(itcElg.itc_avl, 'ISRC');
+    const isd = findItcRow(itcElg.itc_avl, 'ISD');
+    const othAvl = findItcRow(itcElg.itc_avl, 'OTH');
+
+    const revRul = findItcRow(itcElg.itc_rev, 'RUL');
+    const revOth = findItcRow(itcElg.itc_rev, 'OTH');
+    const netItc = itcElg.itc_net || {
+      iamt: sumItc(itcElg.itc_avl, 'iamt') - sumItc(itcElg.itc_rev, 'iamt'),
+      camt: sumItc(itcElg.itc_avl, 'camt') - sumItc(itcElg.itc_rev, 'camt'),
+      samt: sumItc(itcElg.itc_avl, 'samt') - sumItc(itcElg.itc_rev, 'samt'),
+      csamt: sumItc(itcElg.itc_avl, 'csamt') - sumItc(itcElg.itc_rev, 'csamt'),
+    };
+    const inelgRul = findItcRow(itcElg.itc_inelg, 'RUL');
+    const inelgOth = findItcRow(itcElg.itc_inelg, 'OTH');
+
+    // Table 5 Exempt / Non-GST inward supplies
+    const inwList = (r3b.inward_sup && r3b.inward_sup.isup_details) || [];
+    const inw0 = inwList[0] || {};
+    const inw1 = inwList[1] || {};
+
+    // Table 5.1 Interest & Late Fee
+    const intr = (r3b.intr_ltfee && r3b.intr_ltfee.intr_details) || {};
+    const ltfee = (r3b.intr_ltfee && r3b.intr_ltfee.ltfee_details) || {};
+    const sysIntObj = (sysInt && sysInt.interest) || {};
+
+    // Table 6.1 Payment of Tax
+    const dbCr = tpData.returnsDbCdredList || {};
+    const taxPayList = Array.isArray(dbCr.tax_pay) ? dbCr.tax_pay : [];
+    const payNonRev = taxPayList.find((x) => Number(x.trancd) === 30002) || taxPayList[0] || {};
+    const payRev = taxPayList.find((x) => Number(x.trancd) === 30003) || taxPayList[1] || {};
+
+    const taxPaid = dbCr.tax_paid || {};
+    const cashList = Array.isArray(taxPaid.pd_by_cash) ? taxPaid.pd_by_cash : [];
+    const cashNonRev = cashList.find((x) => Number(x.trancd) === 30002) || {};
+    const cashRev = cashList.find((x) => Number(x.trancd) === 30003) || {};
+
+    const itcPaid = (Array.isArray(taxPaid.pd_by_itc) && taxPaid.pd_by_itc[0]) || {};
+
+    const nlsList = Array.isArray(taxPaid.pd_by_nls) ? taxPaid.pd_by_nls : [];
+    const nlsNonRev = nlsList.find((x) => Number(x.trancd) === 30002) || {};
+    const nlsRev = nlsList.find((x) => Number(x.trancd) === 30003) || {};
+
+    const netPayList = Array.isArray(dbCr.net_tax_pay) ? dbCr.net_tax_pay : [];
+    const netNonRev = netPayList.find((x) => Number(x.trancd) === 30002) || payNonRev;
+    const netRev = netPayList.find((x) => Number(x.trancd) === 30003) || payRev;
+
+    const othRevI = num(payNonRev.igst && payNonRev.igst.tx) || num(osup.iamt) + num(zero.iamt);
+    const othRevC = num(payNonRev.cgst && payNonRev.cgst.tx) || num(osup.camt);
+    const othRevS = num(payNonRev.sgst && payNonRev.sgst.tx) || num(osup.samt);
+    const othRevCs = num(payNonRev.cess && payNonRev.cess.tx) || num(osup.csamt) + num(zero.csamt);
+
+    const revI = num(payRev.igst && payRev.igst.tx) || num(isupRev.iamt);
+    const revC = num(payRev.cgst && payRev.cgst.tx) || num(isupRev.camt);
+    const revS = num(payRev.sgst && payRev.sgst.tx) || num(isupRev.samt);
+    const revCs = num(payRev.cess && payRev.cess.tx) || num(isupRev.csamt);
+
+    // Build Table 6.1 (11-column CR21773C vs 9-column classic)
+    const table61 = isNegLiabEra
+      ? {
+          style: 'tableExample',
+          table: {
+            widths: ['9%', '9%', '9%', '9%', '9%', '9%', '9%', '9%', '9%', '9%', '10%'],
+            body: [
+              [
+                { text: 'Description', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+                { text: 'Total tax payable', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+                { text: 'Adjustment of negative liability', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+                { text: 'Net Tax Payable', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+                { text: 'Tax paid through ITC', colSpan: 4, alignment: 'center', bold: true, fillColor: '#F2F2F2' },
+                {},
+                {},
+                {},
+                { text: 'Tax/Cess paid in cash', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+                { text: 'Interest paid in cash', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+                { text: 'Late fee paid in cash', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+              ],
+              [
+                {},
+                {},
+                {},
+                {},
+                { text: 'Integrated Tax', bold: true, fillColor: '#F2F2F2' },
+                { text: 'Central Tax', bold: true, fillColor: '#F2F2F2' },
+                { text: 'State/UT Tax', bold: true, fillColor: '#F2F2F2' },
+                { text: 'Cess', bold: true, fillColor: '#F2F2F2' },
+                {},
+                {},
+                {},
+              ],
+              [{ text: '(A) Other than reverse charge', colSpan: 11, bold: true, fillColor: '#E2E8F0' }, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}],
+              [
+                'Integrated Tax',
+                { text: fmt2(othRevI), alignment: 'right' },
+                { text: fmt2(nlsNonRev.igst && nlsNonRev.igst.tx), alignment: 'right' },
+                { text: fmt2(netNonRev.igst && netNonRev.igst.tx), alignment: 'right' },
+                { text: fmt2(itcPaid.igst_igst_amt), alignment: 'right' },
+                { text: fmt2(itcPaid.igst_cgst_amt), alignment: 'right' },
+                { text: fmt2(itcPaid.igst_sgst_amt), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(cashNonRev.igst && cashNonRev.igst.tx), alignment: 'right' },
+                { text: fmt2(cashNonRev.igst && cashNonRev.igst.intr), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+              ],
+              [
+                'Central Tax',
+                { text: fmt2(othRevC), alignment: 'right' },
+                { text: fmt2(nlsNonRev.cgst && nlsNonRev.cgst.tx), alignment: 'right' },
+                { text: fmt2(netNonRev.cgst && netNonRev.cgst.tx), alignment: 'right' },
+                { text: fmt2(itcPaid.cgst_igst_amt), alignment: 'right' },
+                { text: fmt2(itcPaid.cgst_cgst_amt), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(cashNonRev.cgst && cashNonRev.cgst.tx), alignment: 'right' },
+                { text: fmt2(cashNonRev.cgst && cashNonRev.cgst.intr), alignment: 'right' },
+                { text: fmt2(cashNonRev.cgst && cashNonRev.cgst.fee), alignment: 'right' },
+              ],
+              [
+                'State/UT Tax',
+                { text: fmt2(othRevS), alignment: 'right' },
+                { text: fmt2(nlsNonRev.sgst && nlsNonRev.sgst.tx), alignment: 'right' },
+                { text: fmt2(netNonRev.sgst && netNonRev.sgst.tx), alignment: 'right' },
+                { text: fmt2(itcPaid.sgst_igst_amt), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(itcPaid.sgst_sgst_amt), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(cashNonRev.sgst && cashNonRev.sgst.tx), alignment: 'right' },
+                { text: fmt2(cashNonRev.sgst && cashNonRev.sgst.intr), alignment: 'right' },
+                { text: fmt2(cashNonRev.sgst && cashNonRev.sgst.fee), alignment: 'right' },
+              ],
+              [
+                'Cess',
+                { text: fmt2(othRevCs), alignment: 'right' },
+                { text: fmt2(nlsNonRev.cess && nlsNonRev.cess.tx), alignment: 'right' },
+                { text: fmt2(netNonRev.cess && netNonRev.cess.tx), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(itcPaid.cess_cess_amt), alignment: 'right' },
+                { text: fmt2(cashNonRev.cess && cashNonRev.cess.tx), alignment: 'right' },
+                { text: fmt2(cashNonRev.cess && cashNonRev.cess.intr), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+              ],
+              [{ text: '(B) Reverse charge', colSpan: 11, bold: true, fillColor: '#E2E8F0' }, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}],
+              [
+                'Integrated Tax',
+                { text: fmt2(revI), alignment: 'right' },
+                { text: fmt2(nlsRev.igst && nlsRev.igst.tx), alignment: 'right' },
+                { text: fmt2(netRev.igst && netRev.igst.tx), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(cashRev.igst && cashRev.igst.tx), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+              ],
+              [
+                'Central Tax',
+                { text: fmt2(revC), alignment: 'right' },
+                { text: fmt2(nlsRev.cgst && nlsRev.cgst.tx), alignment: 'right' },
+                { text: fmt2(netRev.cgst && netRev.cgst.tx), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(cashRev.cgst && cashRev.cgst.tx), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+              ],
+              [
+                'State/UT Tax',
+                { text: fmt2(revS), alignment: 'right' },
+                { text: fmt2(nlsRev.sgst && nlsRev.sgst.tx), alignment: 'right' },
+                { text: fmt2(netRev.sgst && netRev.sgst.tx), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(cashRev.sgst && cashRev.sgst.tx), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+              ],
+              [
+                'Cess',
+                { text: fmt2(revCs), alignment: 'right' },
+                { text: fmt2(nlsRev.cess && nlsRev.cess.tx), alignment: 'right' },
+                { text: fmt2(netRev.cess && netRev.cess.tx), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(cashRev.cess && cashRev.cess.tx), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+              ],
+            ],
+          },
+          layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+        }
+      : {
+          style: 'tableExample',
+          table: {
+            widths: ['14%', '11%', '11%', '11%', '11%', '10%', '11%', '11%', '10%'],
+            body: [
+              [
+                { text: 'Description', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+                { text: 'Total tax payable', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+                { text: 'Tax paid through ITC', colSpan: 4, alignment: 'center', bold: true, fillColor: '#F2F2F2' },
+                {},
+                {},
+                {},
+                { text: 'Tax/Cess paid in cash', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+                { text: 'Interest paid in cash', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+                { text: 'Late fee paid in cash', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+              ],
+              [
+                {},
+                {},
+                { text: 'Integrated Tax', bold: true, fillColor: '#F2F2F2' },
+                { text: 'Central Tax', bold: true, fillColor: '#F2F2F2' },
+                { text: 'State/UT Tax', bold: true, fillColor: '#F2F2F2' },
+                { text: 'Cess', bold: true, fillColor: '#F2F2F2' },
+                {},
+                {},
+                {},
+              ],
+              [{ text: '(A) Other than reverse charge', colSpan: 9, bold: true, fillColor: '#E2E8F0' }, {}, {}, {}, {}, {}, {}, {}, {}],
+              [
+                'Integrated Tax',
+                { text: fmt2(othRevI), alignment: 'right' },
+                { text: fmt2(itcPaid.igst_igst_amt), alignment: 'right' },
+                { text: fmt2(itcPaid.igst_cgst_amt), alignment: 'right' },
+                { text: fmt2(itcPaid.igst_sgst_amt), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(cashNonRev.igst && cashNonRev.igst.tx), alignment: 'right' },
+                { text: fmt2(cashNonRev.igst && cashNonRev.igst.intr), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+              ],
+              [
+                'Central Tax',
+                { text: fmt2(othRevC), alignment: 'right' },
+                { text: fmt2(itcPaid.cgst_igst_amt), alignment: 'right' },
+                { text: fmt2(itcPaid.cgst_cgst_amt), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(cashNonRev.cgst && cashNonRev.cgst.tx), alignment: 'right' },
+                { text: fmt2(cashNonRev.cgst && cashNonRev.cgst.intr), alignment: 'right' },
+                { text: fmt2(cashNonRev.cgst && cashNonRev.cgst.fee), alignment: 'right' },
+              ],
+              [
+                'State/UT Tax',
+                { text: fmt2(othRevS), alignment: 'right' },
+                { text: fmt2(itcPaid.sgst_igst_amt), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(itcPaid.sgst_sgst_amt), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(cashNonRev.sgst && cashNonRev.sgst.tx), alignment: 'right' },
+                { text: fmt2(cashNonRev.sgst && cashNonRev.sgst.intr), alignment: 'right' },
+                { text: fmt2(cashNonRev.sgst && cashNonRev.sgst.fee), alignment: 'right' },
+              ],
+              [
+                'Cess',
+                { text: fmt2(othRevCs), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(itcPaid.cess_cess_amt), alignment: 'right' },
+                { text: fmt2(cashNonRev.cess && cashNonRev.cess.tx), alignment: 'right' },
+                { text: fmt2(cashNonRev.cess && cashNonRev.cess.intr), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+              ],
+              [{ text: '(B) Reverse charge', colSpan: 9, bold: true, fillColor: '#E2E8F0' }, {}, {}, {}, {}, {}, {}, {}, {}],
+              [
+                'Integrated Tax',
+                { text: fmt2(revI), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(cashRev.igst && cashRev.igst.tx), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+              ],
+              [
+                'Central Tax',
+                { text: fmt2(revC), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(cashRev.cgst && cashRev.cgst.tx), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+              ],
+              [
+                'State/UT Tax',
+                { text: fmt2(revS), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(cashRev.sgst && cashRev.sgst.tx), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+              ],
+              [
+                'Cess',
+                { text: fmt2(revCs), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: fmt2(cashRev.cess && cashRev.cess.tx), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+              ],
+            ],
+          },
+          layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+        };
+
+    const contents = [
+      { text: 'Form GSTR-3B', style: 'header' },
+      { text: '[See rule 61(5)]', style: 'centerAlign', italics: true },
+      {
+        marginTop: 8,
+        marginLeft: isPortraitEra ? 360 : 560,
+        table: {
+          widths: [75, 100],
+          body: [
+            [{ text: 'Year', bold: true, fillColor: '#FAD2B1' }, finYr],
+            [{ text: 'Period', bold: true, fillColor: '#FAD2B1' }, periodLabel],
+          ],
+        },
+        layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4 },
+      },
+      {
+        marginTop: 8,
+        table: {
+          widths: [200, '*'],
+          body: [
+            [{ text: '1. GSTIN', fillColor: '#FAD2B1', bold: true }, r3b.gstin || bundle.gstin || '-'],
+            [{ text: '2(a). Legal name of the registered person', fillColor: '#FAD2B1', bold: true }, legalName],
+            [{ text: '2(b). Trade name, if any', fillColor: '#FAD2B1', bold: true }, tradeName],
+            [{ text: '2(c). ARN', fillColor: '#FAD2B1', bold: true }, arn],
+            [{ text: '2(d). Date of ARN', fillColor: '#FAD2B1', bold: true }, arnDt],
+          ],
+        },
+        layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4 },
+      },
+      { text: '(Amount in ₹ for all tables)', alignment: 'right', fontSize: 7.5, margin: [0, 4, 0, 2] },
+      { text: '3.1 Details of Outward Supplies and inward supplies liable to reverse charge', style: 'subheader' },
+      {
+        style: 'tableExample',
+        table: {
+          widths: ['36%', '13%', '13%', '13%', '13%', '12%'],
+          body: [
+            [
+              { text: 'Nature of Supplies', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Total Taxable value', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Integrated Tax', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Central Tax', bold: true, fillColor: '#F2F2F2' },
+              { text: 'State/UT Tax', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Cess', bold: true, fillColor: '#F2F2F2' },
+            ],
+            [
+              '(a) Outward taxable supplies (other than zero rated, nil rated and exempted)',
+              { text: fmt2(osup.txval), alignment: 'right' },
+              { text: fmt2(osup.iamt), alignment: 'right' },
+              { text: fmt2(osup.camt), alignment: 'right' },
+              { text: fmt2(osup.samt), alignment: 'right' },
+              { text: fmt2(osup.csamt), alignment: 'right' },
+            ],
+            [
+              '(b) Outward taxable supplies (zero rated)',
+              { text: fmt2(zero.txval), alignment: 'right' },
+              { text: fmt2(zero.iamt), alignment: 'right' },
+              { text: '-', alignment: 'center' },
+              { text: '-', alignment: 'center' },
+              { text: fmt2(zero.csamt), alignment: 'right' },
+            ],
+            [
+              '(c) Other outward supplies (Nil rated, exempted)',
+              { text: fmt2(nilEx.txval), alignment: 'right' },
+              { text: '-', alignment: 'center' },
+              { text: '-', alignment: 'center' },
+              { text: '-', alignment: 'center' },
+              { text: '-', alignment: 'center' },
+            ],
+            [
+              '(d) Inward supplies (liable to reverse charge)',
+              { text: fmt2(isupRev.txval), alignment: 'right' },
+              { text: fmt2(isupRev.iamt), alignment: 'right' },
+              { text: fmt2(isupRev.camt), alignment: 'right' },
+              { text: fmt2(isupRev.samt), alignment: 'right' },
+              { text: fmt2(isupRev.csamt), alignment: 'right' },
+            ],
+            [
+              '(e) Non-GST outward supplies',
+              { text: fmt2(nonGst.txval), alignment: 'right' },
+              { text: '-', alignment: 'center' },
+              { text: '-', alignment: 'center' },
+              { text: '-', alignment: 'center' },
+              { text: '-', alignment: 'center' },
+            ],
+          ],
+        },
+        layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+      },
+    ];
+
+    if (num(eco.txval) > 0 || num(ecoReg.txval) > 0) {
+      contents.push(
+        { text: '3.1.1 Details of supplies notified under section 9(5) of the CGST Act, 2017', style: 'subheader' },
+        {
+          style: 'tableExample',
+          table: {
+            widths: ['36%', '13%', '13%', '13%', '13%', '12%'],
+            body: [
+              [
+                { text: 'Nature of Supplies', bold: true, fillColor: '#F2F2F2' },
+                { text: 'Total Taxable value', bold: true, fillColor: '#F2F2F2' },
+                { text: 'Integrated Tax', bold: true, fillColor: '#F2F2F2' },
+                { text: 'Central Tax', bold: true, fillColor: '#F2F2F2' },
+                { text: 'State/UT Tax', bold: true, fillColor: '#F2F2F2' },
+                { text: 'Cess', bold: true, fillColor: '#F2F2F2' },
+              ],
+              [
+                '(i) Taxable supplies on which electronic commerce operator pays tax u/s 9(5)',
+                { text: fmt2(eco.txval), alignment: 'right' },
+                { text: fmt2(eco.iamt), alignment: 'right' },
+                { text: fmt2(eco.camt), alignment: 'right' },
+                { text: fmt2(eco.samt), alignment: 'right' },
+                { text: fmt2(eco.csamt), alignment: 'right' },
+              ],
+              [
+                '(ii) Taxable supplies made by registered person through electronic commerce operator',
+                { text: fmt2(ecoReg.txval), alignment: 'right' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+              ],
+            ],
+          },
+          layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+        }
+      );
+    }
+
+    contents.push(
+      { text: '3.2 Of the supplies shown in 3.1 (a) above, details of inter-State supplies made to unregistered persons, composition taxable persons and UIN holders', style: 'subheader' },
+      {
+        style: 'tableExample',
+        table: {
+          widths: ['56%', '22%', '22%'],
+          body: [
+            [
+              { text: 'Nature of Supplies', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Total Taxable value', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Integrated Tax', bold: true, fillColor: '#F2F2F2' },
+            ],
+            ['Supplies made to Unregistered Persons', { text: fmt2(unregTx), alignment: 'right' }, { text: fmt2(unregIgst), alignment: 'right' }],
+            ['Supplies made to Composition Taxable Persons', { text: fmt2(compTx), alignment: 'right' }, { text: fmt2(compIgst), alignment: 'right' }],
+            ['Supplies made to UIN holders', { text: fmt2(uinTx), alignment: 'right' }, { text: fmt2(uinIgst), alignment: 'right' }],
+          ],
+        },
+        layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+      },
+      { text: '4. Eligible ITC', style: 'subheader' },
+      {
+        style: 'tableExample',
+        table: {
+          widths: ['52%', '12%', '12%', '12%', '12%'],
+          body: isPortraitEra
+            ? [
+                [
+                  { text: 'Details', bold: true, fillColor: '#F2F2F2' },
+                  { text: 'Integrated Tax', bold: true, fillColor: '#F2F2F2' },
+                  { text: 'Central Tax', bold: true, fillColor: '#F2F2F2' },
+                  { text: 'State/UT Tax', bold: true, fillColor: '#F2F2F2' },
+                  { text: 'Cess', bold: true, fillColor: '#F2F2F2' },
+                ],
+                [{ text: '(A) ITC Available (whether in full or part)', bold: true }, '', '', '', ''],
+                ['(1) Import of goods', { text: fmt2(impg.iamt), alignment: 'right' }, { text: fmt2(impg.camt), alignment: 'right' }, { text: fmt2(impg.samt), alignment: 'right' }, { text: fmt2(impg.csamt), alignment: 'right' }],
+                ['(2) Import of services', { text: fmt2(imps.iamt), alignment: 'right' }, { text: fmt2(imps.camt), alignment: 'right' }, { text: fmt2(imps.samt), alignment: 'right' }, { text: fmt2(imps.csamt), alignment: 'right' }],
+                ['(3) Inward supplies liable to reverse charge (other than 1 & 2 above)', { text: fmt2(isrc.iamt), alignment: 'right' }, { text: fmt2(isrc.camt), alignment: 'right' }, { text: fmt2(isrc.samt), alignment: 'right' }, { text: fmt2(isrc.csamt), alignment: 'right' }],
+                ['(4) Inward supplies from ISD', { text: fmt2(isd.iamt), alignment: 'right' }, { text: fmt2(isd.camt), alignment: 'right' }, { text: fmt2(isd.samt), alignment: 'right' }, { text: fmt2(isd.csamt), alignment: 'right' }],
+                ['(5) All other ITC', { text: fmt2(othAvl.iamt), alignment: 'right' }, { text: fmt2(othAvl.camt), alignment: 'right' }, { text: fmt2(othAvl.samt), alignment: 'right' }, { text: fmt2(othAvl.csamt), alignment: 'right' }],
+                [{ text: '(B) ITC Reversed', bold: true }, '', '', '', ''],
+                [
+                  isSettlementEra
+                    ? '(1) As per rules 38, 42 & 43 of CGST Rules and section 17(5)'
+                    : '(1) As per rules 42 & 43 of CGST Rules',
+                  { text: fmt2(revRul.iamt), alignment: 'right' },
+                  { text: fmt2(revRul.camt), alignment: 'right' },
+                  { text: fmt2(revRul.samt), alignment: 'right' },
+                  { text: fmt2(revRul.csamt), alignment: 'right' },
+                ],
+                ['(2) Others', { text: fmt2(revOth.iamt), alignment: 'right' }, { text: fmt2(revOth.camt), alignment: 'right' }, { text: fmt2(revOth.samt), alignment: 'right' }, { text: fmt2(revOth.csamt), alignment: 'right' }],
+                [
+                  { text: '(C) Net ITC Available (A) - (B)', bold: true },
+                  { text: fmt2(netItc.iamt), alignment: 'right', bold: true },
+                  { text: fmt2(netItc.camt), alignment: 'right', bold: true },
+                  { text: fmt2(netItc.samt), alignment: 'right', bold: true },
+                  { text: fmt2(netItc.csamt), alignment: 'right', bold: true },
+                ],
+                [
+                  { text: isSettlementEra ? '(D) Other Details' : '(D) Ineligible ITC', bold: true },
+                  { text: fmt2(sumItc(itcElg.itc_inelg, 'iamt')), alignment: 'right' },
+                  { text: fmt2(sumItc(itcElg.itc_inelg, 'camt')), alignment: 'right' },
+                  { text: fmt2(sumItc(itcElg.itc_inelg, 'samt')), alignment: 'right' },
+                  { text: fmt2(sumItc(itcElg.itc_inelg, 'csamt')), alignment: 'right' },
+                ],
+                [
+                  isSettlementEra ? '(1) ITC reclaimed which was reversed under Table 4(B)(2) in earlier tax period' : '(1) As per section 17(5)',
+                  { text: fmt2(inelgRul.iamt), alignment: 'right' },
+                  { text: fmt2(inelgRul.camt), alignment: 'right' },
+                  { text: fmt2(inelgRul.samt), alignment: 'right' },
+                  { text: fmt2(inelgRul.csamt), alignment: 'right' },
+                ],
+                [
+                  isSettlementEra ? '(2) Ineligible ITC under section 16(4) & ITC restricted due to PoS rules' : '(2) Others',
+                  { text: fmt2(inelgOth.iamt), alignment: 'right' },
+                  { text: fmt2(inelgOth.camt), alignment: 'right' },
+                  { text: fmt2(inelgOth.samt), alignment: 'right' },
+                  { text: fmt2(inelgOth.csamt), alignment: 'right' },
+                ],
+              ]
+            : [
+                [
+                  { text: 'Details', bold: true, fillColor: '#F2F2F2' },
+                  { text: 'Integrated Tax', bold: true, fillColor: '#F2F2F2' },
+                  { text: 'Central Tax', bold: true, fillColor: '#F2F2F2' },
+                  { text: 'State/UT Tax', bold: true, fillColor: '#F2F2F2' },
+                  { text: 'Cess', bold: true, fillColor: '#F2F2F2' },
+                ],
+                ['(A) ITC Available', { text: fmt2(sumItc(itcElg.itc_avl, 'iamt')), alignment: 'right' }, { text: fmt2(sumItc(itcElg.itc_avl, 'camt')), alignment: 'right' }, { text: fmt2(sumItc(itcElg.itc_avl, 'samt')), alignment: 'right' }, { text: fmt2(sumItc(itcElg.itc_avl, 'csamt')), alignment: 'right' }],
+                ['(B) ITC Reversed', { text: fmt2(sumItc(itcElg.itc_rev, 'iamt')), alignment: 'right' }, { text: fmt2(sumItc(itcElg.itc_rev, 'camt')), alignment: 'right' }, { text: fmt2(sumItc(itcElg.itc_rev, 'samt')), alignment: 'right' }, { text: fmt2(sumItc(itcElg.itc_rev, 'csamt')), alignment: 'right' }],
+                ['(C) Net ITC Available (A) - (B)', { text: fmt2(netItc.iamt), alignment: 'right' }, { text: fmt2(netItc.camt), alignment: 'right' }, { text: fmt2(netItc.samt), alignment: 'right' }, { text: fmt2(netItc.csamt), alignment: 'right' }],
+                ['(D) Ineligible ITC', { text: fmt2(sumItc(itcElg.itc_inelg, 'iamt')), alignment: 'right' }, { text: fmt2(sumItc(itcElg.itc_inelg, 'camt')), alignment: 'right' }, { text: fmt2(sumItc(itcElg.itc_inelg, 'samt')), alignment: 'right' }, { text: fmt2(sumItc(itcElg.itc_inelg, 'csamt')), alignment: 'right' }],
+              ],
+        },
+        layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+      },
+      { text: '5. Values of exempt, nil-rated and non-GST inward supplies', style: 'subheader' },
+      {
+        style: 'tableExample',
+        table: {
+          widths: ['56%', '22%', '22%'],
+          body: [
+            [
+              { text: 'Nature of Supplies', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Inter-State supplies', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Intra-State supplies', bold: true, fillColor: '#F2F2F2' },
+            ],
+            ['From a supplier under composition scheme, Exempt and Nil rated supply', { text: fmt2(inw0.inter), alignment: 'right' }, { text: fmt2(inw0.intra), alignment: 'right' }],
+            ['Non-GST supply', { text: fmt2(inw1.inter), alignment: 'right' }, { text: fmt2(inw1.intra), alignment: 'right' }],
+          ],
+        },
+        layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+      },
+      { text: '5.1 Interest and Late fee', style: 'subheader' },
+      {
+        style: 'tableExample',
+        table: {
+          widths: ['44%', '14%', '14%', '14%', '14%'],
+          body: [
+            [
+              { text: 'Details', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Integrated Tax', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Central Tax', bold: true, fillColor: '#F2F2F2' },
+              { text: 'State/UT Tax', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Cess', bold: true, fillColor: '#F2F2F2' },
+            ],
+            ...(isSettlementEra
+              ? [
+                  [
+                    'System computed Interest',
+                    { text: num(sysIntObj.iamt) ? fmt2(sysIntObj.iamt) : '-', alignment: num(sysIntObj.iamt) ? 'right' : 'center' },
+                    { text: num(sysIntObj.camt) ? fmt2(sysIntObj.camt) : '-', alignment: num(sysIntObj.camt) ? 'right' : 'center' },
+                    { text: num(sysIntObj.samt) ? fmt2(sysIntObj.samt) : '-', alignment: num(sysIntObj.samt) ? 'right' : 'center' },
+                    { text: num(sysIntObj.csamt) ? fmt2(sysIntObj.csamt) : '-', alignment: num(sysIntObj.csamt) ? 'right' : 'center' },
+                  ],
+                ]
+              : []),
+            [
+              isSettlementEra ? 'Interest Paid' : 'Interest',
+              { text: fmt2(intr.iamt), alignment: 'right' },
+              { text: fmt2(intr.camt), alignment: 'right' },
+              { text: fmt2(intr.samt), alignment: 'right' },
+              { text: fmt2(intr.csamt), alignment: 'right' },
+            ],
+            [
+              'Late fee',
+              { text: '-', alignment: 'center' },
+              { text: fmt2(ltfee.camt), alignment: 'right' },
+              { text: fmt2(ltfee.samt), alignment: 'right' },
+              { text: '-', alignment: 'center' },
+            ],
+          ],
+        },
+        layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+      },
+      { text: '6.1 Payment of tax', style: 'subheader' },
+      table61
+    );
+
+    if (Array.isArray(r3b.liab_breakup) && r3b.liab_breakup.length > 0) {
+      const brkRows = [
+        [
+          { text: 'Period', bold: true, fillColor: '#F2F2F2' },
+          { text: 'Integrated Tax', bold: true, fillColor: '#F2F2F2' },
+          { text: 'Central Tax', bold: true, fillColor: '#F2F2F2' },
+          { text: 'State/UT Tax', bold: true, fillColor: '#F2F2F2' },
+          { text: 'Cess', bold: true, fillColor: '#F2F2F2' },
+        ],
+      ];
+      for (const b of r3b.liab_breakup) {
+        const bp = String(b.ret_period || '');
+        const bLabel = bp.length === 6 ? `${MONTH_NAMES[parseInt(bp.slice(0, 2), 10)] || bp.slice(0, 2)} ${bp.slice(2)}` : bp;
+        const l = b.liability || {};
+        brkRows.push([
+          bLabel,
+          { text: fmt2(l.iamt), alignment: 'right' },
+          { text: fmt2(l.camt), alignment: 'right' },
+          { text: fmt2(l.samt), alignment: 'right' },
+          { text: fmt2(l.csamt), alignment: 'right' },
+        ]);
+      }
+      contents.push(
+        { text: 'Breakup of tax liability declared (for interest computation)', style: 'subheader' },
+        {
+          style: 'tableExample',
+          table: { widths: ['20%', '20%', '20%', '20%', '20%'], body: brkRows },
+          layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+        }
+      );
+    }
+
+    if (isFiled) {
+      contents.push(
+        { text: 'Verification:', bold: true, fontSize: 9, margin: [0, 6, 0, 2] },
+        {
+          text: 'I hereby solemnly affirm and declare that the information given herein above is true and correct to the best of my knowledge and belief and nothing has been concealed therefrom.',
+          fontSize: 8.5,
+        },
+        {
+          marginTop: 8,
+          layout: 'noBorders',
+          table: {
+            widths: ['50%', '50%'],
+            body: [
+              [
+                { text: `Date: ${arnDt}`, fontSize: 8.5 },
+                {
+                  text: `Name of Authorized Signatory: ${authSig}
+Designation / Status: ${desig}`,
+                  fontSize: 8.5,
+                },
+              ],
+            ],
+          },
+        }
+      );
+    }
+
+    return {
+      pageSize: 'A4',
+      pageOrientation: isPortraitEra ? 'portrait' : 'landscape',
+      pageMargins: isPortraitEra ? [20, 32] : [30, 36],
+      watermark: { text: watermarkText, color: 'grey', opacity: 0.22, fontSize: isPortraitEra ? 110 : 80 },
+      content: contents,
+      styles: {
+        header: { fontSize: 15, bold: true, alignment: 'center', margin: [0, 0, 0, 4] },
+        subheader: { fillColor: '#FDE9D9', fontSize: 9, bold: true, margin: [0, 6, 0, 2] },
+        tableExample: { fontSize: 7.5, margin: [0, 2, 0, 8] },
+        centerAlign: { alignment: 'center', fontSize: 9 },
+      },
+    };
+  }
+
+  // -------------------- 3. PMT-06 CHALLAN RECEIPT PDF BUILDER --------------------
+  function reasonCodeToText(code) {
+    const c = String(code || '').toUpperCase();
+    if (c === 'AOP') return 'Any other payment';
+    if (c.startsWith('QRMP')) return 'Monthly payment for quarterly return';
+    return c || '-';
+  }
+
+  function formatChlnPeriod(prd) {
+    const s = String(prd || '');
+    if (s.length !== 6) return { fy: '-', month: s || '-' };
+    const mm = parseInt(s.slice(0, 2), 10) || 4;
+    const yyyy = parseInt(s.slice(2, 6), 10) || 2026;
+    const fyStart = mm >= 4 ? yyyy : yyyy - 1;
+    return {
+      fy: `${fyStart}-${String(fyStart + 1).slice(-2)}`,
+      month: `${MONTH_NAMES[mm] || mm} ${yyyy}`,
+    };
+  }
+
+  function formatPaymentMode(mod, subMod, bankName) {
+    const m = String(mod || '').toUpperCase();
+    const s = String(subMod || '').toUpperCase();
+    const b = bankName || '-';
+    if (m === 'EPY') {
+      if (s === 'UP') return `e-Payment (UPI) - ${b}`;
+      if (s === 'CC') return `e-Payment (Credit Card) - ${b}`;
+      if (s === 'DC') return `e-Payment (Debit Card) - ${b}`;
+      return `e-Payment (Net Banking) - ${b}`;
+    }
+    if (m === 'NER') return `NEFT/RTGS - ${b}`;
+    if (m === 'OTC') return `Over The Counter (${s || 'Cash/Cheque'}) - ${b}`;
+    return `${mod || '-'} - ${b}`;
+  }
+
+  function buildChallanReceiptPdfDocDef(a) {
+    const sgstLabel = String(a.ut || '').toUpperCase() === 'Y' ? 'UTGST(0007)' : 'SGST(0006)';
+    const subTax = num(a.cess_tax_amt) + num(a.cgst_tax_amt) + num(a.igst_tax_amt);
+    const subInt = num(a.cess_int_amt) + num(a.cgst_int_amt) + num(a.igst_int_amt);
+    const subPen = num(a.cess_pen_amt) + num(a.cgst_pen_amt) + num(a.igst_pen_amt);
+    const subFee = num(a.cess_fee_amt) + num(a.cgst_fee_amt) + num(a.igst_fee_amt);
+    const subOth = num(a.cess_oth_amt) + num(a.cgst_oth_amt) + num(a.igst_oth_amt);
+    const subTot = num(a.cess_tot_amt) + num(a.cgst_tot_amt) + num(a.igst_tot_amt);
+
+    const dash = (v) => (num(v) > 0 ? String(v) : '-');
+    const rsn = String(a.chln_rsn || '').toUpperCase();
+    const prdMeta = formatChlnPeriod(a.chln_prd);
+
+    const content = [
+      {
+        style: 'demoTable',
+        table: {
+          widths: ['*'],
+          body: [
+            [{ text: 'GOODS AND SERVICES TAX
+PAYMENT RECEIPT', alignment: 'center', bold: true, fontSize: 11, color: '#000' }],
+            [
+              {
+                layout: 'noBorders',
+                table: {
+                  widths: ['*', '*', '*', '28%'],
+                  body: [
+                    [
+                      { text: ['CPIN: ', { text: String(a.cpin || '-'), bold: true, color: '#000' }] },
+                      { text: ['Deposit Date: ', { text: String(a.pymnt_dt || a.payment_dt || '-'), bold: true, color: '#000' }] },
+                      { text: ['Deposit Time: ', { text: String(a.pymnt_tmstmp || a.payment_tim || '-'), bold: true, color: '#000' }] },
+                      { text: ['e-Scroll: ', { text: String(a.eScroll || 'NA'), bold: true, fontSize: 7.5, color: '#000' }] },
+                    ],
+                  ],
+                },
+              },
+            ],
+            [{ text: 'Payment Particulars', bold: true, color: '#000', fillColor: '#F1F5F9' }],
+            [
+              {
+                layout: 'noBorders',
+                table: {
+                  widths: ['*', '*', '*'],
+                  body: [
+                    [
+                      { text: ['CIN: ', { text: String(a.cin || '-'), bold: true, color: '#000' }] },
+                      { text: ['Name of Bank: ', { text: String(a.bank_nam || '-'), bold: true, color: '#000' }] },
+                      { text: ['BRN: ', { text: String(a.brn_num || '-'), bold: true, color: '#000' }] },
+                    ],
+                  ],
+                },
+              },
+            ],
+            [{ text: 'Details of Taxpayer', bold: true, color: '#000', fillColor: '#F1F5F9' }],
+            [
+              {
+                layout: 'noBorders',
+                table: {
+                  widths: ['*', '*', '*'],
+                  body: [
+                    [
+                      { text: ['GSTIN: ', { text: String(a.gstin || '-'), bold: true, color: '#000' }] },
+                      { text: ['E-mail Id: ', { text: String(a.email_id || '-'), bold: true, color: '#000' }] },
+                      { text: ['Mobile No.: ', { text: String(a.mobile_num || '-'), bold: true, color: '#000' }] },
+                    ],
+                    [
+                      { text: ['Name: ', { text: String(a.reg_nam || '-'), bold: true, color: '#000' }] },
+                      { text: ['Address: ', { text: String(a.address || '-'), bold: true, color: '#000' }], colSpan: 2 },
+                      '',
+                    ],
+                  ],
+                },
+              },
+            ],
+          ],
+        },
+        layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4 },
+      },
+    ];
+
+    if (rsn && (rsn.startsWith('QRMP') || rsn === 'AOP')) {
+      content.push({
+        style: 'demoTable',
+        marginTop: 6,
+        table: {
+          widths: ['*'],
+          body: [
+            [{ text: 'Reason For Challan', alignment: 'center', bold: true, color: '#000', fillColor: '#F1F5F9' }],
+            [
+              {
+                layout: 'noBorders',
+                table: {
+                  widths: ['*', '*', '*'],
+                  body: [
+                    rsn.startsWith('QRMP')
+                      ? [
+                          { text: ['Reason: ', { text: reasonCodeToText(rsn), bold: true, color: '#000' }] },
+                          { text: ['Financial Year: ', { text: prdMeta.fy, bold: true, color: '#000' }] },
+                          { text: ['Period: ', { text: prdMeta.month, bold: true, color: '#000' }] },
+                        ]
+                      : [{ text: ['Reason: ', { text: reasonCodeToText(rsn), bold: true, color: '#000' }] }, '', ''],
+                  ],
+                },
+              },
+            ],
+          ],
+        },
+        layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4 },
+      });
+    }
+
+    content.push({
+      style: 'demoTable',
+      marginTop: 6,
+      table: {
+        widths: ['16%', '14%', '11%', '11%', '11%', '11%', '11%', '15%'],
+        body: [
+          [{ text: 'Details of Deposit (All Amounts in Rs.)', colSpan: 8, alignment: 'center', bold: true, color: '#000', fillColor: '#F1F5F9' }, {}, {}, {}, {}, {}, {}, {}],
+          [
+            { text: 'Government', bold: true, alignment: 'center', color: '#000' },
+            { text: 'Major Head', bold: true, alignment: 'center', color: '#000' },
+            { text: 'Tax', bold: true, alignment: 'center', color: '#000' },
+            { text: 'Interest', bold: true, alignment: 'center', color: '#000' },
+            { text: 'Penalty', bold: true, alignment: 'center', color: '#000' },
+            { text: 'Fee', bold: true, alignment: 'center', color: '#000' },
+            { text: 'Others', bold: true, alignment: 'center', color: '#000' },
+            { text: 'Total', bold: true, alignment: 'center', color: '#000' },
+          ],
+          [
+            { text: '
+Government
+of India', rowSpan: 4, alignment: 'center', color: '#000' },
+            { text: 'CGST(0005)', color: '#000' },
+            { text: dash(a.cgst_tax_amt), alignment: 'right' },
+            { text: dash(a.cgst_int_amt), alignment: 'right' },
+            { text: dash(a.cgst_pen_amt), alignment: 'right' },
+            { text: dash(a.cgst_fee_amt), alignment: 'right' },
+            { text: dash(a.cgst_oth_amt), alignment: 'right' },
+            { text: dash(a.cgst_tot_amt), alignment: 'right', bold: true, color: '#000' },
+          ],
+          [
+            '',
+            { text: 'IGST(0008)', color: '#000' },
+            { text: dash(a.igst_tax_amt), alignment: 'right' },
+            { text: dash(a.igst_int_amt), alignment: 'right' },
+            { text: dash(a.igst_pen_amt), alignment: 'right' },
+            { text: dash(a.igst_fee_amt), alignment: 'right' },
+            { text: dash(a.igst_oth_amt), alignment: 'right' },
+            { text: dash(a.igst_tot_amt), alignment: 'right', bold: true, color: '#000' },
+          ],
+          [
+            '',
+            { text: 'CESS(0009)', color: '#000' },
+            { text: dash(a.cess_tax_amt), alignment: 'right' },
+            { text: dash(a.cess_int_amt), alignment: 'right' },
+            { text: dash(a.cess_pen_amt), alignment: 'right' },
+            { text: dash(a.cess_fee_amt), alignment: 'right' },
+            { text: dash(a.cess_oth_amt), alignment: 'right' },
+            { text: dash(a.cess_tot_amt), alignment: 'right', bold: true, color: '#000' },
+          ],
+          [
+            '',
+            { text: 'Sub-Total', bold: true, color: '#000' },
+            { text: String(subTax), alignment: 'right', bold: true },
+            { text: String(subInt), alignment: 'right', bold: true },
+            { text: String(subPen), alignment: 'right', bold: true },
+            { text: String(subFee), alignment: 'right', bold: true },
+            { text: String(subOth), alignment: 'right', bold: true },
+            { text: String(subTot), alignment: 'right', bold: true, color: '#000' },
+          ],
+          [
+            { text: String(a.stNam || `State (${a.sgst_state_cd || a.state_cd || '-'})`), color: '#000' },
+            { text: sgstLabel, color: '#000' },
+            { text: dash(a.sgst_tax_amt), alignment: 'right' },
+            { text: dash(a.sgst_int_amt), alignment: 'right' },
+            { text: dash(a.sgst_pen_amt), alignment: 'right' },
+            { text: dash(a.sgst_fee_amt), alignment: 'right' },
+            { text: dash(a.sgst_oth_amt), alignment: 'right' },
+            { text: dash(a.sgst_tot_amt), alignment: 'right', bold: true, color: '#000' },
+          ],
+          [
+            { text: 'Total Amount', colSpan: 2, bold: true, color: '#000' },
+            '',
+            { text: String(a.total_amt ?? '-'), colSpan: 6, alignment: 'right', bold: true, color: '#000' },
+            '',
+            '',
+            '',
+            '',
+            '',
+          ],
+          [
+            { text: 'Total Amount (in words)', colSpan: 2, bold: true, color: '#000' },
+            '',
+            { text: String(a.total_amt_word || '-'), colSpan: 6, alignment: 'right', bold: true, color: '#000' },
+            '',
+            '',
+            '',
+            '',
+            '',
+          ],
+          [
+            {
+              text: `Mode of Payment: ${formatPaymentMode(a.payment_mod, a.sub_pay_mod, a.bank_nam)}`,
+              colSpan: 8,
+              bold: true,
+              color: '#000',
+            },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+          ],
+          [
+            {
+              text: "Notes:
+1. Status of the transaction can be tracked under 'Track Payment Status' at GST website.
+2. Payment status will be set as 'Paid' for this transaction.
+3. This is a system generated receipt.",
+              colSpan: 8,
+              fontSize: 8,
+            },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+          ],
+        ],
+      },
+      layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4 },
+    });
+
+    return {
+      pageSize: 'LETTER',
+      pageOrientation: 'portrait',
+      pageMargins: [32, 42, 32, 42],
+      content,
+      styles: {
+        demoTable: { color: '#334155', fontSize: 9 },
+      },
+    };
+  }
+
+  // -------------------- 4. ELECTRONIC LEDGER & TURNOVER STATEMENT PDF --------------------
+  function buildLedgerStatementPdfDocDef(tp, authSnap, fyLabel) {
+    const l = (authSnap && authSnap.ledger) || {};
+    const content = [
+      { text: 'GST ELECTRONIC LEDGER & TURNOVER STATEMENT', style: 'header' },
+      {
+        marginTop: 8,
+        table: {
+          widths: ['30%', '70%'],
+          body: [
+            [{ text: 'GSTIN', bold: true, fillColor: '#F1F5F9' }, tp.gstin],
+            [{ text: 'Legal / Trade Name', bold: true, fillColor: '#F1F5F9' }, tp.legalName || tp.tradeName || '-'],
+            [{ text: 'Financial Year', bold: true, fillColor: '#F1F5F9' }, `FY ${fyLabel}`],
+            [{ text: 'Generated On', bold: true, fillColor: '#F1F5F9' }, new Date().toLocaleString('en-IN')],
+          ],
+        },
+        layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4 },
+      },
+      { text: 'Electronic Cash & Credit Ledger Balances (₹)', style: 'subheader' },
+      {
+        table: {
+          widths: ['28%', '18%', '18%', '18%', '18%'],
+          body: [
+            [
+              { text: 'Ledger Account', bold: true, fillColor: '#002060', color: '#fff' },
+              { text: 'IGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+              { text: 'CGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+              { text: 'SGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+              { text: 'Cess (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+            ],
+            ['Electronic Cash Ledger', { text: fmt2(l.igst_cash_bal), alignment: 'right' }, { text: fmt2(l.cgst_cash_bal), alignment: 'right' }, { text: fmt2(l.sgst_cash_bal), alignment: 'right' }, { text: fmt2(l.cess_cash_bal), alignment: 'right' }],
+            ['Electronic Credit (ITC) Ledger', { text: fmt2(l.igst_itc_bal), alignment: 'right' }, { text: fmt2(l.cgst_itc_bal), alignment: 'right' }, { text: fmt2(l.sgst_itc_bal), alignment: 'right' }, { text: fmt2(l.cess_itc_bal), alignment: 'right' }],
+            ['RCM Liability / Credit', { text: fmt2(l.igst_rcm_bal), alignment: 'right' }, { text: fmt2(l.cgst_rcm_bal), alignment: 'right' }, { text: fmt2(l.sgst_rcm_bal), alignment: 'right' }, { text: fmt2(l.cess_rcm_bal), alignment: 'right' }],
+          ],
+        },
+        layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4 },
+      },
+    ];
+
+    return {
+      pageSize: 'A4',
+      pageOrientation: 'portrait',
+      pageMargins: [32, 40, 32, 40],
+      content,
+      styles: {
+        header: { fontSize: 13, bold: true, alignment: 'center' },
+        subheader: { fontSize: 10, bold: true, margin: [0, 12, 0, 5] },
+      },
+    };
+  }
+
+  global.GSTPremiumPdf = {
+    ensurePdfMakeLoaded,
+    renderDocDefToBase64,
+    buildGstr1PdfDocDef,
+    buildGstr3bPdfDocDef,
+    buildChallanReceiptPdfDocDef,
+    buildLedgerStatementPdfDocDef,
+  };
+})(window);

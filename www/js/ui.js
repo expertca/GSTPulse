@@ -283,7 +283,7 @@
 
                   if (item.state === 'FILED') {
                     return `
-                      <div class="ret-pill filed">
+                      <div class="ret-pill status-filed">
                         <span class="ret-pill-left">${esc(shortCode)}${qTag}</span>
                         <span class="ret-pill-right">${ICONS.checkCircle} ${esc(item.dof || 'Filed')}</span>
                       </div>
@@ -291,7 +291,7 @@
                   }
                   if (item.state === 'OVERDUE') {
                     return `
-                      <div class="ret-pill overdue">
+                      <div class="ret-pill status-overdue">
                         <span class="ret-pill-left">${esc(shortCode)}${qTag}</span>
                         <span class="ret-pill-right">${ICONS.alert} ${esc(GSTEngine.formatShortDate(item.dueDate))}</span>
                       </div>
@@ -299,14 +299,22 @@
                   }
                   if (item.state === 'PENDING') {
                     return `
-                      <div class="ret-pill pending">
+                      <div class="ret-pill status-pending">
                         <span class="ret-pill-left">${esc(shortCode)}${qTag}</span>
                         <span class="ret-pill-right">${ICONS.clock} ${esc(GSTEngine.formatShortDate(item.dueDate))}</span>
                       </div>
                     `;
                   }
+                  if (item.state === 'NOT_DUE') {
+                    return `
+                      <div class="ret-pill status-notdue">
+                        <span class="ret-pill-left">${esc(shortCode)}${qTag}</span>
+                        <span class="ret-pill-right">${ICONS.clock} ${esc(item.dueDate ? GSTEngine.formatShortDate(item.dueDate) : 'Not Due')}</span>
+                      </div>
+                    `;
+                  }
                   return `
-                    <div class="ret-pill na">
+                    <div class="ret-pill status-na">
                       <span class="ret-pill-left">${esc(shortCode)}</span>
                       <span class="ret-pill-right">${esc(item.reason || 'N/A')}</span>
                     </div>
@@ -731,6 +739,27 @@
 
         <section class="settings-group">
           <h3 class="settings-title">
+            <span>GSTPulse Pro (V2)</span>
+            ${
+              ctx.proLicense && ctx.proLicense.active
+                ? `<span class="pro-badge">PRO · ${esc(ctx.proLicense.name)}</span>`
+                : `<span class="type-badge type-regular">Free Edition</span>`
+            }
+          </h3>
+          <div style="font-size:12px; color:var(--text-secondary); margin-bottom:10px; line-height:1.45">
+            ${
+              ctx.proLicense && ctx.proLicense.active
+                ? `Unlocked through <strong>FY ${esc(GSTPremiumLicense.formatFyLabel(ctx.proLicense.maxFy))}</strong> and all prior FYs on Device <span class="mono">${esc(ctx.proLicense.fingerprint)}</span>.`
+                : `Unlock single &amp; multi-period GSTR-1 / GSTR-3B PDF downloads, ZIP sharing via WhatsApp/Email, Return Summaries, Ledger Statements, and PMT-06 Challan Receipts.`
+            }
+          </div>
+          <button type="button" class="btn btn-lg btn-primary btn-full" data-action="open-pro-activation">
+            ${ICONS.key} ${ctx.proLicense && ctx.proLicense.active ? 'Manage / Renew Pro License' : 'Activate GSTPulse Pro'}
+          </button>
+        </section>
+
+        <section class="settings-group">
+          <h3 class="settings-title">
             <span>Appearance &amp; Layout</span>
           </h3>
 
@@ -881,10 +910,15 @@
               <button type="button" class="btn btn-lg" data-action="export-backup">${ICONS.download} Export JSON</button>
               <button type="button" class="btn btn-lg" data-action="trigger-import">${ICONS.upload} Restore JSON</button>
             </div>
+            <button type="button" class="btn btn-lg btn-full" data-action="configure-vault-pin">${ICONS.lock} ${settings.vaultPinConfigured ? 'Update Backup Vault Passphrase (Active)' : 'Set Backup Vault Passphrase (Reinstall Passwords)'}</button>
             <button type="button" class="btn btn-lg btn-danger btn-full" data-action="clear-all">${ICONS.trash} Clear All Local Data</button>
           </div>
           <div style="font-size:11px; color:var(--text-muted); margin-top:8px">
-            Portal passwords stay encrypted in Android Keystore and are excluded from backups.
+            ${
+              settings.vaultPinConfigured
+                ? 'Backup Vault Passphrase is active: portal passwords are encrypted with AES-256-GCM inside your backups so they restore after reinstall.'
+                : 'Set a Backup Vault Passphrase above to include encrypted portal passwords in backups for reinstall recovery.'
+            }
           </div>
           <input type="file" id="import-json-input" accept="application/json,.json" class="hidden" />
         </section>

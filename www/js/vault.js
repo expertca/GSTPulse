@@ -270,6 +270,95 @@
     return { found: true, json: raw, folderName, lastModified };
   }
 
+  const VAULT_PASSPHRASE_KEY = 'gst_vault_backup_pin';
+
+  async function saveVaultPassphrase(pin) {
+    if (!pin) {
+      await removeRawSecret(VAULT_PASSPHRASE_KEY);
+      return true;
+    }
+    return saveRawSecret(VAULT_PASSPHRASE_KEY, String(pin));
+  }
+
+  async function getVaultPassphrase() {
+    return getRawSecret(VAULT_PASSPHRASE_KEY);
+  }
+
+  async function encryptWithPassphrase(plainText, passphrase) {
+    const plugin = getVaultPlugin();
+    if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.encryptWithPassphrase === 'function') {
+      const res = await plugin.encryptWithPassphrase({ plainText: String(plainText), passphrase: String(passphrase) });
+      return res && res.blob ? String(res.blob) : '';
+    }
+    // WebCrypto PBKDF2 + AES-GCM fallback for browser dev
+    const enc = new TextEncoder();
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const keyMat = await crypto.subtle.importKey('raw', enc.encode(String(passphrase)), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: 65536, hash: 'SHA-256' },
+      keyMat,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt']
+    );
+    const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(String(plainText)));
+    const toB64 = (u8) => btoa(String.fromCharCode(...u8));
+    return `${toB64(salt)}:${toB64(iv)}:${toB64(new Uint8Array(cipherBuf))}`;
+  }
+
+  async function decryptWithPassphrase(blob, passphrase) {
+    const plugin = getVaultPlugin();
+    if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.decryptWithPassphrase === 'function') {
+      const res = await plugin.decryptWithPassphrase({ blob: String(blob), passphrase: String(passphrase) });
+      return res && res.plainText ? String(res.plainText) : '';
+    }
+    const parts = String(blob || '').split(':');
+    if (parts.length !== 3) throw new Error('Malformed vault blob');
+    const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+    const salt = fromB64(parts[0]);
+    const iv = fromB64(parts[1]);
+    const cipherBytes = fromB64(parts[2]);
+    const enc = new TextEncoder();
+    const keyMat = await crypto.subtle.importKey('raw', enc.encode(String(passphrase)), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: 65536, hash: 'SHA-256' },
+      keyMat,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt']
+    );
+    const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, cipherBytes);
+    return new TextDecoder().decode(plainBuf);
+  }
+
+  async function exportEncryptedVaultBlob(gstinList) {
+    const pin = await getVaultPassphrase();
+    if (!pin) return '';
+    const map = {};
+    for (const g of gstinList || []) {
+      const pwd = await getPassword(g);
+      if (pwd) map[String(g).toUpperCase()] = pwd;
+    }
+    if (Object.keys(map).length === 0) return '';
+    return encryptWithPassphrase(JSON.stringify(map), pin);
+  }
+
+  async function importEncryptedVaultBlob(blob, passphrase) {
+    if (!blob) return 0;
+    const plain = await decryptWithPassphrase(blob, passphrase);
+    const map = JSON.parse(plain);
+    let count = 0;
+    for (const [gstin, pwd] of Object.entries(map || {})) {
+      if (gstin && pwd) {
+        await savePassword(gstin, String(pwd));
+        count++;
+      }
+    }
+    await saveVaultPassphrase(passphrase);
+    return count;
+  }
+
   global.GSTVault = {
     authenticateUser,
     savePassword,
@@ -285,5 +374,9 @@
     getPhoneBackupStatus,
     writePhoneBackup,
     readPhoneBackup,
+    saveVaultPassphrase,
+    getVaultPassphrase,
+    exportEncryptedVaultBlob,
+    importEncryptedVaultBlob,
   };
 })(window);
