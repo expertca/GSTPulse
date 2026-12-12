@@ -2521,10 +2521,20 @@ button:disabled {
 
 /* Collapsible Tracker Search + Sort + Filter Strip */
 .tracker-controls-collapse {
-  max-height: 110px;
+  max-height: 115px;
   overflow: hidden;
   opacity: 1;
   transition: max-height 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, margin 0.2s ease;
+}
+
+.tracker-controls-collapse.pinned {
+  position: sticky;
+  top: calc(var(--safe-top) + 112px);
+  z-index: 19;
+  background: var(--bg);
+  padding-top: 6px;
+  padding-bottom: 4px;
+  margin-top: -6px;
 }
 
 .tracker-controls-collapse.tucked {
@@ -2680,10 +2690,10 @@ button:disabled {
   cursor: pointer;
 }
 
-/* 4-Tab Client Detail Bar */
-.client-tabs-4 {
+/* 3-Tab Client Detail Bar (Top of Client View) */
+.client-tabs-3 {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 4px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);

@@ -484,10 +484,15 @@
         if (autoHideCard) autoHideCard.classList.toggle('checked', val);
         await GSTDB.saveSetting('autoHideFilters', val);
         AppState.settings.autoHideFilters = val;
+        const wrap = document.getElementById('tracker-controls-collapse');
         if (!val) {
           AppState.trackerControlsTucked = false;
-          const wrap = document.getElementById('tracker-controls-collapse');
-          if (wrap) wrap.classList.remove('tucked');
+          if (wrap) {
+            wrap.classList.remove('tucked');
+            wrap.classList.add('pinned');
+          }
+        } else if (wrap) {
+          wrap.classList.remove('pinned');
         }
         GSTUI.toast(val ? 'Filters auto-hide on scroll.' : 'Filters pinned.', 'info', 1400);
       };
@@ -1450,7 +1455,7 @@
     return digits;
   }
 
-  function buildClientReturnsRowsHtml(returns, fyLabel) {
+  function buildClientReturnsRowsHtml(returns, fyLabel, cachedKeysSet) {
     if (!returns || returns.length === 0) {
       return `<tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:16px">No returns cached for FY ${GSTUI.esc(fyLabel)}. Tap Sync above.</td></tr>`;
     }
@@ -1458,12 +1463,13 @@
       .map((r, idx) => {
         const isFiled = String(r.status || '').toLowerCase() === 'filed';
         const rtype = String(r.returnType || '').toUpperCase();
-        const isComingSoon = rtype === 'CMP08' || rtype === 'GSTR7';
+        const isSupported = global.GSTPremiumUI ? GSTPremiumUI.isSupportedPdfReturn(rtype) : (rtype === 'GSTR1' || rtype === 'GSTR3B');
+        const isOfflineCached = Boolean(cachedKeysSet && cachedKeysSet.has(`${rtype}_${String(r.periodKey || '').toUpperCase()}`));
         const dateCol = isFiled ? (r.dof || '—') : r.dueDate ? `Due ${GSTEngine.formatShortDate(r.dueDate)}` : '—';
 
         let actionHtml = `<span style="color:var(--amber); font-weight:700">${GSTUI.esc(r.status)}</span>`;
         if (isFiled) {
-          if (isComingSoon) {
+          if (!isSupported) {
             actionHtml = `
               <div style="display:flex; flex-direction:column; align-items:flex-end; gap:2px">
                 <span style="color:var(--emerald); font-weight:700">Filed</span>
@@ -1474,7 +1480,7 @@
             actionHtml = `
               <div style="display:flex; align-items:center; justify-content:flex-end; gap:4px">
                 <button type="button" class="copy-pill" data-cd-ret-sum="${idx}" title="View Return Summary" style="padding:2px 6px; font-size:10px">View</button>
-                <button type="button" class="copy-pill" data-cd-ret-pdf="${idx}" data-share="0" title="Download PDF" style="padding:2px 6px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">PDF</button>
+                <button type="button" class="copy-pill" data-cd-ret-pdf="${idx}" data-share="0" title="Open PDF" style="padding:2px 6px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">PDF</button>
                 <button type="button" class="copy-pill" data-cd-ret-pdf="${idx}" data-share="1" title="Share PDF" style="padding:2px 6px; font-size:10px">${GSTUI.ICONS.upload}</button>
               </div>
             `;
@@ -1484,7 +1490,10 @@
         return `
           <tr>
             <td>
-              <strong>${GSTUI.esc(r.returnType)}</strong>
+              <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap">
+                <strong>${GSTUI.esc(r.returnType)}</strong>
+                ${isOfflineCached ? '<span class="type-badge type-einvoice" style="font-size:9px; padding:1px 4px">Offline</span>' : ''}
+              </div>
               ${r.arn ? `<div class="mono" style="font-size:10px; color:var(--text-muted)">${GSTUI.esc(r.arn)}</div>` : ''}
             </td>
             <td>${GSTUI.esc(r.taxp || r.periodKey)}</td>
@@ -1496,61 +1505,19 @@
       .join('');
   }
 
-  function buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel) {
+  function buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel, hasCashStmt, hasCreditStmt) {
     const fyTurnover =
       (authSnap && authSnap.turnoverByFy && authSnap.turnoverByFy[selectedFy]) ||
       (authSnap && authSnap.turnover) ||
       null;
 
-    let ledgerSectionHtml = '';
-    if (authSnap && authSnap.ledger) {
-      const l = authSnap.ledger;
-      ledgerSectionHtml = `
-        <div class="auth-card">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px">
-            <span style="font-weight:700; font-size:12.5px">Electronic Cash &amp; ITC Ledger</span>
-            <button type="button" class="btn btn-sm" id="cd-ledger-pdf-btn" style="height:28px; padding:0 9px; font-size:11px">
-              ${GSTUI.ICONS.download} Statement PDF
-            </button>
-          </div>
-          <table class="ledger-table tabular">
-            <thead>
-              <tr><th>Ledger</th><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th></tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Cash</td>
-                <td>${GSTUI.formatINR(l.igst_cash_bal)}</td>
-                <td>${GSTUI.formatINR(l.cgst_cash_bal)}</td>
-                <td>${GSTUI.formatINR(l.sgst_cash_bal)}</td>
-                <td>${GSTUI.formatINR(l.cess_cash_bal)}</td>
-              </tr>
-              <tr>
-                <td>ITC Credit</td>
-                <td>${GSTUI.formatINR(l.igst_itc_bal)}</td>
-                <td>${GSTUI.formatINR(l.cgst_itc_bal)}</td>
-                <td>${GSTUI.formatINR(l.sgst_itc_bal)}</td>
-                <td>${GSTUI.formatINR(l.cess_itc_bal)}</td>
-              </tr>
-              <tr>
-                <td>RCM</td>
-                <td>${GSTUI.formatINR(l.igst_rcm_bal)}</td>
-                <td>${GSTUI.formatINR(l.cgst_rcm_bal)}</td>
-                <td>${GSTUI.formatINR(l.sgst_rcm_bal)}</td>
-                <td>${GSTUI.formatINR(l.cess_rcm_bal)}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      `;
-    }
-
+    // 1. Annual / Aggregate Turnover (View Only — No PDF)
     let turnoverSectionHtml = '';
     if (fyTurnover && Array.isArray(fyTurnover.aggTurnoverInfoList) && fyTurnover.aggTurnoverInfoList[0]) {
       const t = fyTurnover.aggTurnoverInfoList[0];
       turnoverSectionHtml = `
         <div class="auth-card">
-          <div style="font-weight:700; font-size:12.5px; margin-bottom:6px">Aggregate Turnover (${GSTUI.esc(fyTurnover.finYear || `FY ${fyLabel}`)})</div>
+          <div style="font-weight:700; font-size:12.5px; margin-bottom:6px">Annual Turnover (${GSTUI.esc(fyTurnover.finYear || `FY ${fyLabel}`)})</div>
           <div class="detail-kv" style="margin-bottom:0">
             <div class="kv-card" style="background:#fff">
               <div class="kv-label">GSTIN System TO</div>
@@ -1565,30 +1532,107 @@
       `;
     }
 
-    if (ledgerSectionHtml || turnoverSectionHtml) {
-      return `${ledgerSectionHtml}${turnoverSectionHtml}`;
-    }
-    return `
-      <div class="empty-state" style="padding:20px 14px">
-        <h3>No Ledger or Turnover Cached</h3>
-        <p>Sign in via Portal Login to pull live Cash/ITC Ledger balances and Aggregate Turnover for FY ${GSTUI.esc(fyLabel)}.</p>
+    // 2. Electronic Cash Ledger (Balance FREE + Statement PRO)
+    const cashBal = (authSnap && authSnap.cashBalance) || null;
+    const legacyL = (authSnap && authSnap.ledger) || {};
+    const cashHtml = `
+      <div class="auth-card">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px">
+          <span style="font-weight:700; font-size:12.5px">Electronic Cash Ledger</span>
+          <button type="button" class="btn btn-sm" id="cd-cash-stmt-btn" style="height:27px; padding:0 9px; font-size:11px">
+            ${hasCashStmt ? 'View Statement' : 'Statement (PRO)'}
+          </button>
+        </div>
+        ${
+          cashBal
+            ? `<table class="ledger-table tabular">
+                <thead><tr><th>Head</th><th>Tax</th><th>Interest</th><th>Fee/Pen</th><th>Total</th></tr></thead>
+                <tbody>
+                  <tr><td>IGST</td><td>${GSTUI.formatINR(cashBal.igst && cashBal.igst.tx)}</td><td>${GSTUI.formatINR(cashBal.igst && cashBal.igst.intr)}</td><td>${GSTUI.formatINR((cashBal.igst && cashBal.igst.fee || 0) + (cashBal.igst && cashBal.igst.pen || 0))}</td><td><strong>${GSTUI.formatINR(cashBal.igst && cashBal.igst.tot)}</strong></td></tr>
+                  <tr><td>CGST</td><td>${GSTUI.formatINR(cashBal.cgst && cashBal.cgst.tx)}</td><td>${GSTUI.formatINR(cashBal.cgst && cashBal.cgst.intr)}</td><td>${GSTUI.formatINR((cashBal.cgst && cashBal.cgst.fee || 0) + (cashBal.cgst && cashBal.cgst.pen || 0))}</td><td><strong>${GSTUI.formatINR(cashBal.cgst && cashBal.cgst.tot)}</strong></td></tr>
+                  <tr><td>SGST</td><td>${GSTUI.formatINR(cashBal.sgst && cashBal.sgst.tx)}</td><td>${GSTUI.formatINR(cashBal.sgst && cashBal.sgst.intr)}</td><td>${GSTUI.formatINR((cashBal.sgst && cashBal.sgst.fee || 0) + (cashBal.sgst && cashBal.sgst.pen || 0))}</td><td><strong>${GSTUI.formatINR(cashBal.sgst && cashBal.sgst.tot)}</strong></td></tr>
+                  <tr><td>Cess</td><td>${GSTUI.formatINR(cashBal.cess && cashBal.cess.tx)}</td><td>${GSTUI.formatINR(cashBal.cess && cashBal.cess.intr)}</td><td>${GSTUI.formatINR((cashBal.cess && cashBal.cess.fee || 0) + (cashBal.cess && cashBal.cess.pen || 0))}</td><td><strong>${GSTUI.formatINR(cashBal.cess && cashBal.cess.tot)}</strong></td></tr>
+                </tbody>
+              </table>`
+            : `<table class="ledger-table tabular">
+                <thead><tr><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td>${GSTUI.formatINR(legacyL.igst_cash_bal || 0)}</td>
+                    <td>${GSTUI.formatINR(legacyL.cgst_cash_bal || 0)}</td>
+                    <td>${GSTUI.formatINR(legacyL.sgst_cash_bal || 0)}</td>
+                    <td>${GSTUI.formatINR(legacyL.cess_cash_bal || 0)}</td>
+                  </tr>
+                </tbody>
+              </table>`
+        }
       </div>
     `;
+
+    // 3. Electronic Credit (ITC) Ledger (Balance FREE + Statement PRO)
+    const itcBal = (authSnap && authSnap.itcBalance) || null;
+    const creditHtml = `
+      <div class="auth-card">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px">
+          <span style="font-weight:700; font-size:12.5px">Electronic Credit (ITC) Ledger</span>
+          <button type="button" class="btn btn-sm" id="cd-credit-stmt-btn" style="height:27px; padding:0 9px; font-size:11px">
+            ${hasCreditStmt ? 'View Statement' : 'Statement (PRO)'}
+          </button>
+        </div>
+        <table class="ledger-table tabular">
+          <thead><tr><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th><th>Total</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>${GSTUI.formatINR(itcBal ? itcBal.igstTaxBal : legacyL.igst_itc_bal || 0)}</td>
+              <td>${GSTUI.formatINR(itcBal ? itcBal.cgstTaxBal : legacyL.cgst_itc_bal || 0)}</td>
+              <td>${GSTUI.formatINR(itcBal ? itcBal.sgstTaxBal : legacyL.sgst_itc_bal || 0)}</td>
+              <td>${GSTUI.formatINR(itcBal ? itcBal.cessTaxBal : legacyL.cess_itc_bal || 0)}</td>
+              <td><strong>${GSTUI.formatINR(itcBal ? itcBal.op_tot : (Number(legacyL.igst_itc_bal || 0) + Number(legacyL.cgst_itc_bal || 0) + Number(legacyL.sgst_itc_bal || 0) + Number(legacyL.cess_itc_bal || 0)))}</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    // 4. Dev Stage: Provisional & Blocked ITC (only when Dev Mode unlocked)
+    const devPreview = AppState.settings && AppState.settings.devUnlocked && authSnap && authSnap.devItcPreview;
+    const devHtml = devPreview
+      ? `
+        <div class="auth-card" style="border-style:dashed">
+          <div style="font-weight:700; font-size:12px; color:var(--primary); margin-bottom:4px">Dev Stage: Provisional &amp; Blocked ITC</div>
+          <pre class="mono" style="font-size:10px; white-space:pre-wrap; margin:0; max-height:140px; overflow:auto">${GSTUI.esc(JSON.stringify(devPreview, null, 2))}</pre>
+        </div>
+      `
+      : '';
+
+    // 5. Liability & Other Ledgers (Coming Soon)
+    const comingSoonHtml = `
+      <div class="preview-box" style="margin-top:0">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px">
+          <span style="font-size:12px; font-weight:700; color:var(--text)">Liability Register &amp; Other Ledgers</span>
+          <span class="type-badge type-regular">Coming Soon</span>
+        </div>
+      </div>
+    `;
+
+    return `${turnoverSectionHtml}${cashHtml}${creditHtml}${devHtml}${comingSoonHtml}`;
   }
 
   async function ensureClientSessionInteractive(tp) {
     const check = await ensureValidPortalSession(tp.gstin);
     if (check.valid) return true;
-    GSTUI.toast('Sign in to GST Portal first to download live documents.', 'info', 2600);
+    GSTUI.toast('Sign in to GST Portal first to fetch live portal records.', 'info', 2600);
     openPortalLoginSheet(
       tp,
-      (AppState.clientDetail && AppState.clientDetail.activeTab) || 'returns',
+      (AppState.clientDetail && AppState.clientDetail.activeTab) || 'profile',
       (AppState.clientDetail && AppState.clientDetail.fy) || AppState.fy
     );
     return false;
   }
 
-  function bindClientReturnRowHandlers(tp, returns, selectedFy, prefs, authSnap) {
+  function bindClientReturnRowHandlers(tp, returns, selectedFy, prefs) {
+    const refreshAfterCache = () => updateClientDetailFyInPlace(tp.gstin, selectedFy);
+
     document.querySelectorAll('[data-cd-ret-pdf]').forEach((btn) => {
       btn.onclick = () => {
         const retRow = returns[Number(btn.dataset.cdRetPdf)];
@@ -1602,7 +1646,8 @@
           selectedFy,
           uPref,
           shareMode,
-          ensureClientSessionInteractive
+          ensureClientSessionInteractive,
+          refreshAfterCache
         );
       };
     });
@@ -1618,7 +1663,8 @@
           retRow,
           selectedFy,
           uPref,
-          ensureClientSessionInteractive
+          ensureClientSessionInteractive,
+          refreshAfterCache
         );
       };
     });
@@ -1626,12 +1672,19 @@
     const batchPdfBtn = document.getElementById('cd-batch-pdf-btn');
     if (batchPdfBtn) {
       batchPdfBtn.onclick = () =>
-        GSTPremiumUI.openBatchReturnPdfSheet(tp, selectedFy, returns, prefs, ensureClientSessionInteractive);
+        GSTPremiumUI.openBatchReturnPdfSheet(tp, selectedFy, returns, prefs, ensureClientSessionInteractive, refreshAfterCache);
     }
 
-    const ledgerPdfBtn = document.getElementById('cd-ledger-pdf-btn');
-    if (ledgerPdfBtn && authSnap) {
-      ledgerPdfBtn.onclick = () => GSTPremiumUI.downloadLedgerStatementPdf(tp, authSnap, selectedFy);
+    const cashStmtBtn = document.getElementById('cd-cash-stmt-btn');
+    if (cashStmtBtn) {
+      cashStmtBtn.onclick = () =>
+        GSTPremiumUI.openLedgerStatementPro(tp, selectedFy, 'cash', ensureClientSessionInteractive, refreshAfterCache);
+    }
+
+    const creditStmtBtn = document.getElementById('cd-credit-stmt-btn');
+    if (creditStmtBtn) {
+      creditStmtBtn.onclick = () =>
+        GSTPremiumUI.openLedgerStatementPro(tp, selectedFy, 'credit', ensureClientSessionInteractive, refreshAfterCache);
     }
   }
 
@@ -1644,10 +1697,14 @@
     const tp = await GSTDB.db.taxpayers.get(gstin);
     if (!tp) return;
 
-    const [returns, fyPrefsMap, authSnap] = await Promise.all([
+    const [returns, fyPrefsMap, authSnap, cachedKeysSet, cachedChallans, cashStmt, creditStmt] = await Promise.all([
       GSTDB.getReturnsByGstin(gstin, selectedFy),
       GSTDB.getFilingPrefsForFY(selectedFy),
       GSTDB.getAuthSnapshot(gstin),
+      GSTDB.getCachedPayloadKeysForFY(gstin, selectedFy),
+      GSTDB.getChallansForFY(gstin, selectedFy),
+      GSTDB.getLedgerStatement(gstin, selectedFy, 'cash'),
+      GSTDB.getLedgerStatement(gstin, selectedFy, 'credit'),
     ]);
     const prefs = fyPrefsMap[gstin] || {};
     const fyLabel = `${selectedFy}-${String(Number(selectedFy) + 1).slice(-2)}`;
@@ -1673,15 +1730,21 @@
 
     const tbody = document.getElementById('cd-returns-tbody');
     if (tbody) {
-      tbody.innerHTML = buildClientReturnsRowsHtml(returns, fyLabel);
+      tbody.innerHTML = buildClientReturnsRowsHtml(returns, fyLabel, cachedKeysSet);
     }
 
     const ltBody = document.getElementById('cd-lt-body');
     if (ltBody) {
-      ltBody.innerHTML = buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel);
+      ltBody.innerHTML = buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel, Boolean(cashStmt), Boolean(creditStmt));
     }
 
-    bindClientReturnRowHandlers(tp, returns, selectedFy, prefs, authSnap);
+    const chlnBody = document.getElementById('cd-challans-body');
+    if (chlnBody) {
+      chlnBody.innerHTML = GSTPremiumUI.renderChallanCardsHtml(cachedChallans, fyLabel);
+      GSTPremiumUI.bindChallanRowHandlers(tp, selectedFy, chlnBody, ensureClientSessionInteractive);
+    }
+
+    bindClientReturnRowHandlers(tp, returns, selectedFy, prefs);
   }
 
   function openModalFyPickerSheet(tp) {
@@ -1714,7 +1777,7 @@
     });
   }
 
-  function openClientDetailSheet(gstin, activeTab = 'returns', modalFy = AppState.fy) {
+  function openClientDetailSheet(gstin, activeTab = 'profile', modalFy = AppState.fy) {
     const cleanGstin = String(gstin || '').trim().toUpperCase();
     const main = document.getElementById('main-view');
     const isAlreadyClient = AppState.tab === 'client' && AppState.clientDetail;
@@ -1727,8 +1790,10 @@
       ? main.scrollTop
       : 0;
 
-    // Normalize legacy 'overview' tab name to 'returns'
-    const normalizedTab = activeTab === 'overview' ? 'returns' : activeTab || 'returns';
+    let normalizedTab = activeTab || 'profile';
+    if (normalizedTab === 'overview' || normalizedTab === 'portal') {
+      normalizedTab = 'profile';
+    }
 
     AppState.clientDetail = {
       gstin: cleanGstin,
@@ -1749,7 +1814,7 @@
     const cd = AppState.clientDetail;
     if (!cd) return;
     const gstin = cd.gstin;
-    const activeTab = cd.activeTab === 'overview' ? 'returns' : cd.activeTab || 'returns';
+    const activeTab = cd.activeTab === 'overview' || cd.activeTab === 'portal' ? 'profile' : cd.activeTab || 'profile';
     const selectedFy = String(cd.fy || AppState.fy);
 
     const tp = await GSTDB.db.taxpayers.get(gstin);
@@ -1758,10 +1823,14 @@
       return;
     }
 
-    const [returns, fyPrefsMap, authSnap] = await Promise.all([
+    const [returns, fyPrefsMap, authSnap, cachedKeysSet, cachedChallans, cashStmt, creditStmt] = await Promise.all([
       GSTDB.getReturnsByGstin(gstin, selectedFy),
       GSTDB.getFilingPrefsForFY(selectedFy),
       GSTDB.getAuthSnapshot(gstin),
+      GSTDB.getCachedPayloadKeysForFY(gstin, selectedFy),
+      GSTDB.getChallansForFY(gstin, selectedFy),
+      GSTDB.getLedgerStatement(gstin, selectedFy, 'cash'),
+      GSTDB.getLedgerStatement(gstin, selectedFy, 'credit'),
     ]);
     const prefs = fyPrefsMap[gstin] || {};
     const isLoggedThis = AppState.activeSession && AppState.activeSession.gstin === tp.gstin;
@@ -1779,64 +1848,81 @@
           </div>`
         : '';
 
-    const retRows = buildClientReturnsRowsHtml(returns, fyLabel);
-    const ltBodyHtml = buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel);
-
-    // Tab 1: Returns & PDFs
-    const returnsTabHtml = `
-      <div class="section-bar" style="margin-top:2px">
-        <button type="button" class="picker-btn compact" id="cd-fy-btn">
-          <span>FY ${GSTUI.esc(fyLabel)}</span>
-          ${GSTUI.ICONS.chevDown}
-        </button>
-        <div style="display:flex; align-items:center; gap:6px">
-          <button type="button" class="btn btn-sm" id="cd-batch-pdf-btn" title="Bulk Download / Share PDFs">
-            ${GSTUI.ICONS.download} Bulk ZIP
-          </button>
-          <button type="button" class="btn btn-primary btn-sm" id="cd-sync">
-            ${GSTUI.ICONS.refresh} Sync
-          </button>
-        </div>
-      </div>
-
-      <table class="hist-table">
-        <thead><tr><th>Return / ARN</th><th>Period</th><th>Date</th><th style="text-align:right">Actions</th></tr></thead>
-        <tbody id="cd-returns-tbody">${retRows}</tbody>
-      </table>
-    `;
-
-    // Tab 2: Ledger & Challans
-    const ledgerTabHtml = `
-      <div class="section-bar" style="margin-top:2px">
-        <button type="button" class="picker-btn compact" id="cd-lt-fy-btn">
-          <span>FY ${GSTUI.esc(fyLabel)}</span>
-          ${GSTUI.ICONS.chevDown}
-        </button>
-        <button type="button" class="btn btn-primary btn-sm" id="cd-lt-sync-btn">
-          ${GSTUI.ICONS.refresh} ${isLoggedThis ? 'Refresh Ledger & TO' : 'Login & Fetch'}
-        </button>
-      </div>
-      <div id="cd-lt-body">${ltBodyHtml}</div>
-
-      <div class="section-bar" style="margin-top:12px">
-        <span class="section-bar-title">PMT-06 Challan History</span>
-        <button type="button" class="btn btn-sm btn-primary" id="cd-fetch-challans-btn">
-          ${GSTUI.ICONS.refresh} Fetch Challans
-        </button>
-      </div>
-      <div id="cd-challans-body">
-        <div style="padding:12px; text-align:center; font-size:12px; color:var(--text-muted)">
-          Tap <strong>Fetch Challans</strong> to load paid PMT-06 challans &amp; download receipts for FY ${GSTUI.esc(fyLabel)}.
-        </div>
-      </div>
-    `;
-
-    // Tab 3: Profile & Contacts (WhatsApp Master + Email Master + GSTN Profile)
+    const showTradeSub = Boolean(tp.alias && tp.tradeName && tp.alias !== tp.tradeName);
+    const showLegalSub = Boolean(tp.legalName);
     const waDigits = normalizeWhatsAppDigits(tp.whatsapp);
     const cInfo = tp.contacted || null;
     const hasGstnContact = Boolean(cInfo && (cInfo.name || cInfo.mobNum || cInfo.email));
+    const cachedCerts = (authSnap && authSnap.certs) || [];
 
+    const credStatusLabel =
+      tp.credStatus === 'WRONG_PASSWORD'
+        ? '<span style="color:var(--rose); font-weight:700">Wrong Password</span>'
+        : tp.credStatus === 'EXPIRED'
+        ? '<span style="color:var(--amber); font-weight:700">Password Expired</span>'
+        : tp.portalUsername
+        ? `<span class="mono">${GSTUI.esc(tp.portalUsername)}</span>`
+        : '<span style="color:var(--text-muted)">Not saved</span>';
+
+    // TAB 1 (DEFAULT): PROFILE (Client Master + Contacts + Certificates [FREE] + Portal Login)
     const profileTabHtml = `
+      <div class="profile-summary-card">
+        <div class="profile-top-row">
+          <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${GSTUI.esc(tp.gstin)}">
+            ${GSTUI.esc(tp.gstin)} ${GSTUI.ICONS.copy}
+          </button>
+          <div style="display:flex; gap:6px; flex-shrink:0">
+            <button type="button" class="btn btn-sm" id="cd-refresh-profile" title="Update profile details from GSTIN">${GSTUI.ICONS.refresh} Profile</button>
+            <button type="button" class="btn btn-sm" id="cd-edit">Edit</button>
+          </div>
+        </div>
+        ${showTradeSub ? `<div class="legal-name-line"><strong>Trade Name:</strong> ${GSTUI.esc(tp.tradeName)}</div>` : ''}
+        ${showLegalSub ? `<div class="legal-name-line"><strong>Legal Name:</strong> ${GSTUI.esc(tp.legalName)}</div>` : ''}
+        <div class="profile-meta-strip two-col">
+          <div>
+            <div class="meta-cell-label">Type</div>
+            <div class="meta-cell-val">${GSTUI.esc(formatRegType(tp.gstType))} · ${GSTUI.esc(formatStatusLabel(tp.status))}</div>
+          </div>
+          <div>
+            <div class="meta-cell-label">Regd</div>
+            <div class="meta-cell-val tabular">
+              ${GSTUI.esc(GSTEngine.formatShortDate(tp.activeFrom) || 'Not set')}
+              ${tp.cancelledOn ? `<span style="color:var(--rose); font-size:11px"> (Canc: ${GSTUI.esc(GSTEngine.formatShortDate(tp.cancelledOn))})</span>` : ''}
+            </div>
+          </div>
+        </div>
+        ${prefStripHtml}
+      </div>
+
+      <div class="auth-card">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px">
+          <div style="min-width:0">
+            <div class="meta-cell-label">GST Portal Access</div>
+            <div style="font-size:13px; font-weight:700; margin-top:1px; overflow:hidden; text-overflow:ellipsis">${credStatusLabel}</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:7px; flex-shrink:0">
+            ${
+              tp.portalUsername
+                ? `<button type="button" class="btn btn-sm" id="cd-reveal-pwd" title="Reveal Password" aria-label="Reveal Password">${GSTUI.ICONS.eye}</button>`
+                : ''
+            }
+            <button type="button" class="btn btn-sm" id="cd-creds">${GSTUI.ICONS.lock} ${tp.portalUsername ? 'Edit Login' : 'Save Login'}</button>
+          </div>
+        </div>
+
+        <button type="button" class="btn btn-lg btn-primary btn-full" id="cd-portal-login">
+          ${GSTUI.ICONS.key} ${isLoggedThis ? `Refresh Auth Data (${fyLabel})` : `Portal Login & Sync (${fyLabel})`}
+        </button>
+        <div class="btn-grid" style="margin-top:8px">
+          <button type="button" class="btn" id="cd-open-webview" style="min-height:40px">
+            ${GSTUI.ICONS.globe} Portal (In-App)
+          </button>
+          <button type="button" class="btn" id="cd-open-browser" style="min-height:40px">
+            ${GSTUI.ICONS.globe} Open Browser
+          </button>
+        </div>
+      </div>
+
       <div class="contact-card" style="margin-bottom:10px">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px">
           <div class="meta-cell-label">Client Communication Master</div>
@@ -1866,6 +1952,16 @@
               : `<span style="font-size:12px; color:var(--text-muted)">Not added</span>`
           }
         </div>
+      </div>
+
+      <div class="auth-card">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px">
+          <div class="meta-cell-label">Registration &amp; Tax Certificates</div>
+          <button type="button" class="btn btn-sm" id="cd-fetch-certs-btn" style="height:26px; padding:0 9px; font-size:11px">
+            ${GSTUI.ICONS.refresh} Fetch
+          </button>
+        </div>
+        <div id="cd-certs-list">${GSTPremiumUI.renderCertificatesRowsHtml(cachedCerts)}</div>
       </div>
 
       ${
@@ -1909,92 +2005,73 @@
           <strong>Principal Address:</strong> ${GSTUI.esc(tp.address || 'Refresh profile from GSTN to pull address.')}
         </div>
       </div>
-    `;
-
-    // Tab 4: Portal & Vault
-    const credStatusLabel =
-      tp.credStatus === 'WRONG_PASSWORD'
-        ? '<span style="color:var(--rose); font-weight:700">Wrong Password</span>'
-        : tp.credStatus === 'EXPIRED'
-        ? '<span style="color:var(--amber); font-weight:700">Password Expired</span>'
-        : tp.portalUsername
-        ? `<span class="mono">${GSTUI.esc(tp.portalUsername)}</span>`
-        : '<span style="color:var(--text-muted)">Not saved</span>';
-
-    const portalTabHtml = `
-      <div class="auth-card">
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px">
-          <div style="min-width:0">
-            <div class="meta-cell-label">GST Portal Credentials</div>
-            <div style="font-size:13px; font-weight:700; margin-top:1px; overflow:hidden; text-overflow:ellipsis">${credStatusLabel}</div>
-          </div>
-          <div style="display:flex; align-items:center; gap:7px; flex-shrink:0">
-            ${
-              tp.portalUsername
-                ? `<button type="button" class="btn btn-sm" id="cd-reveal-pwd" title="Reveal Password" aria-label="Reveal Password">${GSTUI.ICONS.eye}</button>`
-                : ''
-            }
-            <button type="button" class="btn btn-sm" id="cd-creds">${GSTUI.ICONS.lock} ${tp.portalUsername ? 'Edit Login' : 'Save Login'}</button>
-          </div>
-        </div>
-
-        <button type="button" class="btn btn-lg btn-primary btn-full" id="cd-portal-login">
-          ${GSTUI.ICONS.key} ${isLoggedThis ? `Refresh Auth Data (${fyLabel})` : `Portal Login & Sync (${fyLabel})`}
-        </button>
-        <button type="button" class="btn btn-full" id="cd-open-webview" style="margin-top:8px; min-height:42px">
-          ${GSTUI.ICONS.globe} Open GST Portal
-        </button>
-      </div>
 
       <button type="button" class="btn btn-lg btn-danger btn-full" id="cd-delete" style="margin-top:12px">${GSTUI.ICONS.trash} Remove Taxpayer</button>
     `;
 
-    const showTradeSub = Boolean(tp.alias && tp.tradeName && tp.alias !== tp.tradeName);
-    const showLegalSub = Boolean(tp.legalName);
+    // TAB 2: RETURNS & PDFs
+    const retRows = buildClientReturnsRowsHtml(returns, fyLabel, cachedKeysSet);
+    const returnsTabHtml = `
+      <div class="section-bar" style="margin-top:2px">
+        <button type="button" class="picker-btn compact" id="cd-fy-btn">
+          <span>FY ${GSTUI.esc(fyLabel)}</span>
+          ${GSTUI.ICONS.chevDown}
+        </button>
+        <div style="display:flex; align-items:center; gap:6px">
+          <button type="button" class="btn btn-sm" id="cd-batch-pdf-btn" title="Bulk Download / Share PDFs">
+            ${GSTUI.ICONS.download} Bulk ZIP
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" id="cd-sync">
+            ${GSTUI.ICONS.refresh} Sync
+          </button>
+        </div>
+      </div>
+
+      <table class="hist-table">
+        <thead><tr><th>Return / ARN</th><th>Period</th><th>Date</th><th style="text-align:right">Actions</th></tr></thead>
+        <tbody id="cd-returns-tbody">${retRows}</tbody>
+      </table>
+    `;
+
+    // TAB 3: LEDGER (Balances FREE, Statements PRO), ANNUAL TURNOVER (View Only) & SMART CHALLANS
+    const ltBodyHtml = buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel, Boolean(cashStmt), Boolean(creditStmt));
+    const ledgerTabHtml = `
+      <div class="section-bar" style="margin-top:2px">
+        <button type="button" class="picker-btn compact" id="cd-lt-fy-btn">
+          <span>FY ${GSTUI.esc(fyLabel)}</span>
+          ${GSTUI.ICONS.chevDown}
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" id="cd-lt-sync-btn">
+          ${GSTUI.ICONS.refresh} Refresh Balances
+        </button>
+      </div>
+      <div id="cd-lt-body">${ltBodyHtml}</div>
+
+      <div class="section-bar" style="margin-top:12px">
+        <span class="section-bar-title">PMT-06 Challan History</span>
+        <div style="display:flex; align-items:center; gap:6px">
+          <button type="button" class="btn btn-sm" id="cd-chln-range-btn" title="Custom Date Range">Range</button>
+          <button type="button" class="btn btn-sm btn-primary" id="cd-fetch-challans-btn">
+            ${GSTUI.ICONS.refresh} Sync FY
+          </button>
+        </div>
+      </div>
+      <div id="cd-challans-body">${GSTPremiumUI.renderChallanCardsHtml(cachedChallans, fyLabel)}</div>
+    `;
 
     const main = document.getElementById('main-view');
     if (!main) return;
     main.innerHTML = `
       <div class="client-detail-view">
-        <div class="profile-summary-card">
-          <div class="profile-top-row">
-            <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${GSTUI.esc(tp.gstin)}">
-              ${GSTUI.esc(tp.gstin)} ${GSTUI.ICONS.copy}
-            </button>
-            <div style="display:flex; gap:6px; flex-shrink:0">
-              <button type="button" class="btn btn-sm" id="cd-refresh-profile" title="Update profile details from GSTIN">${GSTUI.ICONS.refresh} Profile</button>
-              <button type="button" class="btn btn-sm" id="cd-edit">Edit</button>
-            </div>
-          </div>
-          ${showTradeSub ? `<div class="legal-name-line"><strong>Trade Name:</strong> ${GSTUI.esc(tp.tradeName)}</div>` : ''}
-          ${showLegalSub ? `<div class="legal-name-line"><strong>Legal Name:</strong> ${GSTUI.esc(tp.legalName)}</div>` : ''}
-          <div class="profile-meta-strip two-col">
-            <div>
-              <div class="meta-cell-label">Type</div>
-              <div class="meta-cell-val">${GSTUI.esc(formatRegType(tp.gstType))} · ${GSTUI.esc(formatStatusLabel(tp.status))}</div>
-            </div>
-            <div>
-              <div class="meta-cell-label">Regd</div>
-              <div class="meta-cell-val tabular">
-                ${GSTUI.esc(GSTEngine.formatShortDate(tp.activeFrom) || 'Not set')}
-                ${tp.cancelledOn ? `<span style="color:var(--rose); font-size:11px"> (Canc: ${GSTUI.esc(GSTEngine.formatShortDate(tp.cancelledOn))})</span>` : ''}
-              </div>
-            </div>
-          </div>
-          ${prefStripHtml}
-        </div>
-
-        <div class="client-tabs-4">
+        <div class="client-tabs-3">
+          <button type="button" class="client-tab-btn ${activeTab === 'profile' ? 'active' : ''}" data-cd-tab="profile">Profile</button>
           <button type="button" class="client-tab-btn ${activeTab === 'returns' ? 'active' : ''}" data-cd-tab="returns">Returns</button>
           <button type="button" class="client-tab-btn ${activeTab === 'ledger' ? 'active' : ''}" data-cd-tab="ledger">Ledger</button>
-          <button type="button" class="client-tab-btn ${activeTab === 'profile' ? 'active' : ''}" data-cd-tab="profile">Profile</button>
-          <button type="button" class="client-tab-btn ${activeTab === 'portal' ? 'active' : ''}" data-cd-tab="portal">Portal</button>
         </div>
 
+        <div id="cd-pane-profile" class="${activeTab === 'profile' ? '' : 'hidden'}">${profileTabHtml}</div>
         <div id="cd-pane-returns" class="${activeTab === 'returns' ? '' : 'hidden'}">${returnsTabHtml}</div>
         <div id="cd-pane-ledger" class="${activeTab === 'ledger' ? '' : 'hidden'}">${ledgerTabHtml}</div>
-        <div id="cd-pane-profile" class="${activeTab === 'profile' ? '' : 'hidden'}">${profileTabHtml}</div>
-        <div id="cd-pane-portal" class="${activeTab === 'portal' ? '' : 'hidden'}">${portalTabHtml}</div>
       </div>
     `;
 
@@ -2003,7 +2080,7 @@
       document.querySelectorAll('[data-cd-tab]').forEach((b) => {
         b.classList.toggle('active', b.dataset.cdTab === nextSub);
       });
-      ['returns', 'ledger', 'profile', 'portal'].forEach((paneName) => {
+      ['profile', 'returns', 'ledger'].forEach((paneName) => {
         const p = document.getElementById(`cd-pane-${paneName}`);
         if (p) p.classList.toggle('hidden', paneName !== nextSub);
       });
@@ -2012,17 +2089,43 @@
       btn.onclick = () => switchClientSubTab(btn.dataset.cdTab);
     });
 
-    bindClientReturnRowHandlers(tp, returns, selectedFy, prefs, authSnap);
+    bindClientReturnRowHandlers(tp, returns, selectedFy, prefs);
+    GSTPremiumUI.bindCertificateButtons(tp, cachedCerts);
+    GSTPremiumUI.bindChallanRowHandlers(tp, selectedFy, document.getElementById('cd-challans-body'), ensureClientSessionInteractive);
 
     document.getElementById('cd-refresh-profile').onclick = () =>
       handleRefreshProfileFromGstin(
         tp,
-        (AppState.clientDetail && AppState.clientDetail.activeTab) || 'returns',
+        (AppState.clientDetail && AppState.clientDetail.activeTab) || 'profile',
         (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy
       );
     document.getElementById('cd-edit').onclick = () => openEditClientSheet(tp);
     const editContactsBtn = document.getElementById('cd-edit-contacts');
     if (editContactsBtn) editContactsBtn.onclick = () => openEditClientSheet(tp);
+
+    const fetchCertsBtn = document.getElementById('cd-fetch-certs-btn');
+    if (fetchCertsBtn) {
+      fetchCertsBtn.onclick = async () => {
+        const valid = await ensureClientSessionInteractive(tp);
+        if (!valid) return;
+        fetchCertsBtn.disabled = true;
+        try {
+          GSTUI.toast('Fetching GST certificates...', 'info', 1500);
+          const certs = await GSTPremiumApi.fetchCertificates(AppState.settings);
+          await GSTDB.saveAuthSnapshot(tp.gstin, { certs });
+          const listEl = document.getElementById('cd-certs-list');
+          if (listEl) {
+            listEl.innerHTML = GSTPremiumUI.renderCertificatesRowsHtml(certs);
+            GSTPremiumUI.bindCertificateButtons(tp, certs);
+          }
+          GSTUI.toast(`Loaded ${certs.length} certificate record(s).`, 'success');
+        } catch (err) {
+          GSTUI.toast(err.message || 'Failed to load certificates.', 'error');
+        } finally {
+          fetchCertsBtn.disabled = false;
+        }
+      };
+    }
 
     document.getElementById('cd-creds').onclick = () => openCredentialSheet(tp);
 
@@ -2046,13 +2149,17 @@
     }
 
     document.getElementById('cd-portal-login').onclick = () =>
-      openPortalLoginSheet(tp, 'returns', (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy);
+      openPortalLoginSheet(tp, 'profile', (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy);
 
     document.getElementById('cd-open-webview').onclick = async () => {
       await GSTVault.openPortalWebView(
         GSTConfig.ENDPOINTS.PORTAL_DASHBOARD,
         `${tp.alias || tp.tradeName} · GST Portal`
       );
+    };
+
+    document.getElementById('cd-open-browser').onclick = async () => {
+      await GSTVault.openExternalBrowser('https://www.gst.gov.in/');
     };
 
     document.getElementById('cd-fy-btn').onclick = () => openModalFyPickerSheet(tp);
@@ -2109,8 +2216,12 @@
     };
 
     document.getElementById('cd-lt-fy-btn').onclick = () => openModalFyPickerSheet(tp);
-    document.getElementById('cd-lt-sync-btn').onclick = () =>
-      openPortalLoginSheet(tp, 'ledger', (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy);
+    document.getElementById('cd-lt-sync-btn').onclick = () => {
+      const activeClientFy = (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy;
+      GSTPremiumUI.syncLedgerBalancesFree(tp, activeClientFy, ensureClientSessionInteractive, () =>
+        updateClientDetailFyInPlace(tp.gstin, activeClientFy)
+      );
+    };
 
     const fetchChlnBtn = document.getElementById('cd-fetch-challans-btn');
     if (fetchChlnBtn) {
@@ -2118,6 +2229,15 @@
         const activeClientFy = (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy;
         const chlnContainer = document.getElementById('cd-challans-body');
         GSTPremiumUI.fetchAndRenderChallans(tp, activeClientFy, chlnContainer, ensureClientSessionInteractive);
+      };
+    }
+
+    const rangeChlnBtn = document.getElementById('cd-chln-range-btn');
+    if (rangeChlnBtn) {
+      rangeChlnBtn.onclick = () => {
+        const activeClientFy = (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy;
+        const chlnContainer = document.getElementById('cd-challans-body');
+        GSTPremiumUI.openCustomChallanRangeSheet(tp, activeClientFy, chlnContainer, ensureClientSessionInteractive);
       };
     }
   }
@@ -2675,7 +2795,7 @@
       const dump = await GSTDB.exportAllData();
       const res = await GSTVault.writePhoneBackup(JSON.stringify(dump), 'gstpulse-auto-backup.json');
       const now = Number((res && res.savedAt) || Date.now());
-      const folderName = (res && res.folderName) || AppState.settings.phoneBackupFolderName || 'Phone Folder';
+      const folderName = (res && res.folderName) || 'Download/GSTPulse';
 
       await GSTDB.saveSettings({
         lastAutoBackupAt: now,
@@ -2686,7 +2806,8 @@
 
       if (AppState.tab === 'settings') render();
       if (!silent) {
-        GSTUI.toast(`Backup saved to ${folderName}.`, 'success');
+        const pwdNote = dump.vaultEncryptedCount ? ` (${dump.vaultEncryptedCount} encrypted passwords included)` : '';
+        GSTUI.toast(`Backup saved to ${folderName}${pwdNote}.`, 'success');
       }
       return true;
     } catch (err) {
@@ -2833,29 +2954,16 @@
 
   async function handleRestoreFromPhone() {
     try {
-      let res = await GSTVault.readPhoneBackup('gstpulse-auto-backup.json');
-      if (res && res.needsFolder) {
-        GSTUI.toast('Select your GSTPulse backup folder (e.g. Documents/GSTPulse).', 'info', 2800);
-        const picked = await GSTVault.pickBackupFolder();
-        if (!picked || picked.cancelled || !picked.selected) return;
-        await GSTDB.saveSetting('phoneBackupFolderName', picked.folderName || 'Selected Folder');
-        AppState.settings.phoneBackupFolderName = picked.folderName || 'Selected Folder';
-        if (AppState.tab === 'settings') render();
-        res = await GSTVault.readPhoneBackup('gstpulse-auto-backup.json');
-      }
+      const res = await GSTVault.readPhoneBackup('gstpulse-auto-backup.json');
+      if (res && res.cancelled) return;
 
       if (!res || !res.found || !res.json) {
-        const folderLbl = (res && res.folderName) || AppState.settings.phoneBackupFolderName || 'selected folder';
-        GSTUI.toast(`No backup file found in ${folderLbl}.`, 'warning', 3200);
+        GSTUI.toast('No gstpulse-auto-backup.json found in Download/GSTPulse.', 'warning', 3500);
         return;
       }
 
       const parsed = JSON.parse(res.json);
-      openRestorePreviewSheet(
-        parsed,
-        `Phone Backup (${res.folderName || 'Storage'})`,
-        Number(res.lastModified || 0)
-      );
+      openRestorePreviewSheet(parsed, 'Phone Backup (Download/GSTPulse)', Number(res.lastModified || 0));
     } catch (err) {
       GSTUI.toast(err.message || 'Could not read phone backup.', 'error', 3500);
     }
@@ -3249,7 +3357,8 @@
       const dump = await GSTDB.exportAllData();
       const stamp = new Date().toISOString().slice(0, 10);
       await GSTHttp.exportFile(`gstpulse-backup-${stamp}.json`, JSON.stringify(dump, null, 2), 'application/json');
-      GSTUI.toast('Backup JSON exported.', 'success');
+      const pwdNote = dump.vaultEncryptedCount ? ` (${dump.vaultEncryptedCount} encrypted passwords included)` : '';
+      GSTUI.toast(`Backup JSON exported${pwdNote}.`, 'success');
     } else if (action === 'trigger-import') {
       document.getElementById('import-json-input').click();
     } else if (action === 'seed-demo') {

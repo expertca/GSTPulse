@@ -368,8 +368,9 @@
             .join('');
 
     const isSpaciousList = !settings || settings.cardDensity !== 'compact';
-    const allowAutoHide = !settings || settings.autoHideFilters !== false;
+    const allowAutoHide = Boolean(settings && settings.autoHideFilters === true);
     const isTucked = Boolean(allowAutoHide && trackerControlsTucked && !search && !selectMode);
+    const pinClass = !allowAutoHide ? 'pinned' : '';
     const sortMeta =
       activeSort === 'urgent'
         ? { label: 'Urgent', cls: 'urgent' }
@@ -414,7 +415,7 @@
           </button>
         </div>
 
-        <div class="tracker-controls-collapse ${isTucked ? 'tucked' : ''}" id="tracker-controls-collapse">
+        <div class="tracker-controls-collapse ${pinClass} ${isTucked ? 'tucked' : ''}" id="tracker-controls-collapse">
           <div class="tracker-search-row">
             <div class="search-box">
               ${ICONS.search}
@@ -880,24 +881,19 @@
             </div>
           </div>
 
-          <div class="preview-box" style="margin-top:0; margin-bottom:12px">
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px">
-              <div style="min-width:0">
-                <div class="meta-cell-label">Phone Backup Folder</div>
-                <div style="font-size:13px; font-weight:700; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap">
-                  ${settings.phoneBackupFolderName ? esc(settings.phoneBackupFolderName) : '<span style="color:var(--text-muted); font-weight:600">Not selected yet</span>'}
-                </div>
-                <div style="font-size:11px; color:var(--text-muted); margin-top:2px" class="tabular">
-                  ${
-                    Number(settings.lastAutoBackupAt || 0) > 0
-                      ? `Last backup: ${esc(new Date(Number(settings.lastAutoBackupAt)).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true }))}`
-                      : 'Survives app uninstall when saved in Documents'
-                  }
-                </div>
+          <div class="preview-box" style="margin-top:0; margin-bottom:10px">
+            <div style="min-width:0">
+              <div class="meta-cell-label">Backup Location</div>
+              <div class="mono" style="font-size:12.5px; font-weight:700; color:var(--text); margin-top:2px">
+                Download/GSTPulse/gstpulse-auto-backup.json
               </div>
-              <button type="button" class="btn btn-sm" style="min-height:38px; padding:0 11px; flex-shrink:0" data-action="pick-backup-folder">
-                ${settings.phoneBackupFolderName ? 'Change' : 'Select Folder'}
-              </button>
+              <div style="font-size:11px; color:var(--text-muted); margin-top:2px" class="tabular">
+                ${
+                  Number(settings.lastAutoBackupAt || 0) > 0
+                    ? `Last backup: ${esc(new Date(Number(settings.lastAutoBackupAt)).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true }))}`
+                    : 'Auto-saved directly in Download/GSTPulse (no folder setup needed)'
+                }
+              </div>
             </div>
           </div>
 

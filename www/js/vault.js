@@ -180,42 +180,38 @@
     return { closed: true };
   }
 
+  async function openExternalBrowser(url) {
+    const targetUrl = url || 'https://www.gst.gov.in/';
+    const plugin = getVaultPlugin();
+    if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.openExternalBrowser === 'function') {
+      try {
+        return await plugin.openExternalBrowser({ url: targetUrl });
+      } catch {}
+    }
+    window.open(targetUrl, '_blank', 'noopener');
+    return { opened: true };
+  }
+
   const DEV_PHONE_BACKUP_KEY = 'gstpulse_dev_phone_backup';
-  const DEV_PHONE_FOLDER_KEY = 'gstpulse_dev_phone_folder';
+  const FIXED_BACKUP_FOLDER = 'Download/GSTPulse';
 
   async function pickBackupFolder() {
-    const plugin = getVaultPlugin();
-    if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.pickBackupFolder === 'function') {
-      return plugin.pickBackupFolder();
-    }
-    try {
-      localStorage.setItem(DEV_PHONE_FOLDER_KEY, 'Documents/GSTPulse');
-      const existing = localStorage.getItem(DEV_PHONE_BACKUP_KEY);
-      let lastModified = 0;
-      if (existing) {
-        try {
-          const parsed = JSON.parse(existing);
-          lastModified = parsed && parsed.exportedAt ? Date.parse(parsed.exportedAt) || Date.now() : Date.now();
-        } catch {}
-      }
-      return {
-        selected: true,
-        folderName: 'Documents/GSTPulse',
-        hasExistingBackup: Boolean(existing),
-        lastModified,
-      };
-    } catch {
-      return { cancelled: true };
-    }
+    return {
+      selected: true,
+      folderName: FIXED_BACKUP_FOLDER,
+      hasExistingBackup: false,
+      lastModified: 0,
+    };
   }
 
   async function getPhoneBackupStatus() {
     const plugin = getVaultPlugin();
     if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.getPhoneBackupStatus === 'function') {
-      return plugin.getPhoneBackupStatus();
+      try {
+        return await plugin.getPhoneBackupStatus();
+      } catch {}
     }
     try {
-      const folderName = localStorage.getItem(DEV_PHONE_FOLDER_KEY) || '';
       const raw = localStorage.getItem(DEV_PHONE_BACKUP_KEY) || '';
       let lastModified = 0;
       if (raw) {
@@ -225,14 +221,14 @@
         } catch {}
       }
       return {
-        hasFolder: Boolean(folderName),
-        folderName,
+        hasFolder: true,
+        folderName: FIXED_BACKUP_FOLDER,
         hasBackup: Boolean(raw),
         lastModified,
         sizeBytes: raw.length,
       };
     } catch {
-      return { hasFolder: false, hasBackup: false };
+      return { hasFolder: true, folderName: FIXED_BACKUP_FOLDER, hasBackup: false };
     }
   }
 
@@ -241,12 +237,8 @@
     if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.writePhoneBackup === 'function') {
       return plugin.writePhoneBackup({ json: String(jsonStr), fileName });
     }
-    const folderName = localStorage.getItem(DEV_PHONE_FOLDER_KEY) || '';
-    if (!folderName) {
-      throw new Error('NO_BACKUP_FOLDER');
-    }
     localStorage.setItem(DEV_PHONE_BACKUP_KEY, String(jsonStr));
-    return { saved: true, folderName, savedAt: Date.now() };
+    return { saved: true, folderName: FIXED_BACKUP_FOLDER, savedAt: Date.now() };
   }
 
   async function readPhoneBackup(fileName = 'gstpulse-auto-backup.json') {
@@ -254,20 +246,16 @@
     if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.readPhoneBackup === 'function') {
       return plugin.readPhoneBackup({ fileName });
     }
-    const folderName = localStorage.getItem(DEV_PHONE_FOLDER_KEY) || '';
-    if (!folderName) {
-      return { found: false, needsFolder: true };
-    }
     const raw = localStorage.getItem(DEV_PHONE_BACKUP_KEY) || '';
     if (!raw) {
-      return { found: false, needsFolder: false, folderName };
+      return { found: false, folderName: FIXED_BACKUP_FOLDER };
     }
     let lastModified = 0;
     try {
       const parsed = JSON.parse(raw);
       lastModified = parsed && parsed.exportedAt ? Date.parse(parsed.exportedAt) || 0 : 0;
     } catch {}
-    return { found: true, json: raw, folderName, lastModified };
+    return { found: true, json: raw, folderName: FIXED_BACKUP_FOLDER, lastModified };
   }
 
   const VAULT_PASSPHRASE_KEY = 'gst_vault_backup_pin';
@@ -287,8 +275,12 @@
   async function encryptWithPassphrase(plainText, passphrase) {
     const plugin = getVaultPlugin();
     if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.encryptWithPassphrase === 'function') {
-      const res = await plugin.encryptWithPassphrase({ plainText: String(plainText), passphrase: String(passphrase) });
-      return res && res.blob ? String(res.blob) : '';
+      try {
+        const res = await plugin.encryptWithPassphrase({ plainText: String(plainText), passphrase: String(passphrase) });
+        if (res && res.blob) return String(res.blob);
+      } catch {
+        // Fall through to WebCrypto PBKDF2 + AES-256-GCM
+      }
     }
     // WebCrypto PBKDF2 + AES-GCM fallback for browser dev
     const enc = new TextEncoder();
@@ -310,8 +302,15 @@
   async function decryptWithPassphrase(blob, passphrase) {
     const plugin = getVaultPlugin();
     if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.decryptWithPassphrase === 'function') {
-      const res = await plugin.decryptWithPassphrase({ blob: String(blob), passphrase: String(passphrase) });
-      return res && res.plainText ? String(res.plainText) : '';
+      try {
+        const res = await plugin.decryptWithPassphrase({ blob: String(blob), passphrase: String(passphrase) });
+        if (res && res.plainText) return String(res.plainText);
+      } catch (err) {
+        if (err && /Wrong Vault Passphrase/i.test(String(err.message || ''))) {
+          throw err;
+        }
+        // Fall through to WebCrypto PBKDF2 + AES-256-GCM
+      }
     }
     const parts = String(blob || '').split(':');
     if (parts.length !== 3) throw new Error('Malformed vault blob');
@@ -334,14 +333,16 @@
 
   async function exportEncryptedVaultBlob(gstinList) {
     const pin = await getVaultPassphrase();
-    if (!pin) return '';
+    if (!pin) return { blob: '', count: 0 };
     const map = {};
     for (const g of gstinList || []) {
       const pwd = await getPassword(g);
       if (pwd) map[String(g).toUpperCase()] = pwd;
     }
-    if (Object.keys(map).length === 0) return '';
-    return encryptWithPassphrase(JSON.stringify(map), pin);
+    const keys = Object.keys(map);
+    if (keys.length === 0) return { blob: '', count: 0 };
+    const blob = await encryptWithPassphrase(JSON.stringify(map), pin);
+    return { blob, count: keys.length };
   }
 
   async function importEncryptedVaultBlob(blob, passphrase) {
@@ -370,6 +371,7 @@
     restoreCachedSessionToken,
     clearSessionToken,
     openPortalWebView,
+    openExternalBrowser,
     pickBackupFolder,
     getPhoneBackupStatus,
     writePhoneBackup,

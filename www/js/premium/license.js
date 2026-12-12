@@ -103,12 +103,10 @@
   }
 
   async function persistLicenseToPhoneFolder(token) {
-    if (!token || !global.GSTVault || typeof global.GSTVault.writePhoneBackup !== 'function') return;
+    if (!token || !global.GSTVault || !global.GSTDB) return;
     try {
-      const st = await global.GSTVault.getPhoneBackupStatus();
-      if (st && st.hasFolder) {
-        await global.GSTVault.writePhoneBackup(String(token), LIC_FILE_NAME);
-      }
+      const dump = await GSTDB.exportAllData();
+      await GSTVault.writePhoneBackup(JSON.stringify(dump), 'gstpulse-auto-backup.json');
     } catch {}
   }
 

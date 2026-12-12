@@ -131,12 +131,30 @@
       console.warn('Auth filingsnapshot skipped:', err.message);
     }
 
-    // 3. Cash & ITC Ledger
+    // 3. Cash & ITC Ledger Balances (Free auto-fetch on portal login/sync)
     try {
       const ledger = await GSTApi.fetchItcCashLedger(settings);
       if (ledger) snapshotPatch.ledger = ledger;
     } catch (err) {
       console.warn('Auth itcashldg skipped:', err.message);
+    }
+    if (global.GSTPremiumApi) {
+      try {
+        if (typeof GSTPremiumApi.fetchCashBalance === 'function') {
+          const cashBal = await GSTPremiumApi.fetchCashBalance(settings);
+          if (cashBal) snapshotPatch.cashBalance = cashBal;
+        }
+      } catch (err) {
+        console.warn('Auth cashbalance skipped:', err.message);
+      }
+      try {
+        if (typeof GSTPremiumApi.fetchCreditBalance === 'function') {
+          const itcBal = await GSTPremiumApi.fetchCreditBalance(settings);
+          if (itcBal) snapshotPatch.itcBalance = itcBal;
+        }
+      } catch (err) {
+        console.warn('Auth itcbalance skipped:', err.message);
+      }
     }
 
     // 4. Aggregate Turnover

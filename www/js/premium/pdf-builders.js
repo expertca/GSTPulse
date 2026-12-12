@@ -1345,6 +1345,135 @@ Designation / Status: ${desig}`,
     };
   }
 
+
+  // -------------------- 5. ELECTRONIC CASH LEDGER STATEMENT PDF --------------------
+  function buildCashLedgerStatementPdfDocDef(tp, stmtData, fyLabel) {
+    const rows = Array.isArray(stmtData && stmtData.tr) ? stmtData.tr : [];
+    const body = [
+      [
+        { text: 'Date / Time', bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Ref / CPIN', bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Period', bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Description', bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Dr/Cr', bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        { text: 'IGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: 'CGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: 'SGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: 'Total (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: 'Balance (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+      ],
+    ];
+
+    for (const r of rows) {
+      const isBalRow = !r.tr_typ;
+      const fill = isBalRow ? '#F1F5F9' : undefined;
+      body.push([
+        { text: `${r.dpt_dt || '-'}${r.dpt_time ? ' ' + r.dpt_time : ''}`, fillColor: fill },
+        { text: r.refNo || r.ref_no || '-', fillColor: fill },
+        { text: r.ret_period || '-', fillColor: fill },
+        { text: r.desc || '-', bold: isBalRow, fillColor: fill },
+        { text: r.tr_typ || '-', alignment: 'center', bold: true, fillColor: fill },
+        { text: fmt2(r.igst && r.igst.tot), alignment: 'right', fillColor: fill },
+        { text: fmt2(r.cgst && r.cgst.tot), alignment: 'right', fillColor: fill },
+        { text: fmt2(r.sgst && r.sgst.tot), alignment: 'right', fillColor: fill },
+        { text: fmt2(r.tot_tr_amt), alignment: 'right', bold: true, fillColor: fill },
+        { text: fmt2(r.tot_rng_bal), alignment: 'right', bold: true, fillColor: fill },
+      ]);
+    }
+
+    return {
+      pageSize: 'A4',
+      pageOrientation: 'landscape',
+      pageMargins: [24, 30, 24, 30],
+      content: [
+        { text: 'ELECTRONIC CASH LEDGER STATEMENT', style: 'header' },
+        {
+          text: `GSTIN: ${tp.gstin}  |  Name: ${tp.legalName || tp.tradeName || '-'}  |  Period: ${stmtData.fr_dt || ''} to ${stmtData.to_dt || ''} (FY ${fyLabel})`,
+          alignment: 'center',
+          fontSize: 8.5,
+          margin: [0, 3, 0, 8],
+        },
+        {
+          style: 'tableExample',
+          table: {
+            headerRows: 1,
+            widths: ['11%', '13%', '7%', '21%', '5%', '8%', '8%', '8%', '9%', '10%'],
+            body,
+          },
+          layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+        },
+      ],
+      styles: {
+        header: { fontSize: 12, bold: true, alignment: 'center' },
+        tableExample: { fontSize: 7.2 },
+      },
+    };
+  }
+
+  // -------------------- 6. ELECTRONIC CREDIT (ITC) LEDGER STATEMENT PDF --------------------
+  function buildCreditLedgerStatementPdfDocDef(tp, stmtData, fyLabel) {
+    const rows = Array.isArray(stmtData && stmtData.tr) ? stmtData.tr : [];
+    const body = [
+      [
+        { text: 'Date', bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Ref / ARN', bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Period', bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Description', bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Dr/Cr', bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        { text: 'IGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: 'CGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: 'SGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: 'Total (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: 'Balance (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+      ],
+    ];
+
+    for (const r of rows) {
+      const isBalRow = !r.tr_typ;
+      const fill = isBalRow ? '#F1F5F9' : undefined;
+      body.push([
+        { text: r.dt || '-', fillColor: fill },
+        { text: r.ref_no || '-', fillColor: fill },
+        { text: r.ret_period || '-', fillColor: fill },
+        { text: r.desc || '-', bold: isBalRow, fillColor: fill },
+        { text: r.tr_typ || '-', alignment: 'center', bold: true, fillColor: fill },
+        { text: fmt2(r.igstTaxAmt), alignment: 'right', fillColor: fill },
+        { text: fmt2(r.cgstTaxAmt), alignment: 'right', fillColor: fill },
+        { text: fmt2(r.sgstTaxAmt), alignment: 'right', fillColor: fill },
+        { text: fmt2(r.tot_tr_amt), alignment: 'right', bold: true, fillColor: fill },
+        { text: fmt2(r.tot_rng_bal), alignment: 'right', bold: true, fillColor: fill },
+      ]);
+    }
+
+    return {
+      pageSize: 'A4',
+      pageOrientation: 'landscape',
+      pageMargins: [24, 30, 24, 30],
+      content: [
+        { text: 'ELECTRONIC CREDIT (ITC) LEDGER STATEMENT', style: 'header' },
+        {
+          text: `GSTIN: ${tp.gstin}  |  Name: ${tp.legalName || tp.tradeName || '-'}  |  Period: ${stmtData.fr_dt || ''} to ${stmtData.to_dt || ''} (FY ${fyLabel})`,
+          alignment: 'center',
+          fontSize: 8.5,
+          margin: [0, 3, 0, 8],
+        },
+        {
+          style: 'tableExample',
+          table: {
+            headerRows: 1,
+            widths: ['9%', '15%', '7%', '21%', '5%', '8%', '8%', '8%', '9%', '10%'],
+            body,
+          },
+          layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+        },
+      ],
+      styles: {
+        header: { fontSize: 12, bold: true, alignment: 'center' },
+        tableExample: { fontSize: 7.2 },
+      },
+    };
+  }
+
   global.GSTPremiumPdf = {
     ensurePdfMakeLoaded,
     renderDocDefToBase64,
@@ -1352,6 +1481,8 @@ Designation / Status: ${desig}`,
     buildGstr3bPdfDocDef,
     buildChallanReceiptPdfDocDef,
     buildLedgerStatementPdfDocDef,
+    buildCashLedgerStatementPdfDocDef,
+    buildCreditLedgerStatementPdfDocDef,
   };
   global.GSTPremiumpdf = global.GSTPremiumPdf;
 })(window);

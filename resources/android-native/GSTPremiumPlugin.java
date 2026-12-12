@@ -355,7 +355,21 @@ public class GSTPremiumPlugin extends Plugin {
         }
     }
 
-    private void dispatchBinaryBytes(PluginCall call, byte[] bytes, String fileName, String mimeType, boolean share, String title) {
+    private void cleanupOldTempExports(File exportDir) {
+        try {
+            File[] files = exportDir.listFiles();
+            if (files == null) return;
+            long cutoff = System.currentTimeMillis() - (24L * 60L * 60L * 1000L);
+            for (File f : files) {
+                if (f.isFile() && f.lastModified() < cutoff) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void dispatchBinaryBytes(PluginCall call, byte[] bytes, String fileName, String mimeType, boolean share, boolean saveToDownloads, String title) {
         Context context = getContext();
         if (context == null) {
             call.reject("Context unavailable");
@@ -363,9 +377,18 @@ public class GSTPremiumPlugin extends Plugin {
         }
         try {
             String safeName = sanitizeFileName(fileName);
-            saveToPublicDownloads(context, bytes, safeName, mimeType);
+            if (saveToDownloads) {
+                saveToPublicDownloads(context, bytes, safeName, mimeType);
+            }
 
-            File cacheFile = new File(context.getCacheDir(), safeName);
+            File exportDir = new File(context.getCacheDir(), "exports");
+            if (!exportDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                exportDir.mkdirs();
+            }
+            cleanupOldTempExports(exportDir);
+
+            File cacheFile = new File(exportDir, safeName);
             try (FileOutputStream fos = new FileOutputStream(cacheFile)) {
                 fos.write(bytes);
                 fos.flush();
@@ -409,7 +432,7 @@ public class GSTPremiumPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("saved", true);
             ret.put("fileName", safeName);
-            ret.put("savedLocation", "Downloads/GSTPulse/" + safeName);
+            ret.put("savedLocation", saveToDownloads ? ("Download/GSTPulse/" + safeName) : "Temp Cache");
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("File export failed: " + e.getMessage());
@@ -423,6 +446,8 @@ public class GSTPremiumPlugin extends Plugin {
         String mimeType = call.getString("mimeType", "application/pdf");
         Boolean shareObj = call.getBoolean("share", false);
         boolean share = shareObj != null && shareObj;
+        Boolean dlObj = call.getBoolean("saveToDownloads", false);
+        boolean saveToDownloads = dlObj != null && dlObj;
         String title = call.getString("title", fileName);
 
         if (base64 == null || base64.isEmpty()) {
@@ -431,7 +456,7 @@ public class GSTPremiumPlugin extends Plugin {
         }
         try {
             byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
-            dispatchBinaryBytes(call, bytes, fileName, mimeType, share, title);
+            dispatchBinaryBytes(call, bytes, fileName, mimeType, share, saveToDownloads, title);
         } catch (Exception e) {
             call.reject("Invalid base64 payload: " + e.getMessage());
         }
@@ -443,6 +468,8 @@ public class GSTPremiumPlugin extends Plugin {
         String zipFileName = call.getString("zipFileName", "GSTPulse-Returns.zip");
         Boolean shareObj = call.getBoolean("share", true);
         boolean share = shareObj == null || shareObj;
+        Boolean dlObj = call.getBoolean("saveToDownloads", !share);
+        boolean saveToDownloads = dlObj != null && dlObj;
         String title = call.getString("title", zipFileName);
 
         if (entries == null || entries.length() == 0) {
@@ -464,7 +491,7 @@ public class GSTPremiumPlugin extends Plugin {
                     zos.closeEntry();
                 }
             }
-            dispatchBinaryBytes(call, baos.toByteArray(), zipFileName, "application/zip", share, title);
+            dispatchBinaryBytes(call, baos.toByteArray(), zipFileName, "application/zip", share, saveToDownloads, title);
         } catch (Exception e) {
             call.reject("ZIP creation failed: " + e.getMessage());
         }

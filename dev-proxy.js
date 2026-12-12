@@ -71,6 +71,10 @@ function resolveTargetUrl(req) {
   if (p.endsWith('/allstates')) {
     return `https://payment.gst.gov.in/master/allstates${q}`;
   }
+  const docIdx = p.indexOf('/document/');
+  if (docIdx !== -1) {
+    return `https://services.gst.gov.in${p.slice(docIdx)}${q}`;
+  }
   const svcIdx = p.indexOf('/services/');
   if (svcIdx !== -1) {
     return `https://services.gst.gov.in${p.slice(svcIdx)}${q}`;

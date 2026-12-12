@@ -75,9 +75,10 @@ jobs:
           tag_name: v${{ steps.meta.outputs.version }}
           name: GSTPulse v${{ steps.meta.outputs.version }}
           body: |
-            - GSTPulse V2.0.0: Offline ECDSA Pro Activation (Device ID + FY + Name) with PRO Badge
-            - Single & Bulk ZIP Return PDFs (GSTR-1 / IFF & GSTR-3B) + WhatsApp/Email sharing
-            - PMT-06 Challan History & Receipt PDFs, Ledger Statement PDF, 4-Tab Client View & WhatsApp/Email Master
-            - UI improvements and bug fixes
+            - Redesigned Client View with top tabs (Profile, Returns, Ledger) for faster navigation and more screen space
+            - Download & share Registration and Tax Certificates (GST REG-06) directly from the Client Profile tab
+            - Offline Return PDFs (GSTR-1 / IFF & GSTR-3B) and Bulk ZIP exports with quick return-type filter chips — generate anytime without re-logging in
+            - Electronic Cash & Credit (ITC) Ledger balances with full Financial Year statements, Annual Turnover view, and smart quarter-wise PMT-06 Challan sync & receipt PDFs
+            - Direct file downloads inside the built-in GST Portal browser, cleaner storage handling, and automatic phone backup in Download/GSTPulse
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

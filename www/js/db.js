@@ -28,6 +28,18 @@
     settings: 'key',
   });
 
+  db.version(4).stores({
+    taxpayers: 'gstin, gstType, status, tradeName, updatedAt',
+    filingPrefs: 'id, gstin, fy',
+    returns: 'id, gstin, fy, [gstin+fy], returnType, periodKey',
+    arns: 'arn, status, arnDate, lastSynced, updatedAt',
+    authSnapshots: 'gstin, updatedAt',
+    returnPayloads: 'id, gstin, fy, [gstin+fy], returnType, periodKey, savedAt',
+    challans: 'id, gstin, fy, [gstin+fy], cpin, pymntDt',
+    ledgerStatements: 'id, gstin, fy, [gstin+fy], type, updatedAt',
+    settings: 'key',
+  });
+
   async function getSettings() {
     const rows = await db.settings.toArray();
     const map = Object.assign({}, GSTConfig.DEFAULT_SETTINGS);
@@ -94,12 +106,19 @@
   }
 
   async function deleteTaxpayer(gstin) {
-    await db.transaction('rw', db.taxpayers, db.filingPrefs, db.returns, db.authSnapshots, async () => {
-      await db.taxpayers.delete(gstin);
-      await db.filingPrefs.where('gstin').equals(gstin).delete();
-      await db.returns.where('gstin').equals(gstin).delete();
-      await db.authSnapshots.delete(gstin);
-    });
+    await db.transaction(
+      'rw',
+      [db.taxpayers, db.filingPrefs, db.returns, db.authSnapshots, db.returnPayloads, db.challans, db.ledgerStatements],
+      async () => {
+        await db.taxpayers.delete(gstin);
+        await db.filingPrefs.where('gstin').equals(gstin).delete();
+        await db.returns.where('gstin').equals(gstin).delete();
+        await db.authSnapshots.delete(gstin);
+        await db.returnPayloads.where('gstin').equals(gstin).delete();
+        await db.challans.where('gstin').equals(gstin).delete();
+        await db.ledgerStatements.where('gstin').equals(gstin).delete();
+      }
+    );
     if (global.GSTVault) {
       await GSTVault.removePassword(gstin);
     }
@@ -223,6 +242,115 @@
     return db.authSnapshots.get(gstin);
   }
 
+  // ------------------ OFFLINE PDF API CACHE, CHALLANS & LEDGERS ------------------
+  function returnPayloadId(gstin, fy, returnType, periodKey) {
+    return `${String(gstin).toUpperCase()}_${String(fy)}_${String(returnType).toUpperCase()}_${String(periodKey).toUpperCase()}`;
+  }
+
+  async function saveReturnPayload(gstin, fy, returnType, periodKey, bundle) {
+    const cleanGstin = String(gstin || '').trim().toUpperCase();
+    const fyStr = String(fy);
+    const rt = String(returnType || '').toUpperCase();
+    const pk = String(periodKey || '').toUpperCase();
+    const id = returnPayloadId(cleanGstin, fyStr, rt, pk);
+    await db.returnPayloads.put({
+      id,
+      gstin: cleanGstin,
+      fy: fyStr,
+      returnType: rt,
+      periodKey: pk,
+      bundle,
+      savedAt: new Date().toISOString(),
+    });
+  }
+
+  async function getReturnPayload(gstin, fy, returnType, periodKey) {
+    const id = returnPayloadId(gstin, fy, returnType, periodKey);
+    const row = await db.returnPayloads.get(id);
+    return row ? row.bundle : null;
+  }
+
+  async function getCachedPayloadKeysForFY(gstin, fy) {
+    const rows = await db.returnPayloads
+      .where('[gstin+fy]')
+      .equals([String(gstin || '').toUpperCase(), String(fy)])
+      .toArray();
+    const set = new Set();
+    for (const r of rows) {
+      set.add(`${r.returnType}_${r.periodKey}`);
+    }
+    return set;
+  }
+
+  async function upsertChallans(gstin, fy, list) {
+    const cleanGstin = String(gstin || '').trim().toUpperCase();
+    const fyStr = String(fy);
+    if (!Array.isArray(list) || list.length === 0) return;
+    await db.transaction('rw', db.challans, async () => {
+      for (const item of list) {
+        if (!item || !item.cpin) continue;
+        const cpin = String(item.cpin).trim();
+        const id = `${cleanGstin}_${fyStr}_${cpin}`;
+        const prev = await db.challans.get(id);
+        await db.challans.put(
+          Object.assign({}, prev || {}, item, {
+            id,
+            gstin: cleanGstin,
+            fy: fyStr,
+            cpin,
+            pymntDt: item.payment_dt || item.pymnt_dt || item.chln_cre_dt || (prev && prev.pymntDt) || '',
+            updatedAt: new Date().toISOString(),
+          })
+        );
+      }
+    });
+  }
+
+  async function getChallansForFY(gstin, fy) {
+    const rows = await db.challans
+      .where('[gstin+fy]')
+      .equals([String(gstin || '').toUpperCase(), String(fy)])
+      .toArray();
+    return rows.sort((a, b) => String(b.cpin).localeCompare(String(a.cpin)));
+  }
+
+  async function saveChallanReceipt(gstin, fy, cpin, receiptData) {
+    const cleanGstin = String(gstin || '').trim().toUpperCase();
+    const fyStr = String(fy);
+    const cleanCpin = String(cpin).trim();
+    const id = `${cleanGstin}_${fyStr}_${cleanCpin}`;
+    const prev = (await db.challans.get(id)) || { id, gstin: cleanGstin, fy: fyStr, cpin: cleanCpin };
+    await db.challans.put(
+      Object.assign({}, prev, {
+        receiptData,
+        updatedAt: new Date().toISOString(),
+      })
+    );
+  }
+
+  async function saveLedgerStatement(gstin, fy, type, payload) {
+    const cleanGstin = String(gstin || '').trim().toUpperCase();
+    const fyStr = String(fy);
+    const cleanType = String(type || 'cash').toLowerCase();
+    const id = `${cleanGstin}_${fyStr}_${cleanType}`;
+    await db.ledgerStatements.put({
+      id,
+      gstin: cleanGstin,
+      fy: fyStr,
+      type: cleanType,
+      payload,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  async function getLedgerStatement(gstin, fy, type) {
+    const id = `${String(gstin || '').toUpperCase()}_${String(fy)}_${String(type || 'cash').toLowerCase()}`;
+    const row = await db.ledgerStatements.get(id);
+    return row ? row.payload : null;
+  }
+
+
+
   async function upsertArn(record) {
     const existing = await db.arns.get(record.arn);
     const merged = Object.assign(
@@ -269,7 +397,7 @@
     }
   }
 
-  for (const tblName of ['taxpayers', 'filingPrefs', 'returns', 'arns', 'authSnapshots']) {
+  for (const tblName of ['taxpayers', 'filingPrefs', 'returns', 'arns', 'authSnapshots', 'challans']) {
     const tbl = db[tblName];
     if (tbl && tbl.hook) {
       tbl.hook('creating', () => notifyDataChanged());
@@ -304,9 +432,16 @@
     ]);
 
     let vaultBlob = '';
+    let vaultEncryptedCount = 0;
     try {
       if (global.GSTVault && typeof global.GSTVault.exportEncryptedVaultBlob === 'function') {
-        vaultBlob = await global.GSTVault.exportEncryptedVaultBlob(taxpayers.map((t) => t.gstin));
+        const vRes = await global.GSTVault.exportEncryptedVaultBlob(taxpayers.map((t) => t.gstin));
+        if (vRes && typeof vRes === 'object') {
+          vaultBlob = vRes.blob || '';
+          vaultEncryptedCount = Number(vRes.count || 0);
+        } else if (typeof vRes === 'string') {
+          vaultBlob = vRes;
+        }
       }
     } catch {}
 
@@ -322,6 +457,7 @@
       version: GSTConfig.APP_VERSION,
       exportedAt: new Date().toISOString(),
       vaultBlob: vaultBlob || undefined,
+      vaultEncryptedCount: vaultEncryptedCount || undefined,
       premiumLicenseToken: premiumLicenseToken || undefined,
       data: { taxpayers, filingPrefs, returns, arns, authSnapshots, settings },
     };
@@ -361,15 +497,22 @@
   }
 
   async function clearAllData() {
-    await db.transaction('rw', db.taxpayers, db.filingPrefs, db.returns, db.arns, db.authSnapshots, async () => {
-      await Promise.all([
-        db.taxpayers.clear(),
-        db.filingPrefs.clear(),
-        db.returns.clear(),
-        db.arns.clear(),
-        db.authSnapshots.clear(),
-      ]);
-    });
+    await db.transaction(
+      'rw',
+      [db.taxpayers, db.filingPrefs, db.returns, db.arns, db.authSnapshots, db.returnPayloads, db.challans, db.ledgerStatements],
+      async () => {
+        await Promise.all([
+          db.taxpayers.clear(),
+          db.filingPrefs.clear(),
+          db.returns.clear(),
+          db.arns.clear(),
+          db.authSnapshots.clear(),
+          db.returnPayloads.clear(),
+          db.challans.clear(),
+          db.ledgerStatements.clear(),
+        ]);
+      }
+    );
   }
 
   async function seedDemoData() {
@@ -440,6 +583,14 @@
     getReturnsByGstin,
     saveAuthSnapshot,
     getAuthSnapshot,
+    saveReturnPayload,
+    getReturnPayload,
+    getCachedPayloadKeysForFY,
+    upsertChallans,
+    getChallansForFY,
+    saveChallanReceipt,
+    saveLedgerStatement,
+    getLedgerStatement,
     upsertArn,
     deleteArn,
     exportAllData,

@@ -9,10 +9,18 @@
     GSTR3B_TAXPAYABLE: '/returns/auth/api/gstr3b/taxpayble',
     GSTR3B_AUTOPOP: '/returns/auth/api/gstr3b/getr1r3bliab',
     GSTR3B_SYSINT: '/returns/auth/api/gstr3b/sysint',
+    GET_CERTS: '/services/auth/api/get/certs',
+    DOC_CERT_PREFIX: '/document/certs',
+    CASH_BALANCE: '/payment/auth/api/cashbalance',
+    CASH_DETAILS: '/payment/auth/api/cashdetls',
+    ITC_BALANCE: '/returns/auth/api/itcbalance',
+    ITC_DETAILS: '/returns/auth/api/itcdtls',
+    PROV_ITC: '/returns/auth/api/provitc',
+    ITC_BLOCK_BAL: '/returns/auth/api/itcblckbal',
+    ITC_BLOCK_DTLS: '/returns/auth/api/blockunbldtls',
     CHALLAN_LIST: '/payment/auth/challan/getlist',
     CHALLAN_SUMMARY: '/payment/auth/challan/getSummary',
     CHALLAN_RECEIPT: '/payment/auth/challan/getReceipt',
-    PAYMENT_DETAILS: '/payment/auth/get/details',
     ALL_STATES: '/master/allstates',
   };
 
@@ -32,6 +40,23 @@
     return `${String(monthNum).padStart(2, '0')}${calYear}`;
   }
 
+  function formatDDMMYYYY(dateObj) {
+    const dd = String(dateObj.getDate()).padStart(2, '0');
+    const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
+    const yyyy = dateObj.getFullYear();
+    return `${dd}/${mm}/${yyyy}`;
+  }
+
+  function getFyDateBounds(fy) {
+    const fyNum = parseInt(String(fy), 10);
+    const fyStart = new Date(fyNum, 3, 1); // 01 Apr
+    const fyEnd = new Date(fyNum + 1, 2, 31); // 31 Mar
+    const today = new Date();
+    const effectiveEnd = fyEnd > today ? today : fyEnd;
+    return { fyNum, fyStart, fyEnd, effectiveEnd };
+  }
+
+  // -------------------- RETURN FORM DETAILS & SUMMARIES --------------------
   async function fetchFormDetails(rtnPrd, rtnTyp, settings) {
     const res = await GSTHttp.requestJson({
       hostType: 'return',
@@ -140,82 +165,270 @@
     };
   }
 
-  async function fetchGstr3bAutoPop(rtnPrd, settings) {
+  // -------------------- REGISTRATION & TAX CERTIFICATES (FREE) --------------------
+  async function fetchCertificates(settings) {
     const res = await GSTHttp.requestJson({
-      hostType: 'return',
-      path: `${V2_ENDPOINTS.GSTR3B_AUTOPOP}?retPeriod=${encodeURIComponent(rtnPrd)}`,
+      hostType: 'services',
+      path: V2_ENDPOINTS.GET_CERTS,
+      method: 'GET',
+      extraHeaders: {
+        Referer: 'https://services.gst.gov.in/services/auth/certs',
+      },
+      settings,
+    });
+    if (!res.ok) {
+      throw new Error('Failed to load certificates from GST portal.');
+    }
+    if (Array.isArray(res.data)) return res.data;
+    if (res.data && Array.isArray(res.data.data)) return res.data.data;
+    return [];
+  }
+
+  async function fetchCertificatePdfBase64(docId, applnId, settings) {
+    const path = `${V2_ENDPOINTS.DOC_CERT_PREFIX}/${encodeURIComponent(docId)}/${encodeURIComponent(applnId)}`;
+    const mode = GSTHttp.resolveEffectiveMode(settings);
+    const plugins = GSTHttp.getPlugins();
+
+    if (mode === 'capacitor' && plugins.CapacitorHttp && typeof plugins.CapacitorHttp.request === 'function') {
+      const url = `${GSTConfig.ENDPOINTS.SERVICES_BASE}${path}`;
+      const nativeRes = await plugins.CapacitorHttp.request({
+        url,
+        method: 'GET',
+        headers: {
+          Accept: 'application/pdf,application/octet-stream,*/*',
+          Referer: 'https://services.gst.gov.in/services/auth/certs',
+        },
+        connectTimeout: 25000,
+        readTimeout: 25000,
+        responseType: 'blob',
+      });
+      const status = Number(nativeRes.status || 0);
+      if (status < 200 || status >= 300) {
+        throw new Error(`Certificate PDF download failed (HTTP ${status}).`);
+      }
+      const raw = String(nativeRes.data || '').trim();
+      const b64 = raw.includes(',') ? raw.split(',')[1] : raw;
+      if (!b64) throw new Error('Empty certificate PDF response.');
+      return b64;
+    }
+
+    const base = GSTHttp.sanitizeProxyBase(settings && settings.proxyBaseUrl);
+    const res = await fetch(`${base}${path}`, {
+      method: 'GET',
+      headers: {
+        'X-Target-Host': 'services.gst.gov.in',
+        Referer: 'https://services.gst.gov.in/services/auth/certs',
+      },
+    });
+    if (!res.ok) throw new Error(`Certificate download failed (HTTP ${res.status}).`);
+    const buf = await res.arrayBuffer();
+    const u8 = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+    return btoa(bin);
+  }
+
+  // -------------------- CASH & CREDIT LEDGER BALANCES (FREE) & STATEMENTS (PRO) --------------------
+  async function fetchCashBalance(settings) {
+    const res = await GSTHttp.requestJson({
+      hostType: 'payment',
+      path: V2_ENDPOINTS.CASH_BALANCE,
       method: 'GET',
       settings,
     });
-    if (!res.ok || !res.data || Number(res.data.status) !== 1) {
-      throw new Error('Could not load GSTR-1 / 2B auto-populated liability summary.');
+    if (!res.ok || !res.data || typeof res.data !== 'object') {
+      throw new Error('Failed to fetch Electronic Cash Ledger balance.');
     }
-    return res.data.data || {};
+    return res.data;
   }
 
-  function formatDDMMYYYY(dateObj) {
-    const dd = String(dateObj.getDate()).padStart(2, '0');
-    const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
-    const yyyy = dateObj.getFullYear();
-    return `${dd}/${mm}/${yyyy}`;
+  async function fetchCashLedgerStatement(fy, settings, customRange) {
+    let fdate;
+    let tdate;
+    if (customRange && customRange.fdate && customRange.tdate) {
+      fdate = customRange.fdate;
+      tdate = customRange.tdate;
+    } else {
+      const { fyStart, effectiveEnd } = getFyDateBounds(fy);
+      if (effectiveEnd < fyStart) {
+        return { fr_dt: formatDDMMYYYY(fyStart), to_dt: formatDDMMYYYY(fyStart), tr: [] };
+      }
+      fdate = formatDDMMYYYY(fyStart);
+      tdate = formatDDMMYYYY(effectiveEnd);
+    }
+
+    const res = await GSTHttp.requestJson({
+      hostType: 'payment',
+      path: `${V2_ENDPOINTS.CASH_DETAILS}?fdate=${encodeURIComponent(fdate)}&tdate=${encodeURIComponent(tdate)}`,
+      method: 'GET',
+      settings,
+    });
+    if (!res.ok || !res.data || !Array.isArray(res.data.tr)) {
+      throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch Cash Ledger statement.');
+    }
+    return res.data;
   }
 
-  // Splits FY into 90-day windows so GSTN never throws PMT9071 ("Invalid Search Limit")
-  async function fetchChallanHistory(gstin, fy, settings) {
-    const fyNum = parseInt(String(fy), 10);
-    const fyStart = new Date(fyNum, 3, 1); // 01 Apr
-    const fyEnd = new Date(fyNum + 1, 2, 31); // 31 Mar
-    const today = new Date();
-    const effectiveEnd = fyEnd > today ? today : fyEnd;
+  async function fetchCreditBalance(settings) {
+    const res = await GSTHttp.requestJson({
+      hostType: 'return',
+      path: V2_ENDPOINTS.ITC_BALANCE,
+      method: 'GET',
+      settings,
+    });
+    if (!res.ok || !res.data || typeof res.data !== 'object') {
+      throw new Error('Failed to fetch Electronic Credit Ledger balance.');
+    }
+    return res.data;
+  }
 
-    if (effectiveEnd < fyStart) {
-      return [];
+  async function fetchCreditLedgerStatement(fy, settings, customRange) {
+    let fdate;
+    let tdate;
+    if (customRange && customRange.fdate && customRange.tdate) {
+      fdate = customRange.fdate;
+      tdate = customRange.tdate;
+    } else {
+      const { fyStart, effectiveEnd } = getFyDateBounds(fy);
+      if (effectiveEnd < fyStart) {
+        return { fr_dt: formatDDMMYYYY(fyStart), to_dt: formatDDMMYYYY(fyStart), tr: [] };
+      }
+      fdate = formatDDMMYYYY(fyStart);
+      tdate = formatDDMMYYYY(effectiveEnd);
     }
 
-    const windows = [];
-    let cursor = new Date(fyStart.getTime());
-    while (cursor <= effectiveEnd) {
-      const winEnd = new Date(cursor.getTime() + 88 * 24 * 60 * 60 * 1000);
-      const clampedEnd = winEnd > effectiveEnd ? effectiveEnd : winEnd;
-      windows.push({
-        fm: formatDDMMYYYY(cursor),
-        to: formatDDMMYYYY(clampedEnd),
-      });
-      cursor = new Date(clampedEnd.getTime() + 24 * 60 * 60 * 1000);
+    const res = await GSTHttp.requestJson({
+      hostType: 'return',
+      path: `${V2_ENDPOINTS.ITC_DETAILS}?fdate=${encodeURIComponent(fdate)}&tdate=${encodeURIComponent(tdate)}`,
+      method: 'GET',
+      settings,
+    });
+    if (!res.ok || !res.data || !Array.isArray(res.data.tr)) {
+      throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch Credit Ledger statement.');
     }
+    return res.data;
+  }
 
-    const byCpin = new Map();
-    for (const w of windows) {
-      const path = `${V2_ENDPOINTS.CHALLAN_LIST}?fm_dt=${encodeURIComponent(w.fm)}&to_dt=${encodeURIComponent(w.to)}&gstin=${encodeURIComponent(gstin)}`;
-      const res = await GSTHttp.requestJson({
-        hostType: 'payment',
-        path,
+  async function fetchDevProvisionalAndBlockedItc(fy, settings) {
+    const { fyStart, effectiveEnd } = getFyDateBounds(fy);
+    const fdate = formatDDMMYYYY(fyStart);
+    const tdate = formatDDMMYYYY(effectiveEnd < fyStart ? fyStart : effectiveEnd);
+
+    const [provRes, blckBalRes, blckDtlsRes] = await Promise.all([
+      GSTHttp.requestJson({ hostType: 'return', path: V2_ENDPOINTS.PROV_ITC, method: 'GET', settings }).catch((e) => ({ ok: false, error: e.message })),
+      GSTHttp.requestJson({ hostType: 'return', path: V2_ENDPOINTS.ITC_BLOCK_BAL, method: 'GET', settings }).catch((e) => ({ ok: false, error: e.message })),
+      GSTHttp.requestJson({
+        hostType: 'return',
+        path: `${V2_ENDPOINTS.ITC_BLOCK_DTLS}?fdate=${encodeURIComponent(fdate)}&tdate=${encodeURIComponent(tdate)}`,
         method: 'GET',
         settings,
+      }).catch((e) => ({ ok: false, error: e.message })),
+    ]);
+
+    return {
+      provItc: provRes.ok ? provRes.data : { error: provRes.error || 'Unavailable' },
+      blockBal: blckBalRes.ok ? blckBalRes.data : { error: blckBalRes.error || 'Unavailable' },
+      blockDtls: blckDtlsRes.ok ? blckDtlsRes.data : { error: blckDtlsRes.error || 'Unavailable' },
+    };
+  }
+
+  // -------------------- SMART FY QUARTER-CHUNKED CHALLAN SYNC --------------------
+  function buildQuarterWindowsForFy(fy) {
+    const fyNum = parseInt(String(fy), 10);
+    const today = new Date();
+    const rawQuarters = [
+      { key: 'Q1', start: new Date(fyNum, 3, 1), end: new Date(fyNum, 5, 30) },
+      { key: 'Q2', start: new Date(fyNum, 6, 1), end: new Date(fyNum, 8, 30) },
+      { key: 'Q3', start: new Date(fyNum, 9, 1), end: new Date(fyNum, 11, 31) },
+      { key: 'Q4', start: new Date(fyNum + 1, 0, 1), end: new Date(fyNum + 1, 2, 31) },
+    ];
+
+    const windows = [];
+    for (const q of rawQuarters) {
+      if (q.start > today) continue;
+      const clampedEnd = q.end > today ? today : q.end;
+      const isCompleted = q.end < today;
+      windows.push({
+        key: q.key,
+        fm: formatDDMMYYYY(q.start),
+        to: formatDDMMYYYY(clampedEnd),
+        isCompleted,
       });
+    }
+    return windows;
+  }
+
+  function chunkDateRange90Days(startDate, endDate) {
+    const chunks = [];
+    let cursor = new Date(startDate.getTime());
+    while (cursor <= endDate) {
+      const nextEnd = new Date(cursor.getTime() + 88 * 24 * 60 * 60 * 1000);
+      const clamped = nextEnd > endDate ? endDate : nextEnd;
+      chunks.push({
+        fm: formatDDMMYYYY(cursor),
+        to: formatDDMMYYYY(clamped),
+      });
+      cursor = new Date(clamped.getTime() + 24 * 60 * 60 * 1000);
+    }
+    return chunks;
+  }
+
+  async function fetchSmartChallanHistory(gstin, fy, settings, options = {}) {
+    const fyStr = String(fy);
+    const forceFull = Boolean(options.forceFull);
+    const authSnap = (await GSTDB.getAuthSnapshot(gstin)) || {};
+    const syncedMap = (authSnap.challanSyncedQuarters && authSnap.challanSyncedQuarters[fyStr]) || {};
+
+    const byCpin = new Map();
+    const cachedExisting = await GSTDB.getChallansForFY(gstin, fyStr);
+    for (const c of cachedExisting) {
+      if (c && c.cpin) byCpin.set(String(c.cpin), c);
+    }
+
+    if (options.customStart && options.customEnd) {
+      const chunks = chunkDateRange90Days(options.customStart, options.customEnd);
+      for (const w of chunks) {
+        const path = `${V2_ENDPOINTS.CHALLAN_LIST}?fm_dt=${encodeURIComponent(w.fm)}&to_dt=${encodeURIComponent(w.to)}&gstin=${encodeURIComponent(gstin)}`;
+        const res = await GSTHttp.requestJson({ hostType: 'payment', path, method: 'GET', settings });
+        if (res.ok && Array.isArray(res.data)) {
+          for (const item of res.data) {
+            if (item && item.cpin) byCpin.set(String(item.cpin), item);
+          }
+        }
+      }
+      const mergedCustom = Array.from(byCpin.values());
+      await GSTDB.upsertChallans(gstin, fyStr, mergedCustom);
+      return GSTDB.getChallansForFY(gstin, fyStr);
+    }
+
+    const qWindows = buildQuarterWindowsForFy(fyStr);
+    const nextSyncedQuarters = Object.assign({}, syncedMap);
+
+    for (const w of qWindows) {
+      if (!forceFull && w.isCompleted && syncedMap[w.key]) {
+        continue;
+      }
+      const path = `${V2_ENDPOINTS.CHALLAN_LIST}?fm_dt=${encodeURIComponent(w.fm)}&to_dt=${encodeURIComponent(w.to)}&gstin=${encodeURIComponent(gstin)}`;
+      const res = await GSTHttp.requestJson({ hostType: 'payment', path, method: 'GET', settings });
       if (res.ok && Array.isArray(res.data)) {
         for (const item of res.data) {
           if (item && item.cpin) byCpin.set(String(item.cpin), item);
         }
-      }
-    }
-
-    // Also merge default recent list if within this FY
-    if (byCpin.size === 0) {
-      const fallbackRes = await GSTHttp.requestJson({
-        hostType: 'payment',
-        path: `${V2_ENDPOINTS.CHALLAN_LIST}?gstin=${encodeURIComponent(gstin)}`,
-        method: 'GET',
-        settings,
-      });
-      if (fallbackRes.ok && Array.isArray(fallbackRes.data)) {
-        for (const item of fallbackRes.data) {
-          if (item && item.cpin) byCpin.set(String(item.cpin), item);
+        if (w.isCompleted) {
+          nextSyncedQuarters[w.key] = true;
         }
       }
     }
 
-    return Array.from(byCpin.values()).sort((a, b) => String(b.cpin).localeCompare(String(a.cpin)));
+    const merged = Array.from(byCpin.values());
+    await GSTDB.upsertChallans(gstin, fyStr, merged);
+    await GSTDB.saveAuthSnapshot(gstin, {
+      challanSyncedQuarters: Object.assign({}, authSnap.challanSyncedQuarters || {}, {
+        [fyStr]: nextSyncedQuarters,
+      }),
+    });
+
+    return GSTDB.getChallansForFY(gstin, fyStr);
   }
 
   async function getStatesMaster(settings) {
@@ -278,11 +491,19 @@
   global.GSTPremiumApi = {
     V2_ENDPOINTS,
     periodKeyToRtnPrd,
+    formatDDMMYYYY,
+    getFyDateBounds,
     fetchFormDetails,
     fetchGstr1PdfBundle,
     fetchGstr3bPdfBundle,
-    fetchGstr3bAutoPop,
-    fetchChallanHistory,
+    fetchCertificates,
+    fetchCertificatePdfBase64,
+    fetchCashBalance,
+    fetchCashLedgerStatement,
+    fetchCreditBalance,
+    fetchCreditLedgerStatement,
+    fetchDevProvisionalAndBlockedItc,
+    fetchSmartChallanHistory,
     fetchChallanReceiptData,
   };
 })(window);

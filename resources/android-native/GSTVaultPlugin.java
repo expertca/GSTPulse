@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.app.KeyguardManager;
 import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -11,7 +13,9 @@ import android.content.UriPermission;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Environment;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
@@ -27,6 +31,9 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
+import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -36,6 +43,7 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.FileProvider;
@@ -409,27 +417,39 @@ public class GSTVaultPlugin extends Plugin {
                 );
                 titleView.setLayoutParams(titleParams);
 
+                Button browserBtn = new Button(activity);
+                browserBtn.setText("Browser");
+                browserBtn.setTextColor(Color.WHITE);
+                browserBtn.setBackgroundColor(Color.parseColor("#334155"));
+                browserBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                LinearLayout.LayoutParams brwParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(activity, 34)
+                );
+                brwParams.setMargins(0, 0, dp(activity, 6), 0);
+                browserBtn.setLayoutParams(brwParams);
+
                 Button reloadBtn = new Button(activity);
                 reloadBtn.setText("Reload");
                 reloadBtn.setTextColor(Color.WHITE);
                 reloadBtn.setBackgroundColor(Color.parseColor("#1E293B"));
-                reloadBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                reloadBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
                 LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, dp(activity, 34)
                 );
-                btnParams.setMargins(0, 0, dp(activity, 8), 0);
+                btnParams.setMargins(0, 0, dp(activity, 6), 0);
                 reloadBtn.setLayoutParams(btnParams);
 
                 Button closeBtn = new Button(activity);
                 closeBtn.setText("Close");
                 closeBtn.setTextColor(Color.WHITE);
                 closeBtn.setBackgroundColor(Color.parseColor("#2563EB"));
-                closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
                 closeBtn.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, dp(activity, 34)
                 ));
 
                 toolbar.addView(titleView);
+                toolbar.addView(browserBtn);
                 toolbar.addView(reloadBtn);
                 toolbar.addView(closeBtn);
 
@@ -471,6 +491,39 @@ public class GSTVaultPlugin extends Plugin {
                     }
                 });
 
+                webView.addJavascriptInterface(new Object() {
+                    @JavascriptInterface
+                    public void onBlobData(String dataUrl, String suggestedName, String mimeType) {
+                        handleWebViewDataUrlDownload(activity, dataUrl, suggestedName, mimeType);
+                    }
+                }, "GSTPulseBlobBridge");
+
+                webView.setDownloadListener(new DownloadListener() {
+                    @Override
+                    public void onDownloadStart(String dlUrl, String userAgent, String contentDisposition, String mimeType, long contentLength) {
+                        if (dlUrl == null || dlUrl.isEmpty()) return;
+                        String guessedName = URLUtil.guessFileName(dlUrl, contentDisposition, mimeType);
+                        if (dlUrl.startsWith("data:")) {
+                            handleWebViewDataUrlDownload(activity, dlUrl, guessedName, mimeType);
+                            return;
+                        }
+                        if (dlUrl.startsWith("blob:")) {
+                            String safeJsUrl = dlUrl.replace("\\", "\\\\").replace("'", "\\'");
+                            String safeJsName = guessedName.replace("\\", "\\\\").replace("'", "\\'");
+                            String safeJsMime = (mimeType != null ? mimeType : "application/pdf").replace("'", "\\'");
+                            String js = "(function(){" +
+                                "fetch('" + safeJsUrl + "').then(function(r){return r.blob();}).then(function(b){" +
+                                "var fr=new FileReader();fr.onloadend=function(){GSTPulseBlobBridge.onBlobData(fr.result,'" + safeJsName + "',b.type||'" + safeJsMime + "');};fr.readAsDataURL(b);" +
+                                "}).catch(function(e){console.error(e);});" +
+                                "})();";
+                            webView.evaluateJavascript(js, null);
+                            return;
+                        }
+                        String cookies = CookieManager.getInstance().getCookie(dlUrl);
+                        downloadAuthenticatedWebViewFile(activity, dlUrl, cookies, userAgent, guessedName, mimeType);
+                    }
+                });
+
                 webView.setWebViewClient(new WebViewClient() {
                     @Override
                     public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -483,6 +536,16 @@ public class GSTVaultPlugin extends Plugin {
                     }
                 });
 
+                browserBtn.setOnClickListener(v -> {
+                    try {
+                        String cur = webView.getUrl();
+                        Intent extIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(cur != null && !cur.isEmpty() ? cur : url));
+                        extIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        activity.startActivity(extIntent);
+                    } catch (Exception ex) {
+                        Toast.makeText(activity, "No external browser found", Toast.LENGTH_SHORT).show();
+                    }
+                });
                 reloadBtn.setOnClickListener(v -> webView.reload());
                 closeBtn.setOnClickListener(v -> {
                     CookieManager.getInstance().flush();
@@ -521,6 +584,143 @@ public class GSTVaultPlugin extends Plugin {
         });
     }
 
+
+
+    private void openTempExportedFile(Activity activity, File file, String mimeType) {
+        activity.runOnUiThread(() -> {
+            try {
+                Uri contentUri = FileProvider.getUriForFile(
+                    activity,
+                    activity.getPackageName() + ".fileprovider",
+                    file
+                );
+                String effectiveMime = (mimeType != null && !mimeType.isEmpty() && !"application/octet-stream".equals(mimeType))
+                    ? mimeType
+                    : "application/pdf";
+                Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+                viewIntent.setDataAndType(contentUri, effectiveMime);
+                viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    activity.startActivity(viewIntent);
+                } catch (Exception noViewer) {
+                    Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                    sendIntent.setType(effectiveMime);
+                    sendIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                    sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Intent chooser = Intent.createChooser(sendIntent, file.getName());
+                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(chooser);
+                }
+            } catch (Exception e) {
+                Toast.makeText(activity, "Downloaded to cache: " + file.getName(), Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private File writeTempExportBytes(Context context, String rawName, byte[] bytes) throws Exception {
+        String safeName = (rawName == null || rawName.trim().isEmpty())
+            ? "GSTPortal-File.pdf"
+            : rawName.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
+        File exportDir = new File(context.getCacheDir(), "exports");
+        if (!exportDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            exportDir.mkdirs();
+        }
+        File outFile = new File(exportDir, safeName);
+        try (FileOutputStream fos = new FileOutputStream(outFile)) {
+            fos.write(bytes);
+            fos.flush();
+        }
+        return outFile;
+    }
+
+    private void handleWebViewDataUrlDownload(Activity activity, String dataUrl, String suggestedName, String mimeType) {
+        Executors.newSingleThreadExecutor().execute(() -> {
+            try {
+                int commaIdx = dataUrl.indexOf(',');
+                if (commaIdx < 0) return;
+                String meta = dataUrl.substring(5, commaIdx);
+                String payload = dataUrl.substring(commaIdx + 1);
+                byte[] bytes = meta.contains(";base64")
+                    ? Base64.decode(payload, Base64.DEFAULT)
+                    : payload.getBytes(StandardCharsets.UTF_8);
+                File f = writeTempExportBytes(activity, suggestedName, bytes);
+                openTempExportedFile(activity, f, mimeType);
+            } catch (Exception e) {
+                activity.runOnUiThread(() ->
+                    Toast.makeText(activity, "Download failed: " + e.getMessage(), Toast.LENGTH_SHORT).show()
+                );
+            }
+        });
+    }
+
+    private void downloadAuthenticatedWebViewFile(Activity activity, String dlUrl, String cookies, String userAgent, String suggestedName, String mimeType) {
+        activity.runOnUiThread(() ->
+            Toast.makeText(activity, "Downloading " + suggestedName + "...", Toast.LENGTH_SHORT).show()
+        );
+        Executors.newSingleThreadExecutor().execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL u = new URL(dlUrl);
+                conn = (HttpURLConnection) u.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(25000);
+                conn.setInstanceFollowRedirects(true);
+                if (cookies != null && !cookies.isEmpty()) {
+                    conn.setRequestProperty("Cookie", cookies);
+                }
+                if (userAgent != null && !userAgent.isEmpty()) {
+                    conn.setRequestProperty("User-Agent", userAgent);
+                }
+                conn.setRequestProperty("Referer", "https://www.gst.gov.in/");
+
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    throw new Exception("HTTP " + code);
+                }
+                String ct = conn.getContentType();
+                String finalMime = (ct != null && !ct.isEmpty()) ? ct.split(";")[0].trim() : mimeType;
+
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                try (InputStream is = conn.getInputStream()) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        baos.write(buf, 0, n);
+                    }
+                }
+                File f = writeTempExportBytes(activity, suggestedName, baos.toByteArray());
+                openTempExportedFile(activity, f, finalMime);
+            } catch (Exception e) {
+                activity.runOnUiThread(() ->
+                    Toast.makeText(activity, "Portal download failed: " + e.getMessage(), Toast.LENGTH_LONG).show()
+                );
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openExternalBrowser(PluginCall call) {
+        String url = call.getString("url", "https://www.gst.gov.in/");
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Unable to open browser: " + e.getMessage());
+        }
+    }
 
     @PluginMethod
     public void downloadAndInstallApk(PluginCall call) {
@@ -714,103 +914,87 @@ public class GSTVaultPlugin extends Plugin {
         return null;
     }
 
-    @PluginMethod
-    public void pickBackupFolder(PluginCall call) {
-        Activity activity = getActivity();
-        if (activity == null) {
-            call.reject("Activity unavailable");
-            return;
-        }
-        try {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-            intent.addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-            );
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Uri initialDocs = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADocuments");
-                intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialDocs);
-            }
-            startActivityForResult(call, intent, "handlePickBackupFolderResult");
-        } catch (Exception e) {
-            call.reject("Cannot open folder picker: " + e.getMessage());
-        }
+    private static final String FIXED_BACKUP_FOLDER_LABEL = "Download/GSTPulse";
+
+    private static class MediaStoreBackupEntry {
+        Uri uri;
+        long lastModifiedMs;
+        long sizeBytes;
     }
 
-    @ActivityCallback
-    private void handlePickBackupFolderResult(PluginCall call, ActivityResult result) {
-        if (call == null) return;
-        if (result == null || result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
-            JSObject ret = new JSObject();
-            ret.put("cancelled", true);
-            call.resolve(ret);
-            return;
-        }
-        Uri treeUri = result.getData().getData();
-        Context context = getContext();
-        if (treeUri == null || context == null) {
-            call.reject("No folder selected");
-            return;
-        }
+    private MediaStoreBackupEntry findMediaStoreBackup(Context context, String fileName) {
+        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null;
         try {
             ContentResolver resolver = context.getContentResolver();
-            int takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
-            resolver.takePersistableUriPermission(treeUri, takeFlags);
+            String[] projection = new String[]{
+                MediaStore.Downloads._ID,
+                MediaStore.Downloads.DISPLAY_NAME,
+                MediaStore.Downloads.RELATIVE_PATH,
+                MediaStore.Downloads.DATE_MODIFIED,
+                MediaStore.Downloads.SIZE
+            };
+            String selection = MediaStore.Downloads.DISPLAY_NAME + "=? AND " + MediaStore.Downloads.RELATIVE_PATH + " LIKE ?";
+            String[] selectionArgs = new String[]{fileName, "%Download/GSTPulse%"};
+            try (Cursor cursor = resolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                MediaStore.Downloads.DATE_MODIFIED + " DESC"
+            )) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    long id = cursor.getLong(0);
+                    long modSec = cursor.getLong(3);
+                    long size = cursor.getLong(4);
+                    MediaStoreBackupEntry entry = new MediaStoreBackupEntry();
+                    entry.uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id);
+                    entry.lastModifiedMs = modSec > 0 ? modSec * 1000L : System.currentTimeMillis();
+                    entry.sizeBytes = size;
+                    return entry;
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
 
-            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            prefs.edit().putString(PREF_BACKUP_TREE_URI, treeUri.toString()).apply();
-
-            Uri rootDocUri = DocumentsContract.buildDocumentUriUsingTree(
-                treeUri,
-                DocumentsContract.getTreeDocumentId(treeUri)
-            );
-            String folderName = queryDocumentDisplayName(resolver, rootDocUri);
-            ChildDocInfo existing = findChildDocument(resolver, treeUri, DEFAULT_BACKUP_FILENAME);
-
-            JSObject ret = new JSObject();
-            ret.put("selected", true);
-            ret.put("folderName", folderName);
-            ret.put("hasExistingBackup", existing != null);
-            ret.put("lastModified", existing != null ? existing.lastModified : 0L);
-            call.resolve(ret);
-        } catch (Exception e) {
-            call.reject("Failed to access selected folder: " + e.getMessage());
-        }
+    @PluginMethod
+    public void pickBackupFolder(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("selected", true);
+        ret.put("folderName", FIXED_BACKUP_FOLDER_LABEL);
+        ret.put("hasExistingBackup", false);
+        ret.put("lastModified", 0L);
+        call.resolve(ret);
     }
 
     @PluginMethod
     public void getPhoneBackupStatus(PluginCall call) {
         Context context = getContext();
-        Uri treeUri = getPersistedBackupTreeUri(context);
         JSObject ret = new JSObject();
-        if (treeUri == null) {
-            ret.put("hasFolder", false);
+        ret.put("hasFolder", true);
+        ret.put("folderName", FIXED_BACKUP_FOLDER_LABEL);
+
+        if (context == null) {
             ret.put("hasBackup", false);
             call.resolve(ret);
             return;
         }
-        try {
-            ContentResolver resolver = context.getContentResolver();
-            Uri rootDocUri = DocumentsContract.buildDocumentUriUsingTree(
-                treeUri,
-                DocumentsContract.getTreeDocumentId(treeUri)
-            );
-            String folderName = queryDocumentDisplayName(resolver, rootDocUri);
-            ChildDocInfo existing = findChildDocument(resolver, treeUri, DEFAULT_BACKUP_FILENAME);
 
-            ret.put("hasFolder", true);
-            ret.put("folderName", folderName);
-            ret.put("hasBackup", existing != null);
-            ret.put("lastModified", existing != null ? existing.lastModified : 0L);
-            ret.put("sizeBytes", existing != null ? existing.size : 0L);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStoreBackupEntry entry = findMediaStoreBackup(context, DEFAULT_BACKUP_FILENAME);
+            ret.put("hasBackup", entry != null);
+            ret.put("lastModified", entry != null ? entry.lastModifiedMs : 0L);
+            ret.put("sizeBytes", entry != null ? entry.sizeBytes : 0L);
             call.resolve(ret);
-        } catch (Exception e) {
-            ret.put("hasFolder", false);
-            ret.put("hasBackup", false);
-            call.resolve(ret);
+            return;
         }
+
+        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "GSTPulse");
+        File f = new File(dir, DEFAULT_BACKUP_FILENAME);
+        ret.put("hasBackup", f.exists());
+        ret.put("lastModified", f.exists() ? f.lastModified() : 0L);
+        ret.put("sizeBytes", f.exists() ? f.length() : 0L);
+        call.resolve(ret);
     }
 
     @PluginMethod
@@ -822,53 +1006,64 @@ public class GSTVaultPlugin extends Plugin {
             return;
         }
         Context context = getContext();
-        Uri treeUri = getPersistedBackupTreeUri(context);
-        if (treeUri == null) {
-            call.reject("NO_BACKUP_FOLDER");
+        if (context == null) {
+            call.reject("Context unavailable");
             return;
         }
         try {
-            ContentResolver resolver = context.getContentResolver();
-            Uri rootDocUri = DocumentsContract.buildDocumentUriUsingTree(
-                treeUri,
-                DocumentsContract.getTreeDocumentId(treeUri)
-            );
-            String folderName = queryDocumentDisplayName(resolver, rootDocUri);
-
-            ChildDocInfo existing = findChildDocument(resolver, treeUri, fileName);
-            Uri targetDocUri = existing != null ? existing.uri : null;
-            if (targetDocUri == null) {
-                targetDocUri = DocumentsContract.createDocument(
-                    resolver,
-                    rootDocUri,
-                    "application/json",
-                    fileName
-                );
-            }
-            if (targetDocUri == null) {
-                call.reject("Could not create backup file in folder");
-                return;
-            }
-
-            OutputStream out = null;
-            try {
-                out = resolver.openOutputStream(targetDocUri, "wt");
-            } catch (Exception ignored) {}
-            if (out == null) {
-                out = resolver.openOutputStream(targetDocUri, "w");
-            }
-            if (out == null) {
-                call.reject("Unable to open backup file for writing");
-                return;
-            }
-            try (OutputStream stream = out) {
-                stream.write(jsonStr.getBytes(StandardCharsets.UTF_8));
-                stream.flush();
+            byte[] data = jsonStr.getBytes(StandardCharsets.UTF_8);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = context.getContentResolver();
+                MediaStoreBackupEntry existing = findMediaStoreBackup(context, fileName);
+                boolean wrote = false;
+                if (existing != null && existing.uri != null) {
+                    try (OutputStream os = resolver.openOutputStream(existing.uri, "wt")) {
+                        if (os != null) {
+                            os.write(data);
+                            os.flush();
+                            wrote = true;
+                        }
+                    } catch (Exception ignored) {
+                        try {
+                            resolver.delete(existing.uri, null, null);
+                        } catch (Exception ignored2) {}
+                    }
+                }
+                if (!wrote) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, "application/json");
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/GSTPulse");
+                    Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) {
+                        call.reject("Unable to create backup file in Download/GSTPulse");
+                        return;
+                    }
+                    try (OutputStream os = resolver.openOutputStream(uri)) {
+                        if (os == null) {
+                            call.reject("Unable to write backup stream");
+                            return;
+                        }
+                        os.write(data);
+                        os.flush();
+                    }
+                }
+            } else {
+                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "GSTPulse");
+                if (!dir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dir.mkdirs();
+                }
+                File f = new File(dir, fileName);
+                try (FileOutputStream fos = new FileOutputStream(f)) {
+                    fos.write(data);
+                    fos.flush();
+                }
             }
 
             JSObject ret = new JSObject();
             ret.put("saved", true);
-            ret.put("folderName", folderName);
+            ret.put("folderName", FIXED_BACKUP_FOLDER_LABEL);
             ret.put("savedAt", System.currentTimeMillis());
             call.resolve(ret);
         } catch (Exception e) {
@@ -880,35 +1075,93 @@ public class GSTVaultPlugin extends Plugin {
     public void readPhoneBackup(PluginCall call) {
         String fileName = call.getString("fileName", DEFAULT_BACKUP_FILENAME);
         Context context = getContext();
-        Uri treeUri = getPersistedBackupTreeUri(context);
-        if (treeUri == null) {
-            JSObject ret = new JSObject();
-            ret.put("found", false);
-            ret.put("needsFolder", true);
-            call.resolve(ret);
+        if (context == null) {
+            call.reject("Context unavailable");
             return;
         }
         try {
-            ContentResolver resolver = context.getContentResolver();
-            Uri rootDocUri = DocumentsContract.buildDocumentUriUsingTree(
-                treeUri,
-                DocumentsContract.getTreeDocumentId(treeUri)
-            );
-            String folderName = queryDocumentDisplayName(resolver, rootDocUri);
-            ChildDocInfo existing = findChildDocument(resolver, treeUri, fileName);
-            if (existing == null || existing.uri == null) {
-                JSObject ret = new JSObject();
-                ret.put("found", false);
-                ret.put("needsFolder", false);
-                ret.put("folderName", folderName);
-                call.resolve(ret);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStoreBackupEntry existing = findMediaStoreBackup(context, fileName);
+                if (existing != null && existing.uri != null) {
+                    try (InputStream in = context.getContentResolver().openInputStream(existing.uri)) {
+                        if (in != null) {
+                            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                            byte[] chunk = new byte[8192];
+                            int len;
+                            while ((len = in.read(chunk)) != -1) {
+                                buffer.write(chunk, 0, len);
+                            }
+                            JSObject ret = new JSObject();
+                            ret.put("found", true);
+                            ret.put("json", buffer.toString(StandardCharsets.UTF_8.name()));
+                            ret.put("folderName", FIXED_BACKUP_FOLDER_LABEL);
+                            ret.put("lastModified", existing.lastModifiedMs);
+                            call.resolve(ret);
+                            return;
+                        }
+                    } catch (Exception ignored) {}
+                }
+
+                Intent pickIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                pickIntent.addCategory(Intent.CATEGORY_OPENABLE);
+                pickIntent.setType("*/*");
+                pickIntent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain", "*/*"});
+                Uri initialDir = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2FGSTPulse");
+                pickIntent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialDir);
+                startActivityForResult(call, pickIntent, "handlePickBackupJsonResult");
                 return;
             }
 
+            File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "GSTPulse");
+            File f = new File(dir, fileName);
+            if (!f.exists()) {
+                JSObject ret = new JSObject();
+                ret.put("found", false);
+                ret.put("folderName", FIXED_BACKUP_FOLDER_LABEL);
+                call.resolve(ret);
+                return;
+            }
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            try (InputStream in = resolver.openInputStream(existing.uri)) {
+            try (InputStream in = new java.io.FileInputStream(f)) {
+                byte[] chunk = new byte[8192];
+                int len;
+                while ((len = in.read(chunk)) != -1) {
+                    buffer.write(chunk, 0, len);
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("found", true);
+            ret.put("json", buffer.toString(StandardCharsets.UTF_8.name()));
+            ret.put("folderName", FIXED_BACKUP_FOLDER_LABEL);
+            ret.put("lastModified", f.lastModified());
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed to read phone backup: " + e.getMessage());
+        }
+    }
+
+    @ActivityCallback
+    private void handlePickBackupJsonResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("found", false);
+            ret.put("cancelled", true);
+            ret.put("folderName", FIXED_BACKUP_FOLDER_LABEL);
+            call.resolve(ret);
+            return;
+        }
+        Uri docUri = result.getData().getData();
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+        try {
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            try (InputStream in = context.getContentResolver().openInputStream(docUri)) {
                 if (in == null) {
-                    call.reject("Unable to open backup file");
+                    call.reject("Unable to read selected backup file");
                     return;
                 }
                 byte[] chunk = new byte[8192];
@@ -917,18 +1170,16 @@ public class GSTVaultPlugin extends Plugin {
                     buffer.write(chunk, 0, len);
                 }
             }
-
             JSObject ret = new JSObject();
             ret.put("found", true);
             ret.put("json", buffer.toString(StandardCharsets.UTF_8.name()));
-            ret.put("folderName", folderName);
-            ret.put("lastModified", existing.lastModified);
+            ret.put("folderName", FIXED_BACKUP_FOLDER_LABEL);
+            ret.put("lastModified", System.currentTimeMillis());
             call.resolve(ret);
         } catch (Exception e) {
-            call.reject("Failed to read phone backup: " + e.getMessage());
+            call.reject("Failed to open selected backup: " + e.getMessage());
         }
     }
-
 
     private SecretKey derivePassphraseKey(String passphrase, byte[] salt) throws Exception {
         SecretKeyFactory factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
