@@ -29,7 +29,7 @@ for (const pmFile of ['pdfmake.min.js', 'vfs_fonts.js']) {
 
 // 2. Sync versionName, versionCode & output APK filename (GSTPulse-v<version>-debug.apk) into android/app/build.gradle
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const versionName = String(pkg.version || '2.0.2').trim();
+const versionName = String(pkg.version || '2.0.3').trim();
 const parts = versionName.split('.').map((n) => parseInt(n, 10) || 0);
 const versionCode = (parts[0] || 1) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
 const archiveBase = `GSTPulse-v${versionName}`;
@@ -83,6 +83,7 @@ if (fs.existsSync(manifestPath)) {
     'android.permission.USE_BIOMETRIC',
     'android.permission.USE_FINGERPRINT',
     'android.permission.REQUEST_INSTALL_PACKAGES',
+    'android.permission.POST_NOTIFICATIONS',
   ];
   for (const p of perms) {
     if (!manifest.includes(p)) {
@@ -93,9 +94,16 @@ if (fs.existsSync(manifestPath)) {
       changed = true;
     }
   }
+  if (!manifest.includes('GSTVaultPlugin$DueReminderReceiver')) {
+    manifest = manifest.replace(
+      '</application>',
+      '        <receiver android:name="com.gstpulse.tracker.GSTVaultPlugin$DueReminderReceiver" android:exported="false" />\n    </application>'
+    );
+    changed = true;
+  }
   if (changed) {
     fs.writeFileSync(manifestPath, manifest, 'utf8');
-    console.log('[sync-meta] Added USE_BIOMETRIC permission to AndroidManifest.xml');
+    console.log('[sync-meta] Updated Android permissions & DueReminderReceiver in AndroidManifest.xml');
   }
 }
 

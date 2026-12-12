@@ -43,13 +43,16 @@
     }
 
     let detectedType = taxpayer.gstType;
-    if (taxpayer.gstType === 'REGULAR') {
+    const isCurrentFy = Number(fyStr) === Number(GSTConfig.getCurrentFY());
+    if (taxpayer.gstType !== 'TDS') {
       try {
         const prefRes = await GSTApi.fetchFilingPreference(gstin, fyStr, settings);
         if (prefRes.isComposition) {
-          detectedType = 'COMPOSITION';
+          await GSTDB.saveFilingPref(gstin, fyStr, { Q1: 'C', Q2: 'C', Q3: 'C', Q4: 'C' });
+          if (isCurrentFy) detectedType = 'COMPOSITION';
         } else if (prefRes.prefs && Object.keys(prefRes.prefs).length > 0) {
           await GSTDB.saveFilingPref(gstin, fyStr, prefRes.prefs);
+          if (isCurrentFy) detectedType = 'REGULAR';
         }
       } catch {
         // Keep existing cached preference
@@ -100,6 +103,12 @@
         if (prof.contacted) tpPatch.contacted = prof.contacted;
         if (prof.stj) tpPatch.stj = prof.stj;
         if (prof.ctj) tpPatch.ctj = prof.ctj;
+        if (Array.isArray(prof.nba)) tpPatch.nba = prof.nba;
+        if (prof.ntcrbs) tpPatch.ntcrbs = prof.ntcrbs;
+        if (Array.isArray(prof.mbr)) tpPatch.mbr = prof.mbr;
+        if (prof.adhrVFlag) tpPatch.adhrVFlag = prof.adhrVFlag;
+        if (prof.ekycVFlag) tpPatch.ekycVFlag = prof.ekycVFlag;
+        if (prof.isFieldVisitConducted) tpPatch.isFieldVisitConducted = prof.isFieldVisitConducted;
       }
     } catch (err) {
       console.warn('Auth profile/detail skipped:', err.message);

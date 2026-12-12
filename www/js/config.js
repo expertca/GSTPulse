@@ -96,10 +96,15 @@
     cardDensity: 'comfortable',
     autoHideFilters: true,
     vaultPinConfigured: false,
+    dueNotifyEnabled: false,
+    dueNotifyTime: '09:30',
+    defaultNotifyReturns: ['GSTR1', 'GSTR3B'],
+    bgSyncHours: 24,
+    lastFullAutoSyncAt: 0,
   };
 
   global.GSTConfig = {
-    APP_VERSION: '2.0.2',
+    APP_VERSION: '2.0.3',
     GITHUB_REPO: 'expertca/GSTPulse',
     ENDPOINTS: {
       WWW_BASE: 'https://www.gst.gov.in',

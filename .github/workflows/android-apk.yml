@@ -75,10 +75,10 @@ jobs:
           tag_name: v${{ steps.meta.outputs.version }}
           name: GSTPulse v${{ steps.meta.outputs.version }}
           body: |
-            - Redesigned Client View with top tabs (Profile, Returns, Ledger) for faster navigation and more screen space
-            - Download & share Registration and Tax Certificates (GST REG-06) directly from the Client Profile tab
-            - Offline Return PDFs (GSTR-1 / IFF & GSTR-3B) and Bulk ZIP exports with quick return-type filter chips — generate anytime without re-logging in
-            - Electronic Cash & Credit (ITC) Ledger balances with full Financial Year statements, Annual Turnover view, and smart quarter-wise PMT-06 Challan sync & receipt PDFs
-            - Direct file downloads inside the built-in GST Portal browser, cleaner storage handling, and automatic phone backup in Download/GSTPulse
+            - Added Form GST CMP-08 official statement PDF & Return Workspace for Composition taxpayers
+            - Dedicated full-screen Return Workspace for GSTR-1 / IFF, GSTR-3B & CMP-08 (FY 2025-26 onward) with filtered Bulk ZIP exports
+            - Fixed Ledger Statement Financial Year alignment (Apr–Mar return periods) & restored multi-row Dashboard Ledger summary (Cash, RCM, ITC)
+            - Fixed authenticated Profile Sync (nature of business, promoters & jurisdiction) and Composition ↔ Regular scheme switching across years
+            - Organized 3-tab Settings (General, Backup, Pro & App), Pro Due Date Reminders with custom alert time & per-client return toggles, and background stale status sync
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

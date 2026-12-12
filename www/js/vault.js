@@ -360,6 +360,29 @@
     return count;
   }
 
+  async function requestNotificationPermission() {
+    const plugin = getVaultPlugin();
+    if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.requestNotificationPermission === 'function') {
+      try {
+        return await plugin.requestNotificationPermission();
+      } catch {}
+    }
+    return { granted: true };
+  }
+
+  async function syncDueNotifications(enabled, items) {
+    const plugin = getVaultPlugin();
+    if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.syncDueNotifications === 'function') {
+      try {
+        return await plugin.syncDueNotifications({
+          enabled: Boolean(enabled),
+          items: Array.isArray(items) ? items : [],
+        });
+      } catch {}
+    }
+    return { scheduled: 0 };
+  }
+
   global.GSTVault = {
     authenticateUser,
     savePassword,
@@ -380,5 +403,7 @@
     getVaultPassphrase,
     exportEncryptedVaultBlob,
     importEncryptedVaultBlob,
+    requestNotificationPermission,
+    syncDueNotifications,
   };
 })(window);

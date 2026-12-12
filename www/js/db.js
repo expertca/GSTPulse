@@ -78,6 +78,13 @@
         emailMaster: '',
         stj: '',
         ctj: '',
+        nba: [],
+        ntcrbs: '',
+        mbr: [],
+        adhrVFlag: '',
+        ekycVFlag: '',
+        isFieldVisitConducted: '',
+        notifyReturns: null,
         availableFys: [],
         portalUsername: '',
         credStatus: 'NONE', // NONE | SAVED | WRONG_PASSWORD | EXPIRED

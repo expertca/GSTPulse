@@ -535,12 +535,12 @@
     };
   }
 
-  // GET https://services.gst.gov.in/services/auth/profile/detail
+  // POST https://services.gst.gov.in/services/auth/profile/detail (no body)
   async function fetchAuthProfileDetail(settings) {
     const res = await GSTHttp.requestJson({
       hostType: 'services',
       path: GSTConfig.ENDPOINTS.AUTH_PROFILE_DETAIL,
-      method: 'GET',
+      method: 'POST',
       settings,
     });
 
@@ -561,6 +561,8 @@
     const cleanGstin = String(d.gstin || '').trim().toUpperCase();
     const tradeName = String(d.tradeNam || d.lgnm || cleanGstin).trim();
     const legalName = String(d.lgnm || d.tradeNam || '').trim();
+    const nba = Array.isArray(d.nba) ? d.nba.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    const mbr = Array.isArray(d.mbr) ? d.mbr.map((x) => String(x || '').trim()).filter(Boolean) : [];
 
     return {
       gstin: cleanGstin,
@@ -576,6 +578,12 @@
       contacted,
       stj: String(d.stj || '').trim(),
       ctj: String(d.ctj || '').trim(),
+      nba,
+      ntcrbs: String(d.ntcrbs || '').trim(),
+      mbr,
+      adhrVFlag: String(d.adhrVFlag || '').trim(),
+      ekycVFlag: String(d.ekycVFlag || '').trim(),
+      isFieldVisitConducted: String(d.isFieldVisitConducted || '').trim(),
     };
   }
 

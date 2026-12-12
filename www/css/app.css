@@ -2529,12 +2529,14 @@ button:disabled {
 
 .tracker-controls-collapse.pinned {
   position: sticky;
-  top: calc(var(--safe-top) + 112px);
+  top: calc(var(--safe-top) + 111px);
   z-index: 19;
-  background: var(--bg);
-  padding-top: 6px;
-  padding-bottom: 4px;
-  margin-top: -6px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  margin-left: -16px;
+  margin-right: -16px;
+  padding: 8px 16px 6px 16px;
+  margin-bottom: 10px;
 }
 
 .tracker-controls-collapse.tucked {
@@ -2733,3 +2735,5 @@ button:disabled {
   border: 1px solid var(--emerald-border);
   text-decoration: none;
 }
+
+#pro-act-key, textarea.input { resize: none; }

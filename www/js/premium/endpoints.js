@@ -9,6 +9,7 @@
     GSTR3B_TAXPAYABLE: '/returns/auth/api/gstr3b/taxpayble',
     GSTR3B_AUTOPOP: '/returns/auth/api/gstr3b/getr1r3bliab',
     GSTR3B_SYSINT: '/returns/auth/api/gstr3b/sysint',
+    CMP08_GET: '/returns2/auth/api/cmp/get',
     GET_CERTS: '/services/auth/api/get/certs',
     DOC_CERT_PREFIX: '/document/certs',
     CASH_BALANCE: '/payment/auth/api/cashbalance',
@@ -165,6 +166,36 @@
     };
   }
 
+  async function fetchCmp08PdfBundle(tp, rtnPrd, settings) {
+    const [formRes, cmpRes] = await Promise.all([
+      fetchFormDetails(rtnPrd, 'CMP08', settings).catch(() => ({})),
+      GSTHttp.requestJson({
+        hostType: 'return',
+        path: `${V2_ENDPOINTS.CMP08_GET}?gstin=${encodeURIComponent(tp.gstin)}&ret_period=${encodeURIComponent(rtnPrd)}`,
+        method: 'GET',
+        settings,
+      }),
+    ]);
+
+    if (!cmpRes.ok || !cmpRes.data || Number(cmpRes.data.status) !== 1 || !cmpRes.data.data) {
+      throw new Error(
+        (cmpRes.data && cmpRes.data.error && cmpRes.data.error.message) ||
+          'Failed to fetch CMP-08 summary from GST portal.'
+      );
+    }
+
+    return {
+      gstin: tp.gstin,
+      rtnPrd,
+      taxpayer: {
+        legalName: tp.legalName || '',
+        tradeName: tp.tradeName || '',
+      },
+      formDetails: formRes,
+      payload: cmpRes.data.data,
+    };
+  }
+
   // -------------------- REGISTRATION & TAX CERTIFICATES (FREE) --------------------
   async function fetchCertificates(settings) {
     const res = await GSTHttp.requestJson({
@@ -242,31 +273,90 @@
     return res.data;
   }
 
+  function isRetPeriodInFy(retPeriodStr, fyNum) {
+    const clean = String(retPeriodStr || '').replace(/[^0-9]/g, '');
+    if (clean.length < 6) return false;
+    const mm = parseInt(clean.slice(0, 2), 10);
+    const yyyy = parseInt(clean.slice(2, 6), 10);
+    if (mm >= 4 && mm <= 12) return yyyy === fyNum;
+    if (mm >= 1 && mm <= 3) return yyyy === fyNum + 1;
+    return false;
+  }
+
+  function buildFyLedgerWindows(fy) {
+    const fyNum = parseInt(String(fy), 10);
+    const fyStart = new Date(fyNum, 3, 1); // 01 Apr YYYY
+    const extendedEnd = new Date(fyNum + 1, 3, 30); // 30 Apr (YYYY+1) captures March filings made in April
+    const today = new Date();
+    const effectiveEnd = extendedEnd > today ? today : extendedEnd;
+    if (effectiveEnd < fyStart) return [];
+
+    const mar31 = new Date(fyNum + 1, 2, 31);
+    if (effectiveEnd <= mar31) {
+      return [{ fdate: formatDDMMYYYY(fyStart), tdate: formatDDMMYYYY(effectiveEnd) }];
+    }
+    return [
+      { fdate: formatDDMMYYYY(fyStart), tdate: formatDDMMYYYY(mar31) },
+      { fdate: formatDDMMYYYY(new Date(fyNum + 1, 3, 1)), tdate: formatDDMMYYYY(effectiveEnd) },
+    ];
+  }
+
+  function filterLedgerRowsByFyPeriod(allRows, fyNum) {
+    const filtered = [];
+    const seen = new Set();
+    for (const r of allRows) {
+      if (!r || !r.tr_typ) continue;
+      if (!isRetPeriodInFy(r.ret_period, fyNum)) continue;
+      const key = `${r.dpt_dt || r.dt || ''}_${r.refNo || r.ref_no || ''}_${r.ret_period || ''}_${r.tr_typ}_${r.tot_tr_amt || 0}_${r.desc || ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      filtered.push(r);
+    }
+    return filtered;
+  }
+
   async function fetchCashLedgerStatement(fy, settings, customRange) {
-    let fdate;
-    let tdate;
+    const fyNum = parseInt(String(fy), 10);
+    const fyLabel = `${fyNum}-${String(fyNum + 1).slice(-2)}`;
+
     if (customRange && customRange.fdate && customRange.tdate) {
-      fdate = customRange.fdate;
-      tdate = customRange.tdate;
-    } else {
-      const { fyStart, effectiveEnd } = getFyDateBounds(fy);
-      if (effectiveEnd < fyStart) {
-        return { fr_dt: formatDDMMYYYY(fyStart), to_dt: formatDDMMYYYY(fyStart), tr: [] };
+      const res = await GSTHttp.requestJson({
+        hostType: 'payment',
+        path: `${V2_ENDPOINTS.CASH_DETAILS}?fdate=${encodeURIComponent(customRange.fdate)}&tdate=${encodeURIComponent(customRange.tdate)}`,
+        method: 'GET',
+        settings,
+      });
+      if (!res.ok || !res.data || !Array.isArray(res.data.tr)) {
+        throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch Cash Ledger statement.');
       }
-      fdate = formatDDMMYYYY(fyStart);
-      tdate = formatDDMMYYYY(effectiveEnd);
+      return res.data;
     }
 
-    const res = await GSTHttp.requestJson({
-      hostType: 'payment',
-      path: `${V2_ENDPOINTS.CASH_DETAILS}?fdate=${encodeURIComponent(fdate)}&tdate=${encodeURIComponent(tdate)}`,
-      method: 'GET',
-      settings,
-    });
-    if (!res.ok || !res.data || !Array.isArray(res.data.tr)) {
-      throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch Cash Ledger statement.');
+    const windows = buildFyLedgerWindows(fyNum);
+    if (windows.length === 0) {
+      return { fr_dt: `Apr ${fyNum}`, to_dt: `Mar ${fyNum + 1}`, fyLabel, tr: [] };
     }
-    return res.data;
+
+    const combinedRows = [];
+    for (const w of windows) {
+      const res = await GSTHttp.requestJson({
+        hostType: 'payment',
+        path: `${V2_ENDPOINTS.CASH_DETAILS}?fdate=${encodeURIComponent(w.fdate)}&tdate=${encodeURIComponent(w.tdate)}`,
+        method: 'GET',
+        settings,
+      });
+      if (!res.ok || !res.data || !Array.isArray(res.data.tr)) {
+        throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch Cash Ledger statement.');
+      }
+      combinedRows.push(...res.data.tr);
+    }
+
+    return {
+      fr_dt: `Apr ${fyNum}`,
+      to_dt: `Mar ${fyNum + 1}`,
+      fyLabel,
+      tr: filterLedgerRowsByFyPeriod(combinedRows, fyNum),
+    };
   }
 
   async function fetchCreditBalance(settings) {
@@ -283,30 +373,47 @@
   }
 
   async function fetchCreditLedgerStatement(fy, settings, customRange) {
-    let fdate;
-    let tdate;
+    const fyNum = parseInt(String(fy), 10);
+    const fyLabel = `${fyNum}-${String(fyNum + 1).slice(-2)}`;
+
     if (customRange && customRange.fdate && customRange.tdate) {
-      fdate = customRange.fdate;
-      tdate = customRange.tdate;
-    } else {
-      const { fyStart, effectiveEnd } = getFyDateBounds(fy);
-      if (effectiveEnd < fyStart) {
-        return { fr_dt: formatDDMMYYYY(fyStart), to_dt: formatDDMMYYYY(fyStart), tr: [] };
+      const res = await GSTHttp.requestJson({
+        hostType: 'return',
+        path: `${V2_ENDPOINTS.ITC_DETAILS}?fdate=${encodeURIComponent(customRange.fdate)}&tdate=${encodeURIComponent(customRange.tdate)}`,
+        method: 'GET',
+        settings,
+      });
+      if (!res.ok || !res.data || !Array.isArray(res.data.tr)) {
+        throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch Credit Ledger statement.');
       }
-      fdate = formatDDMMYYYY(fyStart);
-      tdate = formatDDMMYYYY(effectiveEnd);
+      return res.data;
     }
 
-    const res = await GSTHttp.requestJson({
-      hostType: 'return',
-      path: `${V2_ENDPOINTS.ITC_DETAILS}?fdate=${encodeURIComponent(fdate)}&tdate=${encodeURIComponent(tdate)}`,
-      method: 'GET',
-      settings,
-    });
-    if (!res.ok || !res.data || !Array.isArray(res.data.tr)) {
-      throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch Credit Ledger statement.');
+    const windows = buildFyLedgerWindows(fyNum);
+    if (windows.length === 0) {
+      return { fr_dt: `Apr ${fyNum}`, to_dt: `Mar ${fyNum + 1}`, fyLabel, tr: [] };
     }
-    return res.data;
+
+    const combinedRows = [];
+    for (const w of windows) {
+      const res = await GSTHttp.requestJson({
+        hostType: 'return',
+        path: `${V2_ENDPOINTS.ITC_DETAILS}?fdate=${encodeURIComponent(w.fdate)}&tdate=${encodeURIComponent(w.tdate)}`,
+        method: 'GET',
+        settings,
+      });
+      if (!res.ok || !res.data || !Array.isArray(res.data.tr)) {
+        throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch Credit Ledger statement.');
+      }
+      combinedRows.push(...res.data.tr);
+    }
+
+    return {
+      fr_dt: `Apr ${fyNum}`,
+      to_dt: `Mar ${fyNum + 1}`,
+      fyLabel,
+      tr: filterLedgerRowsByFyPeriod(combinedRows, fyNum),
+    };
   }
 
   async function fetchDevProvisionalAndBlockedItc(fy, settings) {
@@ -496,6 +603,7 @@
     fetchFormDetails,
     fetchGstr1PdfBundle,
     fetchGstr3bPdfBundle,
+    fetchCmp08PdfBundle,
     fetchCertificates,
     fetchCertificatePdfBase64,
     fetchCashBalance,

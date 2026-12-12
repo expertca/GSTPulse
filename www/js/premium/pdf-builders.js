@@ -155,7 +155,7 @@
       if (code.includes('_') && code !== 'DOC_ISSUE' && code !== 'TTL_LIAB' && code !== 'HSN_B2B' && code !== 'HSN_B2C') {
         continue;
       }
-      const label = GSTR1_SECTION_LABELS[code] || code;
+      const label = GSTR1_SECTION_LABELS[code] || (global.GSTPortalLabels && global.GSTPortalLabels[code]) || code;
       const isTotal = code === 'TTL_LIAB';
       const fill = isTotal ? '#fbe4d5' : undefined;
 
@@ -1388,7 +1388,7 @@ Designation / Status: ${desig}`,
       content: [
         { text: 'ELECTRONIC CASH LEDGER STATEMENT', style: 'header' },
         {
-          text: `GSTIN: ${tp.gstin}  |  Name: ${tp.legalName || tp.tradeName || '-'}  |  Period: ${stmtData.fr_dt || ''} to ${stmtData.to_dt || ''} (FY ${fyLabel})`,
+          text: `GSTIN: ${tp.gstin}  |  Name: ${tp.legalName || tp.tradeName || '-'}  |  Return Period: FY ${fyLabel} (${stmtData.fr_dt || 'Apr'} to ${stmtData.to_dt || 'Mar'})`,
           alignment: 'center',
           fontSize: 8.5,
           margin: [0, 3, 0, 8],
@@ -1452,7 +1452,7 @@ Designation / Status: ${desig}`,
       content: [
         { text: 'ELECTRONIC CREDIT (ITC) LEDGER STATEMENT', style: 'header' },
         {
-          text: `GSTIN: ${tp.gstin}  |  Name: ${tp.legalName || tp.tradeName || '-'}  |  Period: ${stmtData.fr_dt || ''} to ${stmtData.to_dt || ''} (FY ${fyLabel})`,
+          text: `GSTIN: ${tp.gstin}  |  Name: ${tp.legalName || tp.tradeName || '-'}  |  Return Period: FY ${fyLabel} (${stmtData.fr_dt || 'Apr'} to ${stmtData.to_dt || 'Mar'})`,
           alignment: 'center',
           fontSize: 8.5,
           margin: [0, 3, 0, 8],
@@ -1474,6 +1474,278 @@ Designation / Status: ${desig}`,
     };
   }
 
+
+  // -------------------- 7. FORM GST CMP-08 STATEMENT PDF --------------------
+  function buildCmp08PdfDocDef(bundle) {
+    const T = global.GSTPortalLabels || {};
+    const fd = bundle.formDetails || {};
+    const data = bundle.payload || {};
+    const tp = bundle.taxpayer || {};
+    const rtnPrd = String(data.ret_period || bundle.rtnPrd || fd.rtn_prd || '');
+
+    const isFiled = String(fd.status || '').toUpperCase() === 'FIL' || Boolean(data.arn);
+    const watermarkText = isFiled ? '  FINAL ' : '  DRAFT ';
+
+    const CMP08_NEW_ROWS_PRD = '102026';
+    const enableOutEcomTaxHead = false; // _pdfOutEcoTaxHeadEnable = "N"
+
+    let showNewRows = false;
+    let fyDisplay = fd.fy || '';
+    let fmDisplay = fd.fm || '';
+    if (rtnPrd.length >= 6) {
+      const pPrefix = rtnPrd.slice(0, 2);
+      let pYear = parseInt(rtnPrd.slice(2, 6), 10);
+      let endMonth = '';
+      if (pPrefix === '13' || pPrefix === '06') {
+        endMonth = '06';
+        if (!fmDisplay) fmDisplay = 'Q1 (Apr-Jun)';
+      } else if (pPrefix === '14' || pPrefix === '09') {
+        endMonth = '09';
+        if (!fmDisplay) fmDisplay = 'Q2 (Jul-Sep)';
+      } else if (pPrefix === '15' || pPrefix === '12') {
+        endMonth = '12';
+        if (!fmDisplay) fmDisplay = 'Q3 (Oct-Dec)';
+      } else if (pPrefix === '16' || pPrefix === '03') {
+        endMonth = '03';
+        if (pPrefix === '16') pYear += 1;
+        if (!fmDisplay) fmDisplay = 'Q4 (Jan-Mar)';
+      }
+      if (endMonth && pYear) {
+        const rtnYYYYMM = Number(`${pYear}${endMonth}`);
+        const goLiveYYYYMM = Number(`${CMP08_NEW_ROWS_PRD.slice(2, 6)}${CMP08_NEW_ROWS_PRD.slice(0, 2)}`);
+        showNewRows = rtnYYYYMM >= goLiveYYYYMM;
+        if (!fyDisplay) {
+          const fyStart = endMonth === '03' ? pYear - 1 : pYear;
+          fyDisplay = `${fyStart}-${String(fyStart + 1).slice(-2)}`;
+        }
+      }
+    }
+
+    const isNil = String(data.isnil || '').toUpperCase() === 'Y';
+    const t3 = isNil ? {} : data.table3 || {};
+    const outSup = t3.out_sup || {};
+    const outEcom = t3.out_ecom || {};
+    const outSer = t3.out_ser || {};
+    const inSup = t3.in_sup || {};
+    const taxPay = t3.tax_pay || {};
+    const intrPay = t3.intr_pay || {};
+
+    const dashOrNum = (val) => {
+      if (val === undefined || val === null || val === '') return { text: '-', alignment: 'center' };
+      const parsed = parseFloat(val);
+      if (Number.isNaN(parsed)) return { text: '-', alignment: 'center' };
+      return { text: parsed.toFixed(2), alignment: 'right' };
+    };
+
+    const tableBody = [
+      [
+        { text: T.HEAD_SN || 'Sr. No.', bold: true },
+        { text: T.LBL_LED_DESC || 'Description', bold: true },
+        { text: T.LBL_VALUE || 'Value (₹)', bold: true },
+        { text: T.LBL_INTEGRATED_GSTR9 || 'Integrated tax (₹)', bold: true },
+        { text: T.LBL_CENTRAL_GSTR9 || 'Central tax (₹)', bold: true },
+        { text: T.LBL_STATE_GSTR9 || 'State/UT tax (₹)', bold: true },
+        { text: T.LBL_CESS_GSTR9 || 'Cess (₹)', bold: true },
+      ],
+      [
+        { text: '1', alignment: 'right' },
+        showNewRows
+          ? T.LBL_CMP08_TABLE3_OUTWARD_GOODS || 'Outward supplies for supply of Goods (including exempt supplies)'
+          : T.LBL_CMP08_TABLE3_OUTWARD || 'Outward supplies (including exempt supplies)',
+        dashOrNum(outSup.tax_val),
+        { text: '-', alignment: 'center' },
+        dashOrNum(outSup.camt),
+        dashOrNum(outSup.samt),
+        { text: '-', alignment: 'center' },
+      ],
+      [
+        { text: '2', alignment: 'right' },
+        T.LBL_CMP08_TABLE3_INWARD || 'Inward supplies attracting reverse charge including import of services',
+        dashOrNum(inSup.tax_val),
+        dashOrNum(inSup.iamt),
+        dashOrNum(inSup.camt),
+        dashOrNum(inSup.samt),
+        dashOrNum(inSup.csamt),
+      ],
+      [
+        { text: '3', alignment: 'right' },
+        showNewRows
+          ? T.LBL_CMP08_TABLE3_TAX_POST_APRIL26 || 'Tax payable (1 + 1a + 1b + 2)'
+          : T.LBL_CMP08_TABLE3_TAX || 'Tax payable (1 + 2)',
+        dashOrNum(taxPay.tax_val),
+        dashOrNum(taxPay.iamt),
+        dashOrNum(taxPay.camt),
+        dashOrNum(taxPay.samt),
+        dashOrNum(taxPay.csamt),
+      ],
+      [
+        { text: '4', alignment: 'right' },
+        T.LBL_CMP08_TABLE3_INTEREST || 'Interest payable, if any',
+        { text: '-', alignment: 'center' },
+        dashOrNum(intrPay.iamt),
+        dashOrNum(intrPay.camt),
+        dashOrNum(intrPay.samt),
+        dashOrNum(intrPay.csamt),
+      ],
+    ];
+
+    if (showNewRows) {
+      tableBody.splice(
+        2,
+        0,
+        [
+          { text: '1a', alignment: 'right' },
+          T.LBL_CMP08_TABLE3_OUTWARD_ECO || 'Outward 9(5) Supplies where ECO is liable to pay tax',
+          dashOrNum(outEcom.tax_val),
+          { text: '-', alignment: 'center' },
+          enableOutEcomTaxHead ? dashOrNum(outEcom.camt) : { text: '-', alignment: 'center' },
+          enableOutEcomTaxHead ? dashOrNum(outEcom.samt) : { text: '-', alignment: 'center' },
+          { text: '-', alignment: 'center' },
+        ],
+        [
+          { text: '1b', alignment: 'right' },
+          T.LBL_CMP08_TABLE3_OUTWARD_SERVICES || 'Outward supplies for supply of Services excluding 9(5) Supplies but including exempt supplies.',
+          dashOrNum(outSer.tax_val),
+          { text: '-', alignment: 'center' },
+          dashOrNum(outSer.camt),
+          dashOrNum(outSer.samt),
+          { text: '-', alignment: 'center' },
+        ]
+      );
+    }
+
+    if (isFiled) {
+      const cashPaidArr = (data.tax_paid && Array.isArray(data.tax_paid.pd_by_cash) && data.tax_paid.pd_by_cash) || [];
+      let totIgst = 0;
+      let totCgst = 0;
+      let totSgst = 0;
+      let totCess = 0;
+      for (const row of cashPaidArr) {
+        totIgst += num(row.igst && row.igst.tot);
+        totCgst += num(row.cgst && row.cgst.tot);
+        totSgst += num(row.sgst && row.sgst.tot);
+        totCess += num(row.cess && row.cess.tot);
+      }
+      tableBody.push([
+        { text: '5', alignment: 'right' },
+        T.LBL_CMP08_PDF_TBL5_POST_GOLIVE || 'Tax and interest paid',
+        { text: '-', alignment: 'center' },
+        { text: totIgst.toFixed(2), alignment: 'right' },
+        { text: totCgst.toFixed(2), alignment: 'right' },
+        { text: totSgst.toFixed(2), alignment: 'right' },
+        { text: totCess.toFixed(2), alignment: 'right' },
+      ]);
+    }
+
+    const legalName = fd.ln || tp.legalName || '-';
+    const tradeName = fd.tn || tp.tradeName || '-';
+    const arnVal = data.arn || fd.arn || '-';
+    const filDtVal = data.arn_dt || fd.fil_dt || '-';
+
+    const content = [
+      { text: T.LBL_CMP08_PDF_3B1 || 'Form GST CMP - 08', style: 'header' },
+      { text: T.LBL_CMP08_PDF_SUB_HEADER || '[See rule 62]', italics: true, alignment: 'center', fontSize: 9 },
+      { text: T.LBL_CMP08_PDF_TABLE3_HEADER || 'Statement for payment of self-assessed tax', style: 'rule', alignment: 'center' },
+      {
+        style: 'retprd',
+        table: {
+          widths: ['55%', '45%'],
+          body: [
+            ['Financial Year', fyDisplay || '-'],
+            ['Quarter', fmDisplay || '-'],
+          ],
+        },
+      },
+      {
+        style: 'tableExample',
+        table: {
+          widths: ['5%', '6%', '25%', '64%'],
+          body: [
+            ['1', { text: T.HEAD_GSTIN || 'GSTIN', colSpan: 2, alignment: 'left' }, {}, { text: data.gstin || bundle.gstin || '-', alignment: 'left' }],
+            [{ text: '2', rowSpan: 4, alignment: 'left' }, '(a)', T.LBL_CMP08_PDF_TABLE3_LEAGAL || 'Legal name', { text: legalName, alignment: 'left' }],
+            [{}, '(b)', T.LBL_CMP08_PDF_TABLE3_TRADE || 'Trade name', { text: tradeName, alignment: 'left' }],
+            [{}, '(c)', T.LBL_TRACK_ARN || 'ARN', { text: arnVal, alignment: 'left' }],
+            [{}, '(d)', T.LBL_DAT_OF_FIL || 'Date of filing', { text: isFiled ? filDtVal : '-', alignment: 'left' }],
+          ],
+        },
+      },
+      { text: T.LBL_CMP08_TABLE3_SUMMARY || '3.Summary of self-assessed liability', style: 'subheader' },
+      {
+        text: T.LBL_CMP08_PDF_TABLE3_SUB_HEADER || '(Net of advances, credit and debit notes and any other adjustment due to amendments etc.)',
+        style: 'subheader1',
+      },
+      { text: T.LBL_CMP08_PDF_TABLE3_SUB_HEADER1 || '(Amount in ₹ in all tables)', alignment: 'center', fontSize: 8.5, margin: [0, 2, 0, 4] },
+      {
+        style: 'tableExample',
+        table: {
+          headerRows: 1,
+          widths: ['6%', '39%', '11%', '11%', '11%', '11%', '11%'],
+          body: tableBody,
+        },
+      },
+    ];
+
+    if (isFiled) {
+      content.push(
+        { text: T.LBL_CMP08_PDF_VERIFICATION || '4.Verification', style: 'verification' },
+        {
+          text:
+            T.LBL_DECLARATION_CMP08 ||
+            'I hereby solemnly affirm and declare that the information given herein above is true and correct to the best of my knowledge and belief and nothing has been concealed therefrom.',
+          style: 'declaration',
+        },
+        {
+          columns: [
+            { text: '' },
+            { text: T.LBL_AUTH_SIG || 'Name of authorized signatory', alignment: 'right', bold: true, fontSize: 9 },
+          ],
+        },
+        {
+          columns: [
+            { text: '' },
+            { text: data.name || '-', alignment: 'right', fontSize: 9 },
+          ],
+        },
+        {
+          columns: [
+            { text: `${T.LBL_DATE || 'Date'}: ${filDtVal}`, alignment: 'left', fontSize: 9, margin: [0, 6, 0, 0] },
+            { text: T.LBL_DESIG || 'Designation / Status', alignment: 'right', bold: true, fontSize: 9, margin: [0, 6, 0, 0] },
+          ],
+        },
+        {
+          columns: [
+            { text: '' },
+            { text: data.dg || '-', alignment: 'right', fontSize: 9 },
+          ],
+        }
+      );
+    }
+
+    return {
+      pageSize: 'A4',
+      pageOrientation: 'landscape',
+      pageMargins: [32, 30, 32, 30],
+      watermark: {
+        text: watermarkText,
+        color: 'black',
+        opacity: 0.25,
+        bold: true,
+        italics: false,
+      },
+      content,
+      styles: {
+        header: { fontSize: 13, bold: true, alignment: 'center' },
+        retprd: { fontSize: 8.5, margin: [500, 4, 0, 6] },
+        subheader: { fontSize: 10, bold: true, margin: [0, 8, 0, 2] },
+        subheader1: { fontSize: 8.5, bold: true },
+        tableExample: { fontSize: 8, margin: [0, 4, 0, 8] },
+        rule: { fontSize: 10, margin: [0, 4, 0, 4], bold: true },
+        verification: { fontSize: 10, bold: true, margin: [0, 8, 0, 3] },
+        declaration: { fontSize: 8.5, margin: [0, 2, 0, 8] },
+      },
+    };
+  }
+
   global.GSTPremiumPdf = {
     ensurePdfMakeLoaded,
     renderDocDefToBase64,
@@ -1483,6 +1755,7 @@ Designation / Status: ${desig}`,
     buildLedgerStatementPdfDocDef,
     buildCashLedgerStatementPdfDocDef,
     buildCreditLedgerStatementPdfDocDef,
+    buildCmp08PdfDocDef,
   };
   global.GSTPremiumpdf = global.GSTPremiumPdf;
 })(window);

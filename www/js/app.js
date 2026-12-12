@@ -29,6 +29,8 @@
     activeSession: null, // { gstin, bname, utype, regType, Llogin }
     sessionBubbleMinimized: false,
     clientDetail: null, // { gstin, activeTab, fy, prevTab, prevScrollTop }
+    returnView: null, // { gstin, retRow, fy, uPref }
+    settingsTab: 'general', // 'general' | 'backup' | 'pro'
   };
 
   let verTapCount = 0;
@@ -193,6 +195,24 @@
     const effMode = GSTHttp.resolveEffectiveMode(AppState.settings);
     const brandWrap = document.querySelector('.topbar .brand');
     const actions = document.getElementById('topbar-actions');
+
+    if (AppState.tab === 'return_view' && AppState.returnView) {
+      const rv = AppState.returnView;
+      const tp = AppState.taxpayers.find((t) => t.gstin === rv.gstin);
+      if (brandEl) {
+        brandEl.innerHTML = `
+          <button type="button" class="topbar-back-btn" data-action="close-return-view" aria-label="Back to Returns">
+            ${GSTUI.ICONS.chevLeft}
+          </button>
+          <div style="min-width:0">
+            <div class="brand-title" style="font-size:15.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(rv.retRow.returnType)} · ${GSTUI.esc(rv.retRow.taxp || rv.retRow.periodKey)}</div>
+            <div class="brand-sub" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc((tp && (tp.alias || tp.tradeName)) || rv.gstin)}</div>
+          </div>
+        `;
+      }
+      actionsEl.innerHTML = '';
+      return;
+    }
 
     if (AppState.tab === 'client' && AppState.clientDetail) {
       const cd = AppState.clientDetail;
@@ -409,11 +429,28 @@
     } else if (AppState.tab === 'arn') {
       main.innerHTML = GSTUI.renderArnView(AppState);
       bindArnInputs();
+    } else if (AppState.tab === 'return_view' && AppState.returnView) {
+      const rv = AppState.returnView;
+      const tp = AppState.taxpayers.find((x) => x.gstin === rv.gstin);
+      if (!tp) {
+        closeReturnWorkspace();
+        return;
+      }
+      GSTPremiumUI.renderReturnWorkspaceView({
+        tp,
+        retRow: rv.retRow,
+        fy: rv.fy,
+        uPref: rv.uPref,
+        ensureSessionFn: ensureClientSessionInteractive,
+        onBack: closeReturnWorkspace,
+        onCacheUpdated: () => {},
+      });
     } else if (AppState.tab === 'matrix') {
       main.innerHTML = GSTUI.renderMatrixView(AppState);
     } else {
       main.innerHTML = GSTUI.renderSettingsView({
         settings: AppState.settings,
+        settingsTab: AppState.settingsTab || 'general',
         proLicense: global.GSTPremiumLicense ? GSTPremiumLicense.getStatus() : { active: false },
         activeSession: AppState.activeSession,
         stats: {
@@ -495,6 +532,67 @@
           wrap.classList.remove('pinned');
         }
         GSTUI.toast(val ? 'Filters auto-hide on scroll.' : 'Filters pinned.', 'info', 1400);
+      };
+    }
+
+    document.querySelectorAll('[data-set-tab]').forEach((btn) => {
+      btn.onclick = () => {
+        const nextTab = btn.dataset.setTab || 'general';
+        AppState.settingsTab = nextTab;
+        document.querySelectorAll('[data-set-tab]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.setTab === nextTab);
+        });
+        ['general', 'backup', 'pro'].forEach((pane) => {
+          const el = document.getElementById(`set-pane-${pane}`);
+          if (el) el.classList.toggle('hidden', pane !== nextTab);
+        });
+      };
+    });
+
+    const dueNotifyEl = document.getElementById('set-due-notify');
+    const dueNotifyCard = document.getElementById('card-due-notify');
+    if (dueNotifyEl) {
+      dueNotifyEl.onchange = async () => {
+        const wantEnable = Boolean(dueNotifyEl.checked);
+        if (!wantEnable) {
+          if (dueNotifyCard) dueNotifyCard.classList.remove('checked');
+          await GSTDB.saveSetting('dueNotifyEnabled', false);
+          AppState.settings.dueNotifyEnabled = false;
+          await GSTVault.syncDueNotifications(false, []);
+          render();
+          GSTUI.toast('Due date notifications disabled.', 'info', 1600);
+          return;
+        }
+        const currFy = GSTConfig.getCurrentFY();
+        if (!GSTPremiumLicense.isFyUnlocked(currFy)) {
+          dueNotifyEl.checked = false;
+          GSTPremiumLicense.openActivationSheet(currFy, async () => {
+            await GSTVault.requestNotificationPermission();
+            await GSTDB.saveSetting('dueNotifyEnabled', true);
+            AppState.settings.dueNotifyEnabled = true;
+            await scheduleAllDueNotifications();
+            render();
+          });
+          return;
+        }
+        await GSTVault.requestNotificationPermission();
+        await GSTDB.saveSetting('dueNotifyEnabled', true);
+        AppState.settings.dueNotifyEnabled = true;
+        await scheduleAllDueNotifications();
+        render();
+        GSTUI.toast('Due date notifications enabled.', 'success', 1800);
+      };
+    }
+
+    const notifyTimeEl = document.getElementById('set-notify-time');
+    if (notifyTimeEl) {
+      notifyTimeEl.onchange = async () => {
+        const val = notifyTimeEl.value || '09:30';
+        await GSTDB.saveSetting('dueNotifyTime', val);
+        AppState.settings.dueNotifyTime = val;
+        await scheduleAllDueNotifications();
+        render();
+        GSTUI.toast(`Reminder time set to ${val}.`, 'info', 1500);
       };
     }
 
@@ -1235,7 +1333,12 @@
         await loadData();
         render();
         GSTUI.closeSheet();
-        GSTUI.toast('Credentials encrypted & saved.', 'success');
+        if (AppState.settings && AppState.settings.vaultPinConfigured) {
+          await performPhoneBackup({ silent: true });
+          GSTUI.toast('Credentials encrypted, saved & backed up.', 'success');
+        } else {
+          GSTUI.toast('Credentials encrypted & saved.', 'success');
+        }
         openClientDetailSheet(tp.gstin);
       } catch (err) {
         GSTUI.toast(err.message || 'Failed to save credentials.', 'error');
@@ -1455,21 +1558,44 @@
     return digits;
   }
 
-  function buildClientReturnsRowsHtml(returns, fyLabel, cachedKeysSet) {
+  function getClientEnabledNotifyReturns(tp) {
+    if (Array.isArray(tp.notifyReturns)) {
+      return new Set(tp.notifyReturns.map((x) => String(x).toUpperCase()));
+    }
+    const def = (AppState.settings && AppState.settings.defaultNotifyReturns) || ['GSTR1', 'GSTR3B'];
+    if (tp.gstType === 'COMPOSITION') return new Set(['CMP08']);
+    if (tp.gstType === 'TDS') return new Set(['GSTR7']);
+    return new Set(def.map((x) => String(x).toUpperCase()));
+  }
+
+  function buildClientReturnsRowsHtml(returns, fy, fyLabel, cachedKeysSet) {
     if (!returns || returns.length === 0) {
       return `<tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:16px">No returns cached for FY ${GSTUI.esc(fyLabel)}. Tap Sync above.</td></tr>`;
     }
+    const fyEligible = global.GSTPremiumUI ? GSTPremiumUI.isFyPdfEligible(fy) : Number(fy) >= 2025;
+
     return returns
       .map((r, idx) => {
         const isFiled = String(r.status || '').toLowerCase() === 'filed';
         const rtype = String(r.returnType || '').toUpperCase();
-        const isSupported = global.GSTPremiumUI ? GSTPremiumUI.isSupportedPdfReturn(rtype) : (rtype === 'GSTR1' || rtype === 'GSTR3B');
-        const isOfflineCached = Boolean(cachedKeysSet && cachedKeysSet.has(`${rtype}_${String(r.periodKey || '').toUpperCase()}`));
+        const isSupported = global.GSTPremiumUI
+          ? GSTPremiumUI.isSupportedPdfReturn(rtype, fy)
+          : fyEligible && (rtype === 'GSTR1' || rtype === 'GSTR3B' || rtype === 'CMP08');
+        const isOfflineCached = Boolean(
+          fyEligible && cachedKeysSet && cachedKeysSet.has(`${rtype}_${String(r.periodKey || '').toUpperCase()}`)
+        );
         const dateCol = isFiled ? (r.dof || '—') : r.dueDate ? `Due ${GSTEngine.formatShortDate(r.dueDate)}` : '—';
 
         let actionHtml = `<span style="color:var(--amber); font-weight:700">${GSTUI.esc(r.status)}</span>`;
         if (isFiled) {
-          if (!isSupported) {
+          if (!fyEligible) {
+            actionHtml = `
+              <div style="display:flex; flex-direction:column; align-items:flex-end; gap:2px">
+                <span style="color:var(--emerald); font-weight:700">Filed</span>
+                <span style="font-size:9.5px; color:var(--text-muted)">Status Only</span>
+              </div>
+            `;
+          } else if (!isSupported) {
             actionHtml = `
               <div style="display:flex; flex-direction:column; align-items:flex-end; gap:2px">
                 <span style="color:var(--emerald); font-weight:700">Filed</span>
@@ -1479,7 +1605,7 @@
           } else {
             actionHtml = `
               <div style="display:flex; align-items:center; justify-content:flex-end; gap:4px">
-                <button type="button" class="copy-pill" data-cd-ret-sum="${idx}" title="View Return Summary" style="padding:2px 6px; font-size:10px">View</button>
+                <button type="button" class="copy-pill" data-cd-ret-sum="${idx}" title="Open Return Workspace" style="padding:2px 6px; font-size:10px">View</button>
                 <button type="button" class="copy-pill" data-cd-ret-pdf="${idx}" data-share="0" title="Open PDF" style="padding:2px 6px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">PDF</button>
                 <button type="button" class="copy-pill" data-cd-ret-pdf="${idx}" data-share="1" title="Share PDF" style="padding:2px 6px; font-size:10px">${GSTUI.ICONS.upload}</button>
               </div>
@@ -1532,9 +1658,26 @@
       `;
     }
 
-    // 2. Electronic Cash Ledger (Balance FREE + Statement PRO)
+    // 2. Dashboard Multi-Row Ledger Overview (Cash, RCM, ITC from itcashldg)
+    const legacyL = (authSnap && authSnap.ledger) || null;
+    const dashboardLedgerHtml = legacyL
+      ? `
+        <div class="auth-card">
+          <div style="font-weight:700; font-size:12.5px; margin-bottom:6px">Dashboard Ledger Overview (Cash · RCM · ITC)</div>
+          <table class="ledger-table tabular">
+            <thead><tr><th>Ledger</th><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th></tr></thead>
+            <tbody>
+              <tr><td>Cash</td><td>${GSTUI.formatINR(legacyL.igst_cash_bal || 0)}</td><td>${GSTUI.formatINR(legacyL.cgst_cash_bal || 0)}</td><td>${GSTUI.formatINR(legacyL.sgst_cash_bal || 0)}</td><td>${GSTUI.formatINR(legacyL.cess_cash_bal || 0)}</td></tr>
+              <tr><td>RCM</td><td>${GSTUI.formatINR(legacyL.igst_rcm_bal || 0)}</td><td>${GSTUI.formatINR(legacyL.cgst_rcm_bal || 0)}</td><td>${GSTUI.formatINR(legacyL.sgst_rcm_bal || 0)}</td><td>${GSTUI.formatINR(legacyL.cess_rcm_bal || 0)}</td></tr>
+              <tr><td>ITC</td><td>${GSTUI.formatINR(legacyL.igst_itc_bal || 0)}</td><td>${GSTUI.formatINR(legacyL.cgst_itc_bal || 0)}</td><td>${GSTUI.formatINR(legacyL.sgst_itc_bal || 0)}</td><td>${GSTUI.formatINR(legacyL.cess_itc_bal || 0)}</td></tr>
+            </tbody>
+          </table>
+        </div>
+      `
+      : '';
+
+    // 3. Electronic Cash Ledger (Balance FREE + FY Statement PRO)
     const cashBal = (authSnap && authSnap.cashBalance) || null;
-    const legacyL = (authSnap && authSnap.ledger) || {};
     const cashHtml = `
       <div class="auth-card">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px">
@@ -1554,22 +1697,12 @@
                   <tr><td>Cess</td><td>${GSTUI.formatINR(cashBal.cess && cashBal.cess.tx)}</td><td>${GSTUI.formatINR(cashBal.cess && cashBal.cess.intr)}</td><td>${GSTUI.formatINR((cashBal.cess && cashBal.cess.fee || 0) + (cashBal.cess && cashBal.cess.pen || 0))}</td><td><strong>${GSTUI.formatINR(cashBal.cess && cashBal.cess.tot)}</strong></td></tr>
                 </tbody>
               </table>`
-            : `<table class="ledger-table tabular">
-                <thead><tr><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th></tr></thead>
-                <tbody>
-                  <tr>
-                    <td>${GSTUI.formatINR(legacyL.igst_cash_bal || 0)}</td>
-                    <td>${GSTUI.formatINR(legacyL.cgst_cash_bal || 0)}</td>
-                    <td>${GSTUI.formatINR(legacyL.sgst_cash_bal || 0)}</td>
-                    <td>${GSTUI.formatINR(legacyL.cess_cash_bal || 0)}</td>
-                  </tr>
-                </tbody>
-              </table>`
+            : `<div style="font-size:12px; color:var(--text-muted)">Tap <strong>Refresh Balances</strong> above to pull head-wise Cash Ledger balances.</div>`
         }
       </div>
     `;
 
-    // 3. Electronic Credit (ITC) Ledger (Balance FREE + Statement PRO)
+    // 4. Electronic Credit (ITC) Ledger (Balance FREE + FY Statement PRO)
     const itcBal = (authSnap && authSnap.itcBalance) || null;
     const creditHtml = `
       <div class="auth-card">
@@ -1583,18 +1716,18 @@
           <thead><tr><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th><th>Total</th></tr></thead>
           <tbody>
             <tr>
-              <td>${GSTUI.formatINR(itcBal ? itcBal.igstTaxBal : legacyL.igst_itc_bal || 0)}</td>
-              <td>${GSTUI.formatINR(itcBal ? itcBal.cgstTaxBal : legacyL.cgst_itc_bal || 0)}</td>
-              <td>${GSTUI.formatINR(itcBal ? itcBal.sgstTaxBal : legacyL.sgst_itc_bal || 0)}</td>
-              <td>${GSTUI.formatINR(itcBal ? itcBal.cessTaxBal : legacyL.cess_itc_bal || 0)}</td>
-              <td><strong>${GSTUI.formatINR(itcBal ? itcBal.op_tot : (Number(legacyL.igst_itc_bal || 0) + Number(legacyL.cgst_itc_bal || 0) + Number(legacyL.sgst_itc_bal || 0) + Number(legacyL.cess_itc_bal || 0)))}</strong></td>
+              <td>${GSTUI.formatINR(itcBal ? itcBal.igstTaxBal : (legacyL && legacyL.igst_itc_bal) || 0)}</td>
+              <td>${GSTUI.formatINR(itcBal ? itcBal.cgstTaxBal : (legacyL && legacyL.cgst_itc_bal) || 0)}</td>
+              <td>${GSTUI.formatINR(itcBal ? itcBal.sgstTaxBal : (legacyL && legacyL.sgst_itc_bal) || 0)}</td>
+              <td>${GSTUI.formatINR(itcBal ? itcBal.cessTaxBal : (legacyL && legacyL.cess_itc_bal) || 0)}</td>
+              <td><strong>${GSTUI.formatINR(itcBal ? itcBal.op_tot : (Number((legacyL && legacyL.igst_itc_bal) || 0) + Number((legacyL && legacyL.cgst_itc_bal) || 0) + Number((legacyL && legacyL.sgst_itc_bal) || 0) + Number((legacyL && legacyL.cess_itc_bal) || 0)))}</strong></td>
             </tr>
           </tbody>
         </table>
       </div>
     `;
 
-    // 4. Dev Stage: Provisional & Blocked ITC (only when Dev Mode unlocked)
+    // 5. Dev Stage: Provisional & Blocked ITC (only when Dev Mode unlocked)
     const devPreview = AppState.settings && AppState.settings.devUnlocked && authSnap && authSnap.devItcPreview;
     const devHtml = devPreview
       ? `
@@ -1605,7 +1738,7 @@
       `
       : '';
 
-    // 5. Liability & Other Ledgers (Coming Soon)
+    // 6. Liability & Other Ledgers (Coming Soon)
     const comingSoonHtml = `
       <div class="preview-box" style="margin-top:0">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px">
@@ -1615,7 +1748,7 @@
       </div>
     `;
 
-    return `${turnoverSectionHtml}${cashHtml}${creditHtml}${devHtml}${comingSoonHtml}`;
+    return `${turnoverSectionHtml}${dashboardLedgerHtml}${cashHtml}${creditHtml}${devHtml}${comingSoonHtml}`;
   }
 
   async function ensureClientSessionInteractive(tp) {
@@ -1628,6 +1761,35 @@
       (AppState.clientDetail && AppState.clientDetail.fy) || AppState.fy
     );
     return false;
+  }
+
+  function openDedicatedReturnWorkspace(tp, retRow, fy, uPref) {
+    if (!GSTPremiumUI.isFyPdfEligible(fy)) {
+      GSTUI.toast('Detailed Return Workspace is available from FY 2025-26 onward.', 'info');
+      return;
+    }
+    GSTPremiumLicense.ensureProForFy(fy, () => {
+      const main = document.getElementById('main-view');
+      AppState.returnView = {
+        gstin: tp.gstin,
+        retRow,
+        fy: String(fy),
+        uPref: uPref || 'M',
+      };
+      AppState.tab = 'return_view';
+      render('right');
+      if (main) main.scrollTop = 0;
+    });
+  }
+
+  function closeReturnWorkspace() {
+    const rv = AppState.returnView;
+    AppState.returnView = null;
+    if (rv && rv.gstin) {
+      openClientDetailSheet(rv.gstin, 'returns', rv.fy);
+    } else {
+      switchTab('tracker');
+    }
   }
 
   function bindClientReturnRowHandlers(tp, returns, selectedFy, prefs) {
@@ -1658,14 +1820,7 @@
         if (!retRow) return;
         const qKey = GSTEngine.getMonthMeta(retRow.periodKey).quarter;
         const uPref = (prefs && prefs[qKey]) || 'M';
-        GSTPremiumUI.openReturnSummaryInspector(
-          tp,
-          retRow,
-          selectedFy,
-          uPref,
-          ensureClientSessionInteractive,
-          refreshAfterCache
-        );
+        openDedicatedReturnWorkspace(tp, retRow, selectedFy, uPref);
       };
     });
 
@@ -1686,6 +1841,12 @@
       creditStmtBtn.onclick = () =>
         GSTPremiumUI.openLedgerStatementPro(tp, selectedFy, 'credit', ensureClientSessionInteractive, refreshAfterCache);
     }
+  }
+
+  function formatPrefChipText(val) {
+    if (val === 'C') return 'Comp';
+    if (val === 'Q') return 'QRMP';
+    return 'M';
   }
 
   // Smooth in-place FY update inside Client Detail section
@@ -1709,6 +1870,7 @@
     const prefs = fyPrefsMap[gstin] || {};
     const fyLabel = `${selectedFy}-${String(Number(selectedFy) + 1).slice(-2)}`;
     const isLoggedThis = AppState.activeSession && AppState.activeSession.gstin === tp.gstin;
+    const fyEligible = global.GSTPremiumUI ? GSTPremiumUI.isFyPdfEligible(selectedFy) : Number(selectedFy) >= 2025;
 
     const fyBtnSpan = document.querySelector('#cd-fy-btn span');
     if (fyBtnSpan) fyBtnSpan.textContent = `FY ${fyLabel}`;
@@ -1716,21 +1878,29 @@
     const ltFyBtnSpan = document.querySelector('#cd-lt-fy-btn span');
     if (ltFyBtnSpan) ltFyBtnSpan.textContent = `FY ${fyLabel}`;
 
+    const batchBtn = document.getElementById('cd-batch-pdf-btn');
+    if (batchBtn) {
+      batchBtn.classList.toggle('hidden', !fyEligible);
+    }
+
     const loginBtn = document.getElementById('cd-portal-login');
     if (loginBtn) {
       loginBtn.innerHTML = `${GSTUI.ICONS.key} ${isLoggedThis ? `Refresh Auth Data (${fyLabel})` : `Portal Login & Sync (${fyLabel})`}`;
     }
 
     const prefEl = document.getElementById('cd-pref-strip');
-    if (prefEl && tp.gstType === 'REGULAR') {
-      prefEl.innerHTML = ['Q1', 'Q2', 'Q3', 'Q4']
-        .map((q) => `<span>${q}: <strong style="color:var(--primary)">${prefs[q] === 'Q' ? 'QRMP' : 'M'}</strong></span>`)
-        .join('');
+    if (prefEl && tp.gstType !== 'TDS') {
+      const defP = tp.gstType === 'COMPOSITION' ? 'C' : 'M';
+      prefEl.innerHTML =
+        `<span style="color:var(--text-muted); font-weight:600">FY ${GSTUI.esc(fyLabel)} Pref:</span> ` +
+        ['Q1', 'Q2', 'Q3', 'Q4']
+          .map((q) => `<span>${q}: <strong style="color:var(--primary)">${formatPrefChipText(prefs[q] || defP)}</strong></span>`)
+          .join('');
     }
 
     const tbody = document.getElementById('cd-returns-tbody');
     if (tbody) {
-      tbody.innerHTML = buildClientReturnsRowsHtml(returns, fyLabel, cachedKeysSet);
+      tbody.innerHTML = buildClientReturnsRowsHtml(returns, selectedFy, fyLabel, cachedKeysSet);
     }
 
     const ltBody = document.getElementById('cd-lt-body');
@@ -1783,6 +1953,8 @@
     const isAlreadyClient = AppState.tab === 'client' && AppState.clientDetail;
     const prevTab = isAlreadyClient
       ? AppState.clientDetail.prevTab || 'tracker'
+      : AppState.tab === 'return_view'
+      ? 'tracker'
       : AppState.tab || 'tracker';
     const prevScrollTop = isAlreadyClient
       ? AppState.clientDetail.prevScrollTop || 0
@@ -1802,6 +1974,7 @@
       prevTab,
       prevScrollTop,
     };
+    AppState.returnView = null;
     AppState.tab = 'client';
     AppState.selectMode = false;
     AppState.selectedGstins.clear();
@@ -1835,14 +2008,17 @@
     const prefs = fyPrefsMap[gstin] || {};
     const isLoggedThis = AppState.activeSession && AppState.activeSession.gstin === tp.gstin;
     const fyLabel = `${selectedFy}-${String(Number(selectedFy) + 1).slice(-2)}`;
+    const fyEligible = global.GSTPremiumUI ? GSTPremiumUI.isFyPdfEligible(selectedFy) : Number(selectedFy) >= 2025;
 
+    const defP = tp.gstType === 'COMPOSITION' ? 'C' : 'M';
     const prefStripHtml =
-      tp.gstType === 'REGULAR'
+      tp.gstType !== 'TDS'
         ? `<div class="pref-inline-strip" id="cd-pref-strip">
+            <span style="color:var(--text-muted); font-weight:600">FY ${GSTUI.esc(fyLabel)} Pref:</span>
             ${['Q1', 'Q2', 'Q3', 'Q4']
               .map(
                 (q) =>
-                  `<span>${q}: <strong style="color:var(--primary)">${prefs[q] === 'Q' ? 'QRMP' : 'M'}</strong></span>`
+                  `<span>${q}: <strong style="color:var(--primary)">${formatPrefChipText(prefs[q] || defP)}</strong></span>`
               )
               .join('')}
           </div>`
@@ -1854,6 +2030,16 @@
     const cInfo = tp.contacted || null;
     const hasGstnContact = Boolean(cInfo && (cInfo.name || cInfo.mobNum || cInfo.email));
     const cachedCerts = (authSnap && authSnap.certs) || [];
+    const enabledNotifySet = getClientEnabledNotifyReturns(tp);
+    const notifyOptions =
+      tp.gstType === 'COMPOSITION'
+        ? [['CMP08', 'CMP-08 (18th)']]
+        : tp.gstType === 'TDS'
+        ? [['GSTR7', 'GSTR-7 (10th)']]
+        : [
+            ['GSTR1', 'GSTR-1 (11th / 13th)'],
+            ['GSTR3B', 'GSTR-3B (20th / 22nd / 24th)'],
+          ];
 
     const credStatusLabel =
       tp.credStatus === 'WRONG_PASSWORD'
@@ -1864,7 +2050,7 @@
         ? `<span class="mono">${GSTUI.esc(tp.portalUsername)}</span>`
         : '<span style="color:var(--text-muted)">Not saved</span>';
 
-    // TAB 1 (DEFAULT): PROFILE (Client Master + Contacts + Certificates [FREE] + Portal Login)
+    // TAB 1 (DEFAULT): PROFILE
     const profileTabHtml = `
       <div class="profile-summary-card">
         <div class="profile-top-row">
@@ -1913,13 +2099,25 @@
         <button type="button" class="btn btn-lg btn-primary btn-full" id="cd-portal-login">
           ${GSTUI.ICONS.key} ${isLoggedThis ? `Refresh Auth Data (${fyLabel})` : `Portal Login & Sync (${fyLabel})`}
         </button>
-        <div class="btn-grid" style="margin-top:8px">
-          <button type="button" class="btn" id="cd-open-webview" style="min-height:40px">
-            ${GSTUI.ICONS.globe} Portal (In-App)
-          </button>
-          <button type="button" class="btn" id="cd-open-browser" style="min-height:40px">
-            ${GSTUI.ICONS.globe} Open Browser
-          </button>
+        <button type="button" class="btn btn-full" id="cd-open-webview" style="min-height:40px; margin-top:8px">
+          ${GSTUI.ICONS.globe} Open GST Portal (In-App)
+        </button>
+      </div>
+
+      <div class="auth-card">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px">
+          <div class="meta-cell-label">Due Date Alert Preferences</div>
+          <span class="type-badge ${AppState.settings && AppState.settings.dueNotifyEnabled ? 'type-einvoice' : 'type-regular'}" style="font-size:10px">
+            ${AppState.settings && AppState.settings.dueNotifyEnabled ? `Active · ${GSTUI.esc(AppState.settings.dueNotifyTime || '09:30')}` : 'Muted in Settings'}
+          </span>
+        </div>
+        <div class="chip-row" style="padding:2px 0">
+          ${notifyOptions
+            .map(
+              ([rCode, rLabel]) =>
+                `<button type="button" class="chip ${enabledNotifySet.has(rCode) ? 'active' : ''}" data-cd-notify-rtype="${GSTUI.esc(rCode)}">${GSTUI.esc(rLabel)}</button>`
+            )
+            .join('')}
         </div>
       </div>
 
@@ -1999,6 +2197,13 @@
       <div class="auth-card">
         <div class="meta-cell-label" style="margin-bottom:6px">Registration &amp; Jurisdiction</div>
         ${tp.constitution ? `<div style="font-size:12px; margin-bottom:4px"><strong>Constitution:</strong> ${GSTUI.esc(tp.constitution)}</div>` : ''}
+        ${Array.isArray(tp.nba) && tp.nba.length > 0 ? `<div style="font-size:12px; margin-bottom:4px"><strong>Nature of Business:</strong> ${GSTUI.esc(tp.nba.join(', '))}</div>` : ''}
+        ${Array.isArray(tp.mbr) && tp.mbr.length > 0 ? `<div style="font-size:12px; margin-bottom:4px"><strong>Promoters / Partners:</strong> ${GSTUI.esc(tp.mbr.join(', '))}</div>` : ''}
+        ${
+          tp.adhrVFlag || tp.ekycVFlag
+            ? `<div style="font-size:12px; margin-bottom:4px"><strong>Verification:</strong> Aadhaar ${GSTUI.esc(tp.adhrVFlag || '—')} · e-KYC ${GSTUI.esc(tp.ekycVFlag || '—')}</div>`
+            : ''
+        }
         ${tp.stj ? `<div style="font-size:12px; margin-bottom:4px"><strong>State Jurisdiction:</strong> ${GSTUI.esc(tp.stj)}</div>` : ''}
         ${tp.ctj ? `<div style="font-size:12px; margin-bottom:4px"><strong>Central Jurisdiction:</strong> ${GSTUI.esc(tp.ctj)}</div>` : ''}
         <div style="font-size:12px; color:var(--text-secondary)">
@@ -2010,7 +2215,7 @@
     `;
 
     // TAB 2: RETURNS & PDFs
-    const retRows = buildClientReturnsRowsHtml(returns, fyLabel, cachedKeysSet);
+    const retRows = buildClientReturnsRowsHtml(returns, selectedFy, fyLabel, cachedKeysSet);
     const returnsTabHtml = `
       <div class="section-bar" style="margin-top:2px">
         <button type="button" class="picker-btn compact" id="cd-fy-btn">
@@ -2018,7 +2223,7 @@
           ${GSTUI.ICONS.chevDown}
         </button>
         <div style="display:flex; align-items:center; gap:6px">
-          <button type="button" class="btn btn-sm" id="cd-batch-pdf-btn" title="Bulk Download / Share PDFs">
+          <button type="button" class="btn btn-sm ${fyEligible ? '' : 'hidden'}" id="cd-batch-pdf-btn" title="Bulk Download / Share PDFs">
             ${GSTUI.ICONS.download} Bulk ZIP
           </button>
           <button type="button" class="btn btn-primary btn-sm" id="cd-sync">
@@ -2033,7 +2238,7 @@
       </table>
     `;
 
-    // TAB 3: LEDGER (Balances FREE, Statements PRO), ANNUAL TURNOVER (View Only) & SMART CHALLANS
+    // TAB 3: LEDGER
     const ltBodyHtml = buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel, Boolean(cashStmt), Boolean(creditStmt));
     const ledgerTabHtml = `
       <div class="section-bar" style="margin-top:2px">
@@ -2087,6 +2292,25 @@
     };
     document.querySelectorAll('[data-cd-tab]').forEach((btn) => {
       btn.onclick = () => switchClientSubTab(btn.dataset.cdTab);
+    });
+
+    document.querySelectorAll('[data-cd-notify-rtype]').forEach((chip) => {
+      chip.onclick = async () => {
+        const code = String(chip.dataset.cdNotifyRtype || '').toUpperCase();
+        const curSet = getClientEnabledNotifyReturns(tp);
+        if (curSet.has(code)) curSet.delete(code);
+        else curSet.add(code);
+        const nextList = Array.from(curSet);
+        tp.notifyReturns = nextList;
+        await GSTDB.upsertTaxpayer({ gstin: tp.gstin, notifyReturns: nextList });
+        chip.classList.toggle('active', curSet.has(code));
+        await scheduleAllDueNotifications();
+        GSTUI.toast(
+          `${code} due alert ${curSet.has(code) ? 'enabled' : 'disabled'} for ${tp.alias || tp.tradeName}.`,
+          'info',
+          1600
+        );
+      };
     });
 
     bindClientReturnRowHandlers(tp, returns, selectedFy, prefs);
@@ -2158,10 +2382,6 @@
       );
     };
 
-    document.getElementById('cd-open-browser').onclick = async () => {
-      await GSTVault.openExternalBrowser('https://www.gst.gov.in/');
-    };
-
     document.getElementById('cd-fy-btn').onclick = () => openModalFyPickerSheet(tp);
 
     document.getElementById('cd-sync').onclick = async () => {
@@ -2173,16 +2393,19 @@
         const sessionCheck = await ensureValidPortalSession(tp.gstin);
         if (sessionCheck.valid) {
           GSTUI.toast(`Syncing FY ${activeFyLbl} from authenticated portal...`, 'info', 1600);
-          if (tp.gstType === 'REGULAR') {
+          if (tp.gstType !== 'TDS') {
             try {
               const prefRes = await GSTApi.fetchFilingPreference(tp.gstin, activeClientFy, AppState.settings);
-              if (prefRes.prefs && Object.keys(prefRes.prefs).length > 0) {
+              if (prefRes.isComposition) {
+                await GSTDB.saveFilingPref(tp.gstin, activeClientFy, { Q1: 'C', Q2: 'C', Q3: 'C', Q4: 'C' });
+              } else if (prefRes.prefs && Object.keys(prefRes.prefs).length > 0) {
                 await GSTDB.saveFilingPref(tp.gstin, activeClientFy, prefRes.prefs);
               }
             } catch {}
           }
           await GSTSync.syncAuthenticatedClientData(tp, activeClientFy, AppState.settings);
           await loadData();
+          await scheduleAllDueNotifications();
           await updateClientDetailFyInPlace(tp.gstin, activeClientFy);
           renderFloatingControls();
           GSTUI.toast(`Synced FY ${activeFyLbl} via portal session.`, 'success');
@@ -2192,6 +2415,7 @@
         GSTUI.toast(`Syncing FY ${activeFyLbl} returns (public API)...`, 'info', 1600);
         await GSTSync.syncSingleTaxpayer(tp, activeClientFy, AppState.settings);
         await loadData();
+        await scheduleAllDueNotifications();
         await updateClientDetailFyInPlace(tp.gstin, activeClientFy);
         GSTUI.toast(`Synced FY ${activeFyLbl} returns.`, 'success');
       } catch (err) {
@@ -2211,6 +2435,7 @@
       if (!ok) return;
       await GSTDB.deleteTaxpayer(tp.gstin);
       await loadData();
+      await scheduleAllDueNotifications();
       closeClientDetail();
       GSTUI.toast('Taxpayer removed.', 'success');
     };
@@ -2263,6 +2488,12 @@
           contacted: prof.contacted || tp.contacted,
           stj: prof.stj || tp.stj,
           ctj: prof.ctj || tp.ctj,
+          nba: Array.isArray(prof.nba) ? prof.nba : tp.nba,
+          ntcrbs: prof.ntcrbs || tp.ntcrbs,
+          mbr: Array.isArray(prof.mbr) ? prof.mbr : tp.mbr,
+          adhrVFlag: prof.adhrVFlag || tp.adhrVFlag,
+          ekycVFlag: prof.ekycVFlag || tp.ekycVFlag,
+          isFieldVisitConducted: prof.isFieldVisitConducted || tp.isFieldVisitConducted,
           lastSynced: new Date().toISOString(),
         });
         await loadData();
@@ -2562,10 +2793,16 @@
         <div style="font-weight:700; font-size:12.5px; margin-bottom:4px">Application Stage Timeline</div>
         ${tlHtml}
 
-        <div class="btn-grid" style="margin-top:14px">
-          <button type="button" class="btn btn-primary btn-sm" id="arn-sync-btn">${GSTUI.ICONS.refresh} Sync ARN</button>
-          <button type="button" class="btn btn-danger btn-sm" id="arn-del-btn">${GSTUI.ICONS.trash} Delete</button>
-        </div>
+        ${
+          GSTEngine.isArnTerminal(rec)
+            ? `<div style="margin-top:14px">
+                <button type="button" class="btn btn-danger btn-sm btn-full" id="arn-del-btn">${GSTUI.ICONS.trash} Delete</button>
+              </div>`
+            : `<div class="btn-grid" style="margin-top:14px">
+                <button type="button" class="btn btn-primary btn-sm" id="arn-sync-btn">${GSTUI.ICONS.refresh} Sync ARN</button>
+                <button type="button" class="btn btn-danger btn-sm" id="arn-del-btn">${GSTUI.ICONS.trash} Delete</button>
+              </div>`
+        }
       `
     );
 
@@ -3168,6 +3405,21 @@
       GSTUI.toast(names[next], 'info', 1400);
     } else if (action === 'inspect-matrix-cell') {
       openMatrixCellSheet(target.dataset.gstin, target.dataset.col, target.dataset.rtype);
+    } else if (action === 'close-return-view') {
+      closeReturnWorkspace();
+    } else if (action === 'set-notify-time-preset') {
+      const val = String(target.dataset.val || '09:30');
+      await GSTDB.saveSetting('dueNotifyTime', val);
+      AppState.settings.dueNotifyTime = val;
+      await scheduleAllDueNotifications();
+      render();
+      GSTUI.toast(`Reminder time set to ${val}.`, 'info', 1500);
+    } else if (action === 'set-bgsync-hours') {
+      const hrs = Number(target.dataset.val || 0);
+      await GSTDB.saveSetting('bgSyncHours', hrs);
+      AppState.settings.bgSyncHours = hrs;
+      render();
+      GSTUI.toast(hrs > 0 ? `Background stale sync set to every ${hrs}h.` : 'Background stale sync turned off.', 'info', 1600);
     } else if (action === 'set-theme-mode') {
       const mode = String(target.dataset.val || 'system');
       await GSTDB.saveSetting('themeMode', mode);
@@ -3320,9 +3572,18 @@
         await GSTVault.saveVaultPassphrase(pin);
         await GSTDB.saveSetting('vaultPinConfigured', true);
         AppState.settings.vaultPinConfigured = true;
+        const vRes = await GSTVault.exportEncryptedVaultBlob(AppState.taxpayers.map((t) => t.gstin));
+        const pwdCount = Number((vRes && vRes.count) || 0);
+        await performPhoneBackup({ silent: true });
         GSTUI.closeSheet();
         render();
-        GSTUI.toast('Backup Vault Passphrase saved.', 'success');
+        GSTUI.toast(
+          pwdCount > 0
+            ? `Vault Passphrase saved & backed up (${pwdCount} encrypted passwords).`
+            : 'Vault Passphrase saved (0 client passwords in Keystore yet).',
+          'success',
+          3600
+        );
       };
       const clrPinBtn = document.getElementById('btn-clear-vault-pin');
       if (clrPinBtn) {
@@ -3471,6 +3732,10 @@
           render();
           return;
         }
+        if (AppState.tab === 'return_view') {
+          closeReturnWorkspace();
+          return;
+        }
         if (AppState.tab === 'client') {
           closeClientDetail();
           return;
@@ -3481,6 +3746,140 @@
         }
         plugins.App.exitApp();
       });
+    }
+  }
+
+
+  async function scheduleAllDueNotifications() {
+    if (!global.GSTVault || typeof GSTVault.syncDueNotifications !== 'function') return;
+    const enabled = Boolean(AppState.settings && AppState.settings.dueNotifyEnabled);
+    const isPro = Boolean(global.GSTPremiumLicense && GSTPremiumLicense.isFyUnlocked(GSTConfig.getCurrentFY()));
+    if (!enabled || !isPro) {
+      await GSTVault.syncDueNotifications(false, []);
+      return;
+    }
+
+    const timeStr = String((AppState.settings && AppState.settings.dueNotifyTime) || '09:30');
+    const parts = timeStr.split(':');
+    const hour = Math.min(23, Math.max(0, parseInt(parts[0], 10) || 9));
+    const minute = Math.min(59, Math.max(0, parseInt(parts[1], 10) || 30));
+
+    const defPeriod = GSTConfig.getDefaultPeriod();
+    const returns = await GSTDB.getReturnsForFY(defPeriod.fy);
+    const prefsMap = await GSTDB.getFilingPrefsForFY(defPeriod.fy);
+    const retIndex = GSTEngine.indexReturns(returns);
+
+    const byDueDate = new Map();
+    for (const tp of AppState.taxpayers) {
+      if (String(tp.status || '').toLowerCase() === 'cancelled') continue;
+      const ev = GSTEngine.evaluateTaxpayerPeriod(tp, defPeriod.fy, defPeriod.monthKey, prefsMap[tp.gstin], retIndex);
+      if (ev.overall === 'NA' || ev.overall === 'FILED') continue;
+      const enabledTypes = getClientEnabledNotifyReturns(tp);
+
+      for (const item of ev.items) {
+        if (item.state === 'FILED' || item.state === 'NA') continue;
+        const rCode = String(item.returnType || '').toUpperCase();
+        if (!enabledTypes.has(rCode)) continue;
+        if (!item.dueDate) continue;
+
+        if (!byDueDate.has(item.dueDate)) {
+          byDueDate.set(item.dueDate, []);
+        }
+        byDueDate.get(item.dueDate).push({
+          client: tp.alias || tp.tradeName || tp.gstin,
+          returnType: rCode,
+          periodLabel: item.periodLabel,
+        });
+      }
+    }
+
+    const alarmItems = [];
+    let seqId = 7100;
+    const now = Date.now();
+
+    for (const [dueIso, entries] of byDueDate.entries()) {
+      const m = dueIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (!m) continue;
+      const y = Number(m[1]);
+      const mo = Number(m[2]) - 1;
+      const d = Number(m[3]);
+
+      const typesList = Array.from(new Set(entries.map((e) => e.returnType))).join(', ');
+      const sampleNames = entries.slice(0, 3).map((e) => e.client).join(', ');
+      const moreCount = entries.length > 3 ? ` +${entries.length - 3} more` : '';
+      const dueShort = GSTEngine.formatShortDate(dueIso);
+
+      const advDate = new Date(y, mo, d - 2, hour, minute, 0, 0);
+      if (advDate.getTime() > now + 5000) {
+        alarmItems.push({
+          id: seqId++,
+          triggerAtMs: advDate.getTime(),
+          title: `GST Due in 2 Days · ${entries.length} Pending (${typesList})`,
+          body: `Due ${dueShort}: ${sampleNames}${moreCount}`,
+        });
+      }
+
+      const dueDateObj = new Date(y, mo, d, hour, minute, 0, 0);
+      if (dueDateObj.getTime() > now + 5000) {
+        alarmItems.push({
+          id: seqId++,
+          triggerAtMs: dueDateObj.getTime(),
+          title: `Last Date Today · ${entries.length} GST Return(s) Due (${typesList})`,
+          body: `Due today (${dueShort}): ${sampleNames}${moreCount}`,
+        });
+      }
+    }
+
+    await GSTVault.syncDueNotifications(true, alarmItems);
+  }
+
+  let bgStaleSyncInFlight = false;
+  async function runBackgroundStaleSyncIfNeeded() {
+    if (bgStaleSyncInFlight || GSTSync.state.running) return;
+    const hours = Number((AppState.settings && AppState.settings.bgSyncHours) ?? 24);
+    if (!hours || hours <= 0) return;
+    if (GSTHttp.resolveEffectiveMode(AppState.settings) === 'demo') return;
+
+    const lastFull = Number((AppState.settings && AppState.settings.lastFullAutoSyncAt) || 0);
+    const staleMs = hours * 60 * 60 * 1000;
+    if (lastFull > 0 && Date.now() - lastFull < staleMs) return;
+
+    const defPeriod = GSTConfig.getDefaultPeriod();
+    const candidates = AppState.taxpayers.filter((tp) => {
+      if (String(tp.status || '').toLowerCase() === 'cancelled') return false;
+      const ev = GSTEngine.evaluateTaxpayerPeriod(
+        tp,
+        defPeriod.fy,
+        defPeriod.monthKey,
+        AppState.prefsMap[tp.gstin],
+        AppState.retIndex
+      );
+      if (!ev.applicable || ev.overall === 'FILED' || ev.overall === 'NA') return false;
+      const lastTpSync = tp.lastSynced ? Date.parse(tp.lastSynced) || 0 : 0;
+      return Date.now() - lastTpSync >= staleMs;
+    });
+
+    if (candidates.length === 0) {
+      await GSTDB.saveSetting('lastFullAutoSyncAt', Date.now());
+      AppState.settings.lastFullAutoSyncAt = Date.now();
+      return;
+    }
+
+    bgStaleSyncInFlight = true;
+    try {
+      await GSTSync.syncTaxpayersBatch(candidates, defPeriod.fy, AppState.settings, () => {});
+      const now = Date.now();
+      await GSTDB.saveSetting('lastFullAutoSyncAt', now);
+      AppState.settings.lastFullAutoSyncAt = now;
+      await loadData();
+      await scheduleAllDueNotifications();
+      if (AppState.tab === 'tracker' || AppState.tab === 'matrix') {
+        render();
+      }
+    } catch {
+      // Silent background sync
+    } finally {
+      bgStaleSyncInFlight = false;
     }
   }
 
@@ -3527,6 +3926,10 @@
       })
       .catch(() => {});
 
+    // Schedule Pro Due Date notifications & run silent background stale sync
+    scheduleAllDueNotifications().catch(() => {});
+    setTimeout(() => runBackgroundStaleSyncIfNeeded(), 3500);
+
     // Offer quick backup restore on fresh install / empty database
     promptReinstallRestoreIfEmpty();
 
@@ -3558,6 +3961,7 @@
         if (isActive) {
           runBgUpdateCheck();
           runScheduledAutoBackup();
+          runBackgroundStaleSyncIfNeeded();
         }
       });
     } else if (typeof document !== 'undefined') {

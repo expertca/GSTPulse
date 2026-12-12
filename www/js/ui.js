@@ -509,9 +509,13 @@
                         </div>
                       </div>
                     </div>
-                    <button type="button" class="mini-sync-btn" data-action="sync-one-arn" data-arn="${esc(a.arn)}" title="Track ARN">
-                      ${ICONS.refresh}
-                    </button>
+                    ${
+                      GSTEngine.isArnTerminal(a)
+                        ? ''
+                        : `<button type="button" class="mini-sync-btn" data-action="sync-one-arn" data-arn="${esc(a.arn)}" title="Track ARN">
+                            ${ICONS.refresh}
+                          </button>`
+                    }
                   </div>
 
                   <div class="stage-bars" data-action="open-arn" data-arn="${esc(a.arn)}" style="cursor:pointer">${segs}</div>
@@ -670,11 +674,224 @@
   }
 
   function renderSettingsView(ctx) {
-    const { settings, stats, activeSession } = ctx;
+    const { settings, stats, activeSession, settingsTab = 'general' } = ctx;
     const isLocalDev = GSTHttp.isLocalBrowserDev();
     const showDevSection = isLocalDev || Boolean(settings.devUnlocked);
     const effMode = GSTHttp.resolveEffectiveMode(settings);
     const delayMs = Number(settings.batchDelayMs || 650);
+    const bgSyncHrs = Number(settings.bgSyncHours ?? 24);
+    const notifyEnabled = Boolean(settings.dueNotifyEnabled);
+    const notifyTime = String(settings.dueNotifyTime || '09:30');
+    const isPro = Boolean(ctx.proLicense && ctx.proLicense.active);
+    const checkIconSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+
+    const activeSessionHtml = activeSession
+      ? `
+        <div class="session-banner" style="padding:12px 14px; border-radius:14px">
+          <div style="min-width:0">
+            <div style="font-size:11px; opacity:0.8">Active GST Portal Session</div>
+            <div style="font-weight:700; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${esc(activeSession.bname || activeSession.gstin)}</div>
+            <div class="mono" style="font-size:11px; opacity:0.85">${esc(activeSession.gstin)} · Login ${esc(activeSession.Llogin || '')}</div>
+          </div>
+          <button type="button" class="btn btn-sm" style="min-height:38px; padding:0 12px; background:rgba(255,255,255,0.16); color:#fff; border-color:rgba(255,255,255,0.25); flex-shrink:0" data-action="open-portal-webview" data-gstin="${esc(activeSession.gstin)}">
+            Open Portal
+          </button>
+        </div>
+      `
+      : '';
+
+    const generalTabHtml = `
+      ${activeSessionHtml}
+
+      <section class="settings-group">
+        <h3 class="settings-title">
+          <span>Appearance &amp; Layout</span>
+        </h3>
+
+        <div class="field">
+          <label>App Theme</label>
+          <div class="seg-tabs-3">
+            ${[
+              ['system', 'System'],
+              ['light', 'Light'],
+              ['dark', 'Dark'],
+            ]
+              .map(
+                ([val, lbl]) =>
+                  `<button type="button" class="seg-tab ${(settings.themeMode || 'system') === val ? 'active' : ''}" data-action="set-theme-mode" data-val="${val}">${lbl}</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="settings-stack">
+          <label class="toggle-card ${settings.cardDensity !== 'compact' ? 'checked' : ''}" id="card-density-toggle" for="set-card-spacious">
+            <div>
+              <div class="toggle-card-title">Client Card Breathing Room</div>
+              <div class="toggle-card-sub">Extra padding, larger title &amp; trade name subtitle on Tracker cards</div>
+            </div>
+            <input type="checkbox" class="switch-input" id="set-card-spacious" ${settings.cardDensity !== 'compact' ? 'checked' : ''} />
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
+          </label>
+
+          <label class="toggle-card ${settings.autoHideFilters !== false ? 'checked' : ''}" id="card-autohide-toggle" for="set-autohide-filters">
+            <div>
+              <div class="toggle-card-title">Auto-Hide Search &amp; Filters on Scroll</div>
+              <div class="toggle-card-sub">Tuck search &amp; type chips when scrolling down to show more clients</div>
+            </div>
+            <input type="checkbox" class="switch-input" id="set-autohide-filters" ${settings.autoHideFilters !== false ? 'checked' : ''} />
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="settings-group">
+        <h3 class="settings-title">
+          <span>Due Date Notifications</span>
+          <span class="pro-badge">PRO</span>
+        </h3>
+
+        <label class="toggle-card ${notifyEnabled ? 'checked' : ''}" id="card-due-notify" for="set-due-notify" style="margin-bottom:${notifyEnabled ? '12px' : '0'}">
+          <div>
+            <div class="toggle-card-title">Enable Due Date Alerts</div>
+            <div class="toggle-card-sub">Notify outside app for unfiled returns enabled in each client's Profile</div>
+          </div>
+          <input type="checkbox" class="switch-input" id="set-due-notify" ${notifyEnabled ? 'checked' : ''} />
+          <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
+        </label>
+
+        ${
+          notifyEnabled
+            ? `<div class="field" style="margin-bottom:0">
+                <label for="set-notify-time">Daily Reminder Time</label>
+                <div class="input-row">
+                  <input type="time" class="input mono" id="set-notify-time" value="${esc(notifyTime)}" />
+                  ${['09:00', '09:30', '18:00', '20:00']
+                    .map(
+                      (t) =>
+                        `<button type="button" class="preset-chip ${notifyTime === t ? 'active' : ''}" data-action="set-notify-time-preset" data-val="${t}">${t}</button>`
+                    )
+                    .join('')}
+                </div>
+                <div style="font-size:11px; color:var(--text-muted); margin-top:6px">
+                  Alerts fire 2 days before due date and on the last due date at ${esc(notifyTime)} for selected returns only.
+                </div>
+              </div>`
+            : ''
+        }
+      </section>
+
+      <section class="settings-group">
+        <h3 class="settings-title">
+          <span>Sync &amp; Automation</span>
+        </h3>
+
+        <label class="toggle-card ${settings.autoSyncOnAdd ? 'checked' : ''}" id="card-autosync" for="set-autosync" style="margin-bottom:12px">
+          <div>
+            <div class="toggle-card-title">Auto-sync on adding GSTIN</div>
+            <div class="toggle-card-sub">Immediately pull filing preference &amp; returns after adding a client</div>
+          </div>
+          <input type="checkbox" class="switch-input" id="set-autosync" ${settings.autoSyncOnAdd ? 'checked' : ''} />
+          <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
+        </label>
+
+        <div class="field">
+          <label>Background Sync When Stale (Applicable Clients)</label>
+          <div class="seg-tabs-4">
+            ${[
+              [0, 'Off'],
+              [12, '12h'],
+              [24, '24h'],
+              [48, '48h'],
+            ]
+              .map(
+                ([hrs, lbl]) =>
+                  `<button type="button" class="seg-tab ${bgSyncHrs === hrs ? 'active' : ''}" data-action="set-bgsync-hours" data-val="${hrs}">${lbl}</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="field" style="margin-bottom:0">
+          <label for="set-delay">Batch Sync Request Delay: <strong id="delay-label" class="tabular">${delayMs} ms</strong></label>
+          <input type="range" class="range-lg" id="set-delay" min="300" max="2000" step="50" value="${delayMs}" />
+          <div class="preset-row">
+            ${[
+              [400, 'Fast · 400ms'],
+              [650, 'Normal · 650ms'],
+              [1200, 'Safe · 1200ms'],
+            ]
+              .map(
+                ([ms, lbl]) =>
+                  `<button type="button" class="preset-chip ${delayMs === ms ? 'active' : ''}" data-action="set-delay-preset" data-ms="${ms}">${lbl}</button>`
+              )
+              .join('')}
+          </div>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:6px">Prevents GST portal rate-limiting during bulk refreshes.</div>
+        </div>
+      </section>
+    `;
+
+    const backupTabHtml = `
+      <section class="settings-group">
+        <h3 class="settings-title">
+          <span>Auto-Backup &amp; Restore</span>
+          <span style="font-size:11.5px; color:var(--text-muted)" class="tabular">${stats.clients} clients · ${stats.arns} ARNs · ${stats.returns} filings</span>
+        </h3>
+
+        <div class="field">
+          <label>Auto-Backup Schedule (Phone Storage)</label>
+          <div class="seg-tabs-4">
+            ${[
+              ['off', 'Off'],
+              ['change', 'On Change'],
+              ['daily', 'Daily'],
+              ['weekly', 'Weekly'],
+            ]
+              .map(
+                ([val, lbl]) =>
+                  `<button type="button" class="seg-tab ${(settings.autoBackupMode || 'off') === val ? 'active' : ''}" data-action="set-autobackup-mode" data-val="${val}">${lbl}</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="preview-box" style="margin-top:0; margin-bottom:10px">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px">
+            <span class="meta-cell-label">Backup Location</span>
+            <span class="mono" style="font-size:12.5px; font-weight:700; color:var(--text)">Download/GSTPulse</span>
+          </div>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:4px" class="tabular">
+            ${
+              Number(settings.lastAutoBackupAt || 0) > 0
+                ? `Last backup: ${esc(new Date(Number(settings.lastAutoBackupAt)).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true }))}`
+                : 'Saves gstpulse-auto-backup.json directly in Download/GSTPulse'
+            }
+          </div>
+        </div>
+
+        <div class="settings-stack">
+          <div class="btn-grid">
+            <button type="button" class="btn btn-lg btn-primary" data-action="backup-phone-now">${ICONS.download} Backup Now</button>
+            <button type="button" class="btn btn-lg" data-action="restore-from-phone">${ICONS.upload} Restore Phone</button>
+          </div>
+          <div class="btn-grid">
+            <button type="button" class="btn btn-lg" data-action="export-backup">${ICONS.download} Export JSON</button>
+            <button type="button" class="btn btn-lg" data-action="trigger-import">${ICONS.upload} Restore JSON</button>
+          </div>
+          <button type="button" class="btn btn-lg btn-full" data-action="configure-vault-pin">${ICONS.lock} ${settings.vaultPinConfigured ? 'Update Backup Vault Passphrase (Active)' : 'Set Backup Vault Passphrase (Reinstall Passwords)'}</button>
+          <button type="button" class="btn btn-lg btn-danger btn-full" data-action="clear-all">${ICONS.trash} Clear All Local Data</button>
+        </div>
+        <div style="font-size:11px; color:var(--text-muted); margin-top:8px">
+          ${
+            settings.vaultPinConfigured
+              ? 'Backup Vault Passphrase is active: saved portal passwords are encrypted inside backups for reinstall recovery.'
+              : 'Set a Backup Vault Passphrase above to bundle encrypted portal passwords into your backups.'
+          }
+        </div>
+        <input type="file" id="import-json-input" accept="application/json,.json" class="hidden" />
+      </section>
+    `;
 
     const devSectionHtml = showDevSection
       ? `
@@ -717,235 +934,92 @@
       `
       : '';
 
-    const activeSessionHtml = activeSession
-      ? `
-        <div class="session-banner" style="padding:12px 14px; border-radius:14px">
-          <div style="min-width:0">
-            <div style="font-size:11px; opacity:0.8">Active GST Portal Session</div>
-            <div style="font-weight:700; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${esc(activeSession.bname || activeSession.gstin)}</div>
-            <div class="mono" style="font-size:11px; opacity:0.85">${esc(activeSession.gstin)} · Login ${esc(activeSession.Llogin || '')}</div>
-          </div>
-          <button type="button" class="btn btn-sm" style="min-height:38px; padding:0 12px; background:rgba(255,255,255,0.16); color:#fff; border-color:rgba(255,255,255,0.25); flex-shrink:0" data-action="open-portal-webview" data-gstin="${esc(activeSession.gstin)}">
-            Open Portal
-          </button>
+    const proAppTabHtml = `
+      <section class="settings-group">
+        <h3 class="settings-title">
+          <span>GSTPulse Pro</span>
+          ${
+            isPro
+              ? `<span class="pro-badge">PRO · ${esc(ctx.proLicense.name)}</span>`
+              : `<span class="type-badge type-regular">Free Edition</span>`
+          }
+        </h3>
+        <div style="font-size:12px; color:var(--text-secondary); margin-bottom:10px; line-height:1.45">
+          ${
+            isPro
+              ? `Unlocked through <strong>FY ${esc(GSTPremiumLicense.formatFyLabel(ctx.proLicense.maxFy))}</strong> and all prior FYs on Device <span class="mono">${esc(ctx.proLicense.fingerprint)}</span>.`
+              : `Unlock GSTR-1, GSTR-3B &amp; CMP-08 PDF downloads, Bulk ZIP sharing, Return Workspaces, Ledger Statements, PMT-06 Challan Receipts, and Due Date Notifications.`
+          }
         </div>
-      `
-      : '';
+        <button type="button" class="btn btn-lg btn-primary btn-full" data-action="open-pro-activation">
+          ${ICONS.key} ${isPro ? 'Manage / Renew Pro License' : 'Activate GSTPulse Pro'}
+        </button>
+      </section>
 
-    const checkIconSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+      <section class="settings-group">
+        <h3 class="settings-title">
+          <span>App Updates</span>
+          <span class="type-badge type-regular tabular">v${GSTConfig.APP_VERSION}</span>
+        </h3>
 
-    return `
-      <div class="view-container">
-        ${activeSessionHtml}
-
-        <section class="settings-group">
-          <h3 class="settings-title">
-            <span>GSTPulse Pro (V2)</span>
-            ${
-              ctx.proLicense && ctx.proLicense.active
-                ? `<span class="pro-badge">PRO · ${esc(ctx.proLicense.name)}</span>`
-                : `<span class="type-badge type-regular">Free Edition</span>`
-            }
-          </h3>
-          <div style="font-size:12px; color:var(--text-secondary); margin-bottom:10px; line-height:1.45">
-            ${
-              ctx.proLicense && ctx.proLicense.active
-                ? `Unlocked through <strong>FY ${esc(GSTPremiumLicense.formatFyLabel(ctx.proLicense.maxFy))}</strong> and all prior FYs on Device <span class="mono">${esc(ctx.proLicense.fingerprint)}</span>.`
-                : `Unlock single &amp; multi-period GSTR-1 / GSTR-3B PDF downloads, ZIP sharing via WhatsApp/Email, Return Summaries, Ledger Statements, and PMT-06 Challan Receipts.`
-            }
-          </div>
-          <button type="button" class="btn btn-lg btn-primary btn-full" data-action="open-pro-activation">
-            ${ICONS.key} ${ctx.proLicense && ctx.proLicense.active ? 'Manage / Renew Pro License' : 'Activate GSTPulse Pro'}
-          </button>
-        </section>
-
-        <section class="settings-group">
-          <h3 class="settings-title">
-            <span>Appearance &amp; Layout</span>
-          </h3>
-
-          <div class="field">
-            <label>App Theme</label>
-            <div class="seg-tabs-3">
-              ${[
-                ['system', 'System'],
-                ['light', 'Light'],
-                ['dark', 'Dark'],
-              ]
-                .map(
-                  ([val, lbl]) =>
-                    `<button type="button" class="seg-tab ${(settings.themeMode || 'system') === val ? 'active' : ''}" data-action="set-theme-mode" data-val="${val}">${lbl}</button>`
-                )
-                .join('')}
-            </div>
-          </div>
-
-          <div class="settings-stack">
-            <label class="toggle-card ${settings.cardDensity !== 'compact' ? 'checked' : ''}" id="card-density-toggle" for="set-card-spacious">
-              <div>
-                <div class="toggle-card-title">Client Card Breathing Room</div>
-                <div class="toggle-card-sub">Extra padding, larger title &amp; trade name subtitle on Tracker cards</div>
-              </div>
-              <input type="checkbox" class="switch-input" id="set-card-spacious" ${settings.cardDensity !== 'compact' ? 'checked' : ''} />
-              <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
-            </label>
-
-            <label class="toggle-card ${settings.autoHideFilters !== false ? 'checked' : ''}" id="card-autohide-toggle" for="set-autohide-filters">
-              <div>
-                <div class="toggle-card-title">Auto-Hide Search &amp; Filters on Scroll</div>
-                <div class="toggle-card-sub">Tuck search &amp; type chips when scrolling down to show more clients</div>
-              </div>
-              <input type="checkbox" class="switch-input" id="set-autohide-filters" ${settings.autoHideFilters !== false ? 'checked' : ''} />
-              <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
-            </label>
-          </div>
-        </section>
-
-        <section class="settings-group">
-          <h3 class="settings-title">
-            <span>Sync &amp; Automation</span>
-          </h3>
-
-          <label class="toggle-card ${settings.autoSyncOnAdd ? 'checked' : ''}" id="card-autosync" for="set-autosync" style="margin-bottom:12px">
+        <div class="settings-stack">
+          <label class="toggle-card ${settings.autoCheckUpdates !== false ? 'checked' : ''}" id="card-autoupdate" for="set-autoupdate">
             <div>
-              <div class="toggle-card-title">Auto-sync on adding GSTIN</div>
-              <div class="toggle-card-sub">Immediately pull filing preference &amp; returns after adding a client</div>
+              <div class="toggle-card-title">Auto-check for new releases</div>
+              <div class="toggle-card-sub">Checks official releases on <span class="mono">${esc(GSTConfig.GITHUB_REPO)}</span></div>
             </div>
-            <input type="checkbox" class="switch-input" id="set-autosync" ${settings.autoSyncOnAdd ? 'checked' : ''} />
+            <input type="checkbox" class="switch-input" id="set-autoupdate" ${settings.autoCheckUpdates !== false ? 'checked' : ''} />
             <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
           </label>
 
-          <div class="field" style="margin-bottom:0">
-            <label for="set-delay">Batch Sync Request Delay: <strong id="delay-label" class="tabular">${delayMs} ms</strong></label>
-            <input type="range" class="range-lg" id="set-delay" min="300" max="2000" step="50" value="${delayMs}" />
-            <div class="preset-row">
-              ${[
-                [400, 'Fast · 400ms'],
-                [650, 'Normal · 650ms'],
-                [1200, 'Safe · 1200ms'],
-              ]
-                .map(
-                  ([ms, lbl]) =>
-                    `<button type="button" class="preset-chip ${delayMs === ms ? 'active' : ''}" data-action="set-delay-preset" data-ms="${ms}">${lbl}</button>`
-                )
-                .join('')}
-            </div>
-            <div style="font-size:11px; color:var(--text-muted); margin-top:6px">Prevents GST portal rate-limiting during bulk refreshes.</div>
-          </div>
-        </section>
+          <button type="button" class="btn btn-lg btn-primary btn-full" data-action="check-app-update">
+            ${ICONS.refresh} Check for Updates
+          </button>
+        </div>
+      </section>
 
-        ${devSectionHtml}
+      ${devSectionHtml}
 
-        <section class="settings-group">
-          <h3 class="settings-title">
-            <span>App Updates</span>
-            <span class="type-badge type-regular tabular">v${GSTConfig.APP_VERSION}</span>
-          </h3>
-
-          <div class="settings-stack">
-            <label class="toggle-card ${settings.autoCheckUpdates !== false ? 'checked' : ''}" id="card-autoupdate" for="set-autoupdate">
-              <div>
-                <div class="toggle-card-title">Auto-check for new releases</div>
-                <div class="toggle-card-sub">Checks official releases on <span class="mono">${esc(GSTConfig.GITHUB_REPO)}</span></div>
-              </div>
-              <input type="checkbox" class="switch-input" id="set-autoupdate" ${settings.autoCheckUpdates !== false ? 'checked' : ''} />
-              <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
-            </label>
-
-            <button type="button" class="btn btn-lg btn-primary btn-full" data-action="check-app-update">
-              ${ICONS.refresh} Check for Updates
-            </button>
-          </div>
-        </section>
-
-        <section class="settings-group">
-          <h3 class="settings-title">
-            <span>Auto-Backup &amp; Restore</span>
-            <span style="font-size:11.5px; color:var(--text-muted)" class="tabular">${stats.clients} clients · ${stats.arns} ARNs · ${stats.returns} filings</span>
-          </h3>
-
-          <div class="field">
-            <label>Auto-Backup Schedule (Phone Storage)</label>
-            <div class="seg-tabs-4">
-              ${[
-                ['off', 'Off'],
-                ['change', 'On Change'],
-                ['daily', 'Daily'],
-                ['weekly', 'Weekly'],
-              ]
-                .map(
-                  ([val, lbl]) =>
-                    `<button type="button" class="seg-tab ${(settings.autoBackupMode || 'off') === val ? 'active' : ''}" data-action="set-autobackup-mode" data-val="${val}">${lbl}</button>`
-                )
-                .join('')}
-            </div>
-          </div>
-
-          <div class="preview-box" style="margin-top:0; margin-bottom:10px">
-            <div style="min-width:0">
-              <div class="meta-cell-label">Backup Location</div>
-              <div class="mono" style="font-size:12.5px; font-weight:700; color:var(--text); margin-top:2px">
-                Download/GSTPulse/gstpulse-auto-backup.json
-              </div>
-              <div style="font-size:11px; color:var(--text-muted); margin-top:2px" class="tabular">
+      <section class="settings-group">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px">
+          <div style="display:flex; align-items:center; gap:10px">
+            <img src="assets/icon-512.png" alt="GSTPulse" style="width:42px; height:42px; border-radius:11px; box-shadow:var(--shadow-xs)" />
+            <div>
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap">
+                <span style="font-weight:800; font-size:14.5px; color:var(--text)">GSTPulse</span>
                 ${
-                  Number(settings.lastAutoBackupAt || 0) > 0
-                    ? `Last backup: ${esc(new Date(Number(settings.lastAutoBackupAt)).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true }))}`
-                    : 'Auto-saved directly in Download/GSTPulse (no folder setup needed)'
-                }
-              </div>
-            </div>
-          </div>
-
-          <div class="settings-stack">
-            <div class="btn-grid">
-              <button type="button" class="btn btn-lg btn-primary" data-action="backup-phone-now">${ICONS.download} Backup Now</button>
-              <button type="button" class="btn btn-lg" data-action="restore-from-phone">${ICONS.upload} Restore Phone</button>
-            </div>
-            <div class="btn-grid">
-              <button type="button" class="btn btn-lg" data-action="export-backup">${ICONS.download} Export JSON</button>
-              <button type="button" class="btn btn-lg" data-action="trigger-import">${ICONS.upload} Restore JSON</button>
-            </div>
-            <button type="button" class="btn btn-lg btn-full" data-action="configure-vault-pin">${ICONS.lock} ${settings.vaultPinConfigured ? 'Update Backup Vault Passphrase (Active)' : 'Set Backup Vault Passphrase (Reinstall Passwords)'}</button>
-            <button type="button" class="btn btn-lg btn-danger btn-full" data-action="clear-all">${ICONS.trash} Clear All Local Data</button>
-          </div>
-          <div style="font-size:11px; color:var(--text-muted); margin-top:8px">
-            ${
-              settings.vaultPinConfigured
-                ? 'Backup Vault Passphrase is active: portal passwords are encrypted with AES-256-GCM inside your backups so they restore after reinstall.'
-                : 'Set a Backup Vault Passphrase above to include encrypted portal passwords in backups for reinstall recovery.'
-            }
-          </div>
-          <input type="file" id="import-json-input" accept="application/json,.json" class="hidden" />
-        </section>
-
-        <section class="settings-group">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px">
-            <div style="display:flex; align-items:center; gap:10px">
-              <img src="assets/icon-512.png" alt="GSTPulse" style="width:42px; height:42px; border-radius:11px; box-shadow:var(--shadow-xs)" />
-              <div>
-                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap">
-                  <span style="font-weight:800; font-size:14.5px; color:var(--text)">GSTPulse</span>
-                  ${
-                    ctx.proLicense && ctx.proLicense.active
-                      ? `<span class="pro-badge" style="max-width:none">PRO &middot; ${esc(ctx.proLicense.name)}</span>`
-                      : ''
-                  }
-                </div>
-                <div style="font-size:11.5px; font-weight:600; color:var(--primary)">Imagined by Chithresh &middot; Built with Gemini</div>
-                ${
-                  ctx.proLicense && ctx.proLicense.active
-                    ? `<div style="font-size:11px; color:var(--emerald); font-weight:700; margin-top:2px">Licensed to ${esc(ctx.proLicense.name)} (Up to FY ${esc(GSTPremiumLicense.formatFyLabel(ctx.proLicense.maxFy))})</div>`
+                  isPro
+                    ? `<span class="pro-badge" style="max-width:none">PRO &middot; ${esc(ctx.proLicense.name)}</span>`
                     : ''
                 }
               </div>
+              <div style="font-size:11.5px; font-weight:600; color:var(--primary)">Imagined by Chithresh &middot; Built with Gemini</div>
+              ${
+                isPro
+                  ? `<div style="font-size:11px; color:var(--emerald); font-weight:700; margin-top:2px">Licensed to ${esc(ctx.proLicense.name)} (Up to FY ${esc(GSTPremiumLicense.formatFyLabel(ctx.proLicense.maxFy))})</div>`
+                  : ''
+              }
             </div>
-            <span id="about-ver-tap" class="type-badge type-regular tabular" style="cursor:pointer">v${GSTConfig.APP_VERSION}</span>
           </div>
-          <div style="font-size:12px; color:var(--text-secondary); line-height:1.55">
-            Offline-first GST Return, Ledger &amp; ARN Application Tracker. All taxpayer profiles, return statuses, ledgers, and ARN timelines stay stored strictly on your device.
-          </div>
-        </section>
+          <span id="about-ver-tap" class="type-badge type-regular tabular" style="cursor:pointer">v${GSTConfig.APP_VERSION}</span>
+        </div>
+        <div style="font-size:12px; color:var(--text-secondary); line-height:1.55">
+          Offline-first GST Return, Ledger &amp; ARN Application Tracker. All taxpayer profiles, return statuses, ledgers, and ARN timelines stay stored strictly on your device.
+        </div>
+      </section>
+    `;
+
+    return `
+      <div class="view-container">
+        <div class="client-tabs-3" style="position:sticky; top:calc(var(--safe-top) + 57px); z-index:20; background:var(--surface-subtle)">
+          <button type="button" class="client-tab-btn ${settingsTab === 'general' ? 'active' : ''}" data-set-tab="general">General</button>
+          <button type="button" class="client-tab-btn ${settingsTab === 'backup' ? 'active' : ''}" data-set-tab="backup">Backup</button>
+          <button type="button" class="client-tab-btn ${settingsTab === 'pro' ? 'active' : ''}" data-set-tab="pro">Pro &amp; App</button>
+        </div>
+
+        <div id="set-pane-general" class="${settingsTab === 'general' ? '' : 'hidden'}">${generalTabHtml}</div>
+        <div id="set-pane-backup" class="${settingsTab === 'backup' ? '' : 'hidden'}">${backupTabHtml}</div>
+        <div id="set-pane-pro" class="${settingsTab === 'pro' ? '' : 'hidden'}">${proAppTabHtml}</div>
       </div>
     `;
   }

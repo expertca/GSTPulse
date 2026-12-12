@@ -1,8 +1,14 @@
 package com.gstpulse.tracker;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.app.Dialog;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.KeyguardManager;
+import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
@@ -10,6 +16,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.UriPermission;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
@@ -46,6 +53,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResult;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -1248,6 +1258,202 @@ public class GSTVaultPlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("Wrong Vault Passphrase or corrupted vault data.");
+        }
+    }
+
+
+    private static final String DUE_CHANNEL_ID = "gstpulse_due_reminders";
+    private static final String PREF_DUE_ALARMS_KEY = "scheduled_due_alarm_ids";
+
+    public static class DueReminderReceiver extends BroadcastReceiver {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (context == null || intent == null) return;
+            int notifId = intent.getIntExtra("notifId", 9001);
+            String title = intent.getStringExtra("title");
+            String body = intent.getStringExtra("body");
+            if (title == null || title.isEmpty()) title = "GSTPulse Due Date Reminder";
+            if (body == null || body.isEmpty()) body = "You have pending GST returns due.";
+
+            try {
+                NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm == null) return;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    NotificationChannel ch = new NotificationChannel(
+                        DUE_CHANNEL_ID,
+                        "GST Return Due Date Alerts",
+                        NotificationManager.IMPORTANCE_HIGH
+                    );
+                    ch.setDescription("Reminders for upcoming and due GST return filings");
+                    nm.createNotificationChannel(ch);
+                }
+
+                Intent launchIntent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+                if (launchIntent == null) {
+                    launchIntent = new Intent(context, MainActivity.class);
+                }
+                launchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                PendingIntent contentPi = PendingIntent.getActivity(
+                    context,
+                    notifId,
+                    launchIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                );
+
+                NotificationCompat.Builder builder = new NotificationCompat.Builder(context, DUE_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .setContentIntent(contentPi);
+
+                nm.notify(notifId, builder.build());
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void cancelExistingDueAlarms(Context context) {
+        if (context == null) return;
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String rawIds = prefs.getString(PREF_DUE_ALARMS_KEY, "");
+            AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            if (am != null && rawIds != null && !rawIds.isEmpty()) {
+                for (String part : rawIds.split(",")) {
+                    String trimmed = part.trim();
+                    if (trimmed.isEmpty()) continue;
+                    try {
+                        int id = Integer.parseInt(trimmed);
+                        Intent i = new Intent(context, DueReminderReceiver.class);
+                        PendingIntent pi = PendingIntent.getBroadcast(
+                            context,
+                            id,
+                            i,
+                            PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
+                        );
+                        if (pi != null) {
+                            am.cancel(pi);
+                            pi.cancel();
+                        }
+                    } catch (Exception ignored) {}
+                }
+            }
+            prefs.edit().remove(PREF_DUE_ALARMS_KEY).apply();
+        } catch (Exception ignored) {}
+    }
+
+    @PluginMethod
+    public void requestNotificationPermission(PluginCall call) {
+        Context context = getContext();
+        Activity activity = getActivity();
+        if (context == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            int status = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS);
+            if (status != PackageManager.PERMISSION_GRANTED && activity != null) {
+                ActivityCompat.requestPermissions(
+                    activity,
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                    4102
+                );
+                JSObject ret = new JSObject();
+                ret.put("granted", false);
+                ret.put("requested", true);
+                call.resolve(ret);
+                return;
+            }
+            JSObject ret = new JSObject();
+            ret.put("granted", status == PackageManager.PERMISSION_GRANTED);
+            call.resolve(ret);
+            return;
+        }
+        JSObject ret = new JSObject();
+        ret.put("granted", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void syncDueNotifications(PluginCall call) {
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+        Boolean enabledObj = call.getBoolean("enabled", false);
+        boolean enabled = enabledObj != null && enabledObj;
+        cancelExistingDueAlarms(context);
+
+        if (!enabled) {
+            JSObject ret = new JSObject();
+            ret.put("scheduled", 0);
+            call.resolve(ret);
+            return;
+        }
+
+        try {
+            org.json.JSONArray items = call.getArray("items");
+            if (items == null || items.length() == 0) {
+                JSObject ret = new JSObject();
+                ret.put("scheduled", 0);
+                call.resolve(ret);
+                return;
+            }
+
+            AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) {
+                JSObject ret = new JSObject();
+                ret.put("scheduled", 0);
+                call.resolve(ret);
+                return;
+            }
+
+            long now = System.currentTimeMillis();
+            StringBuilder savedIds = new StringBuilder();
+            int count = 0;
+
+            for (int i = 0; i < items.length(); i++) {
+                org.json.JSONObject obj = items.optJSONObject(i);
+                if (obj == null) continue;
+                int id = obj.optInt("id", 5000 + i);
+                long triggerAt = obj.optLong("triggerAtMs", 0L);
+                String title = obj.optString("title", "GST Return Due Reminder");
+                String body = obj.optString("body", "");
+                if (triggerAt <= now + 5000L) continue;
+
+                Intent intent = new Intent(context, DueReminderReceiver.class);
+                intent.putExtra("notifId", id);
+                intent.putExtra("title", title);
+                intent.putExtra("body", body);
+
+                PendingIntent pi = PendingIntent.getBroadcast(
+                    context,
+                    id,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                );
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                } else {
+                    am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                }
+                if (savedIds.length() > 0) savedIds.append(",");
+                savedIds.append(id);
+                count++;
+            }
+
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().putString(PREF_DUE_ALARMS_KEY, savedIds.toString()).apply();
+
+            JSObject ret = new JSObject();
+            ret.put("scheduled", count);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed to schedule due notifications: " + e.getMessage());
         }
     }
 

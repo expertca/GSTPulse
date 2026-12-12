@@ -55,6 +55,10 @@ function resolveTargetUrl(req) {
   if (p.endsWith('/trackarn')) {
     return `https://publicservices.gst.gov.in/publicservices/trackarn${q}`;
   }
+  const ret2Idx = p.indexOf('/returns2/');
+  if (ret2Idx !== -1) {
+    return `https://return.gst.gov.in${p.slice(ret2Idx)}${q}`;
+  }
   const retIdx = p.indexOf('/returns/');
   if (retIdx !== -1) {
     const host = hostHint === 'return.gst.gov.in' ? 'return.gst.gov.in' : 'services.gst.gov.in';

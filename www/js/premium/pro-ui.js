@@ -1,9 +1,16 @@
 (function (global) {
   'use strict';
 
-  const SUPPORTED_PDF_RETURNS = new Set(['GSTR1', 'GSTR3B']);
+  const SUPPORTED_PDF_RETURNS = new Set(['GSTR1', 'GSTR3B', 'CMP08']);
+  const MIN_PDF_FY = 2025; // FY 2025-26 onward supports detailed view & PDF; older FYs are Status Only
 
-  function isSupportedPdfReturn(returnType) {
+  function isFyPdfEligible(fy) {
+    const fyNum = parseInt(String(fy || '0'), 10);
+    return Number.isFinite(fyNum) && fyNum >= MIN_PDF_FY;
+  }
+
+  function isSupportedPdfReturn(returnType, fy) {
+    if (fy !== undefined && fy !== null && !isFyPdfEligible(fy)) return false;
     return SUPPORTED_PDF_RETURNS.has(String(returnType || '').toUpperCase());
   }
 
@@ -64,10 +71,12 @@
     return { saved: true, fileName: zipFileName };
   }
 
-  // Offline-first return bundle resolver: checks IndexedDB cache first so PDFs work without login!
   async function getOrFetchReturnBundle(tp, retRow, fy, uPref, ensureSessionFn, options = {}) {
+    if (!isFyPdfEligible(fy)) {
+      throw new Error('Detailed view & PDFs are available from FY 2025-26 onward.');
+    }
     const rtype = String(retRow.returnType || '').toUpperCase();
-    if (!isSupportedPdfReturn(rtype)) {
+    if (!isSupportedPdfReturn(rtype, fy)) {
       throw new Error(`${rtype} PDF export is coming soon.`);
     }
 
@@ -85,10 +94,14 @@
 
     const rtnPrd = GSTPremiumApi.periodKeyToRtnPrd(fy, retRow.periodKey);
     const settings = getSettings();
-    const bundle =
-      rtype === 'GSTR1'
-        ? await GSTPremiumApi.fetchGstr1PdfBundle(tp, rtnPrd, uPref, settings)
-        : await GSTPremiumApi.fetchGstr3bPdfBundle(tp, rtnPrd, uPref, settings);
+    let bundle;
+    if (rtype === 'GSTR1') {
+      bundle = await GSTPremiumApi.fetchGstr1PdfBundle(tp, rtnPrd, uPref, settings);
+    } else if (rtype === 'GSTR3B') {
+      bundle = await GSTPremiumApi.fetchGstr3bPdfBundle(tp, rtnPrd, uPref, settings);
+    } else {
+      bundle = await GSTPremiumApi.fetchCmp08PdfBundle(tp, rtnPrd, settings);
+    }
 
     if (global.GSTDB && typeof GSTDB.saveReturnPayload === 'function') {
       await GSTDB.saveReturnPayload(tp.gstin, fy, rtype, retRow.periodKey, bundle);
@@ -106,14 +119,24 @@
       const prefix = String(uPref || '').toUpperCase() === 'Q' && parseInt(rtnPrd.slice(0, 2), 10) % 3 !== 0 ? 'IFF' : 'GSTR1';
       return { fileName: `${prefix}_${tp.gstin}_${rtnPrd}.pdf`, base64 };
     }
+    if (rtype === 'CMP08') {
+      bundle.taxpayer = { legalName: tp.legalName || '', tradeName: tp.tradeName || '' };
+      const docDef = GSTPremiumPdf.buildCmp08PdfDocDef(bundle);
+      const base64 = await GSTPremiumPdf.renderDocDefToBase64(docDef);
+      return { fileName: `CMP08_${tp.gstin}_${rtnPrd}.pdf`, base64 };
+    }
     const docDef = GSTPremiumPdf.buildGstr3bPdfDocDef(bundle);
     const base64 = await GSTPremiumPdf.renderDocDefToBase64(docDef);
     return { fileName: `GSTR3B_${tp.gstin}_${rtnPrd}.pdf`, base64 };
   }
 
-  async function handleSingleReturnPdfAction(tp, retRow, fy, uPref, shareMode, ensureSessionFn, onCacheUpdated) {
+  async function handleSingleReturnPdfAction(tp, retRow, fy, uPref, shareMode, ensureSessionFn, onCacheUpdated, options = {}) {
+    if (!isFyPdfEligible(fy)) {
+      GSTUI.toast('PDF export is available from FY 2025-26 onward.', 'info');
+      return;
+    }
     const rtype = String(retRow.returnType || '').toUpperCase();
-    if (!isSupportedPdfReturn(rtype)) {
+    if (!isSupportedPdfReturn(rtype, fy)) {
       GSTUI.toast(`${rtype} PDF download is coming soon.`, 'info');
       return;
     }
@@ -121,7 +144,7 @@
     GSTPremiumLicense.ensureProForFy(fy, async () => {
       try {
         GSTUI.toast(`Preparing ${rtype} (${retRow.taxp || retRow.periodKey}) PDF...`, 'info', 1800);
-        const res = await getOrFetchReturnBundle(tp, retRow, fy, uPref, ensureSessionFn);
+        const res = await getOrFetchReturnBundle(tp, retRow, fy, uPref, ensureSessionFn, options);
         if (res.needsLogin || !res.bundle) return;
 
         const generated = await renderReturnBundleToPdf(tp, retRow, fy, uPref, res.bundle);
@@ -148,30 +171,36 @@
 
   async function openBatchReturnPdfSheet(tp, fy, returns, prefs, ensureSessionFn, onCacheUpdated) {
     const fyLabel = `${fy}-${String(Number(fy) + 1).slice(-2)}`;
+    if (!isFyPdfEligible(fy)) {
+      GSTUI.toast(`FY ${fyLabel} is Status Only. Bulk ZIP PDFs are supported from FY 2025-26 onward.`, 'info', 3400);
+      return;
+    }
+
     const eligible = (returns || []).filter((r) => {
       const rt = String(r.returnType || '').toUpperCase();
       const st = String(r.status || '').toLowerCase();
-      return isSupportedPdfReturn(rt) && st === 'filed';
+      return isSupportedPdfReturn(rt, fy) && st === 'filed';
     });
 
     if (eligible.length === 0) {
-      GSTUI.toast(`No filed GSTR-1 or GSTR-3B returns found for FY ${fyLabel}.`, 'warning');
+      GSTUI.toast(`No filed GSTR-1, GSTR-3B, or CMP-08 returns found for FY ${fyLabel}.`, 'warning');
       return;
     }
 
     const cachedKeys = global.GSTDB ? await GSTDB.getCachedPayloadKeysForFY(tp.gstin, fy) : new Set();
     const presentTypes = Array.from(new Set(eligible.map((r) => String(r.returnType || '').toUpperCase())));
+    const TYPE_LABELS = { GSTR1: 'GSTR-1', GSTR3B: 'GSTR-3B', CMP08: 'CMP-08' };
 
     GSTPremiumLicense.ensureProForFy(fy, () => {
       GSTUI.openSheet(
         `Bulk Return PDFs · FY ${fyLabel}`,
         `
           <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:10px">
-            <button type="button" class="chip active" id="btn-bpdf-toggle-all">Toggle All (${eligible.length})</button>
+            <button type="button" class="chip active" id="btn-bpdf-filter-all">All (${eligible.length})</button>
             ${presentTypes
               .map(
                 (rt) =>
-                  `<button type="button" class="chip" data-bpdf-type-toggle="${GSTUI.esc(rt)}">${GSTUI.esc(rt === 'GSTR1' ? 'GSTR-1' : rt === 'GSTR3B' ? 'GSTR-3B' : rt)}</button>`
+                  `<button type="button" class="chip" data-bpdf-type-filter="${GSTUI.esc(rt)}">${GSTUI.esc(TYPE_LABELS[rt] || rt)}</button>`
               )
               .join('')}
           </div>
@@ -182,7 +211,7 @@
                 const rt = String(r.returnType || '').toUpperCase();
                 const isCached = cachedKeys.has(`${rt}_${String(r.periodKey || '').toUpperCase()}`);
                 return `
-                  <label class="option-row" style="cursor:pointer">
+                  <label class="option-row bpdf-row" data-rtype="${GSTUI.esc(rt)}" style="cursor:pointer">
                     <span style="display:flex; align-items:center; gap:8px">
                       <input type="checkbox" class="bpdf-chk" data-idx="${idx}" data-rtype="${GSTUI.esc(rt)}" checked style="width:17px; height:17px; accent-color:var(--primary)" />
                       <span>
@@ -210,46 +239,40 @@
         `
       );
 
-      const syncChipStates = () => {
-        const boxes = Array.from(document.querySelectorAll('.bpdf-chk'));
-        const allBtn = document.getElementById('btn-bpdf-toggle-all');
-        if (allBtn) allBtn.classList.toggle('active', boxes.length > 0 && boxes.every((b) => b.checked));
-        document.querySelectorAll('[data-bpdf-type-toggle]').forEach((chip) => {
-          const rt = chip.dataset.bpdfTypeToggle;
-          const typed = boxes.filter((b) => b.dataset.rtype === rt);
-          chip.classList.toggle('active', typed.length > 0 && typed.every((b) => b.checked));
+      let activeTypeFilter = 'ALL';
+
+      const applyBulkFilter = (nextType) => {
+        activeTypeFilter = nextType;
+        const allBtn = document.getElementById('btn-bpdf-filter-all');
+        if (allBtn) allBtn.classList.toggle('active', activeTypeFilter === 'ALL');
+        document.querySelectorAll('[data-bpdf-type-filter]').forEach((chip) => {
+          chip.classList.toggle('active', chip.dataset.bpdfTypeFilter === activeTypeFilter);
+        });
+
+        document.querySelectorAll('.bpdf-row').forEach((row) => {
+          const matches = activeTypeFilter === 'ALL' || row.dataset.rtype === activeTypeFilter;
+          row.style.display = matches ? '' : 'none';
+          const chk = row.querySelector('.bpdf-chk');
+          if (chk) chk.checked = matches;
         });
       };
 
-      document.getElementById('btn-bpdf-toggle-all').onclick = () => {
-        const boxes = Array.from(document.querySelectorAll('.bpdf-chk'));
-        const allChecked = boxes.every((b) => b.checked);
-        boxes.forEach((b) => {
-          b.checked = !allChecked;
-        });
-        syncChipStates();
+      document.getElementById('btn-bpdf-filter-all').onclick = () => {
+        applyBulkFilter('ALL');
       };
 
-      document.querySelectorAll('[data-bpdf-type-toggle]').forEach((chip) => {
+      document.querySelectorAll('[data-bpdf-type-filter]').forEach((chip) => {
         chip.onclick = () => {
-          const rt = chip.dataset.bpdfTypeToggle;
-          const typed = Array.from(document.querySelectorAll(`.bpdf-chk[data-rtype="${rt}"]`));
-          const allChecked = typed.every((b) => b.checked);
-          typed.forEach((b) => {
-            b.checked = !allChecked;
-          });
-          syncChipStates();
+          const rt = chip.dataset.bpdfTypeFilter;
+          applyBulkFilter(activeTypeFilter === rt ? 'ALL' : rt);
         };
       });
 
-      document.querySelectorAll('.bpdf-chk').forEach((chk) => {
-        chk.onchange = syncChipStates;
-      });
-      syncChipStates();
-
       const runBulkZip = async (shareZip) => {
-        const chosen = Array.from(document.querySelectorAll('.bpdf-chk'))
-          .filter((b) => b.checked)
+        const chosen = Array.from(document.querySelectorAll('.bpdf-row'))
+          .filter((row) => row.style.display !== 'none')
+          .map((row) => row.querySelector('.bpdf-chk'))
+          .filter((b) => b && b.checked)
           .map((b) => eligible[Number(b.dataset.idx)])
           .filter(Boolean);
 
@@ -285,13 +308,14 @@
           }
 
           progEl.textContent = 'Bundling ZIP archive...';
-          const zipName = `${tp.gstin}_FY${fyLabel}_Returns.zip`;
+          const typeSuffix = activeTypeFilter === 'ALL' ? 'Returns' : activeTypeFilter;
+          const zipName = `${tp.gstin}_FY${fyLabel}_${typeSuffix}.zip`;
           await dispatchZipArchive({
             entries,
             zipFileName: zipName,
             share: shareZip,
             saveToDownloads: !shareZip,
-            title: `${tp.alias || tp.tradeName} · FY ${fyLabel} Returns`,
+            title: `${tp.alias || tp.tradeName} · FY ${fyLabel} ${typeSuffix}`,
           });
           if (fetchedLive && typeof onCacheUpdated === 'function') {
             onCacheUpdated();
@@ -313,126 +337,193 @@
     });
   }
 
-  async function openReturnSummaryInspector(tp, retRow, fy, uPref, ensureSessionFn, onCacheUpdated) {
+  // -------------------- DEDICATED RETURN WORKSPACE SECTION (FULL VIEW) --------------------
+  async function renderReturnWorkspaceView({ tp, retRow, fy, uPref, ensureSessionFn, onBack, onCacheUpdated, forceRefresh = false }) {
+    const fyLabel = `${fy}-${String(Number(fy) + 1).slice(-2)}`;
     const rtype = String(retRow.returnType || '').toUpperCase();
-    if (!isSupportedPdfReturn(rtype)) {
-      GSTUI.toast(`${rtype} summary & PDF is coming soon.`, 'info');
-      return;
-    }
+    const main = document.getElementById('main-view');
+    if (!main) return;
 
-    GSTPremiumLicense.ensureProForFy(fy, async () => {
-      try {
-        GSTUI.toast(`Loading ${rtype} summary...`, 'info', 1400);
-        const res = await getOrFetchReturnBundle(tp, retRow, fy, uPref, ensureSessionFn);
-        if (res.needsLogin || !res.bundle) return;
-        if (!res.fromCache && typeof onCacheUpdated === 'function') {
-          onCacheUpdated();
-        }
-        const bundle = res.bundle;
+    main.innerHTML = `
+      <div class="view-container">
+        <div class="auth-card" style="text-align:center; padding:24px 16px">
+          <div class="boot-spinner" style="margin:0 auto 10px"></div>
+          <div style="font-weight:700; font-size:14px">Loading ${GSTUI.esc(rtype)} (${GSTUI.esc(retRow.taxp || retRow.periodKey)})...</div>
+          <div style="font-size:12px; color:var(--text-muted); margin-top:4px">Checking offline return cache &amp; GST portal</div>
+        </div>
+      </div>
+    `;
 
-        if (rtype === 'GSTR1') {
-          const secList = (bundle.summary && bundle.summary.sec_sum) || [];
-          const activeSecs = secList.filter(
-            (s) => !String(s.sec_nm || '').includes('_') || s.sec_nm === 'TTL_LIAB' || s.sec_nm === 'DOC_ISSUE'
-          );
-
-          GSTUI.openSheet(
-            `GSTR-1 Summary · ${retRow.taxp || retRow.periodKey}`,
-            `
-              <div class="preview-box" style="margin-top:0">
-                <div style="display:flex; align-items:center; justify-content:space-between; gap:6px">
-                  <strong style="font-size:13.5px">${GSTUI.esc(tp.alias || tp.tradeName)}</strong>
-                  <span class="type-badge type-einvoice">${res.fromCache ? 'Offline Cached' : 'Live Synced'}</span>
-                </div>
-                <div class="mono" style="font-size:11px; color:var(--text-secondary); margin-top:2px">ARN: ${GSTUI.esc(bundle.formDetails.arn || retRow.arn || '-')} · Filed: ${GSTUI.esc(bundle.formDetails.fil_dt || retRow.dof || '-')}</div>
-              </div>
-
-              <div style="max-height:260px; overflow-y:auto; margin-bottom:12px">
-                <table class="hist-table tabular">
-                  <thead><tr><th>Section</th><th>Rec</th><th>Taxable</th><th>Tax</th></tr></thead>
-                  <tbody>
-                    ${activeSecs
-                      .filter((s) => Number(s.ttl_rec || 0) > 0 || s.sec_nm === 'TTL_LIAB')
-                      .map(
-                        (s) => `
-                        <tr style="${s.sec_nm === 'TTL_LIAB' ? 'font-weight:800; background:var(--primary-soft)' : ''}">
-                          <td>${GSTUI.esc(s.sec_nm)}</td>
-                          <td>${s.ttl_rec ?? 0}</td>
-                          <td>${GSTUI.formatINR(s.ttl_val || 0)}</td>
-                          <td>${GSTUI.formatINR(s.ttl_tax || 0)}</td>
-                        </tr>
-                      `
-                      )
-                      .join('')}
-                  </tbody>
-                </table>
-              </div>
-
-              <div class="btn-grid">
-                <button type="button" class="btn btn-lg btn-primary" id="btn-sum-dl-pdf">${GSTUI.ICONS.download} Open PDF</button>
-                <button type="button" class="btn btn-lg" id="btn-sum-sh-pdf">${GSTUI.ICONS.upload} Share PDF</button>
-              </div>
-            `
-          );
-
-          document.getElementById('btn-sum-dl-pdf').onclick = () =>
-            handleSingleReturnPdfAction(tp, retRow, fy, uPref, false, ensureSessionFn, onCacheUpdated);
-          document.getElementById('btn-sum-sh-pdf').onclick = () =>
-            handleSingleReturnPdfAction(tp, retRow, fy, uPref, true, ensureSessionFn, onCacheUpdated);
-          return;
-        }
-
-        if (rtype === 'GSTR3B') {
-          const osup = (bundle.r3b.sup_details && bundle.r3b.sup_details.osup_det) || {};
-          const netItc = (bundle.r3b.itc_elg && bundle.r3b.itc_elg.itc_net) || {};
-          const tt = bundle.r3b.tt_val || {};
-
-          GSTUI.openSheet(
-            `GSTR-3B Summary · ${retRow.taxp || retRow.periodKey}`,
-            `
-              <div class="preview-box" style="margin-top:0">
-                <div style="display:flex; align-items:center; justify-content:space-between; gap:6px">
-                  <strong style="font-size:13.5px">${GSTUI.esc(tp.alias || tp.tradeName)}</strong>
-                  <span class="type-badge type-einvoice">${res.fromCache ? 'Offline Cached' : 'Live Synced'}</span>
-                </div>
-                <div class="mono" style="font-size:11px; color:var(--text-secondary); margin-top:2px">ARN: ${GSTUI.esc(bundle.payload.arn || retRow.arn || '-')} · Filed: ${GSTUI.esc(bundle.payload.arnDt || retRow.dof || '-')}</div>
-              </div>
-
-              <div class="detail-kv">
-                <div class="kv-card">
-                  <div class="kv-label">3.1(a) Taxable Outward</div>
-                  <div class="kv-value tabular">${GSTUI.formatINR(osup.txval || 0)}</div>
-                </div>
-                <div class="kv-card">
-                  <div class="kv-label">Net ITC Claimed</div>
-                  <div class="kv-value tabular">${GSTUI.formatINR((netItc.iamt || 0) + (netItc.camt || 0) + (netItc.samt || 0))}</div>
-                </div>
-                <div class="kv-card">
-                  <div class="kv-label">Paid via ITC</div>
-                  <div class="kv-value tabular">${GSTUI.formatINR(tt.tt_itc_pd || 0)}</div>
-                </div>
-                <div class="kv-card">
-                  <div class="kv-label">Paid in Cash</div>
-                  <div class="kv-value tabular">${GSTUI.formatINR(tt.tt_csh_pd || 0)}</div>
-                </div>
-              </div>
-
-              <div class="btn-grid">
-                <button type="button" class="btn btn-lg btn-primary" id="btn-sum-dl-pdf">${GSTUI.ICONS.download} Open PDF</button>
-                <button type="button" class="btn btn-lg" id="btn-sum-sh-pdf">${GSTUI.ICONS.upload} Share PDF</button>
-              </div>
-            `
-          );
-
-          document.getElementById('btn-sum-dl-pdf').onclick = () =>
-            handleSingleReturnPdfAction(tp, retRow, fy, uPref, false, ensureSessionFn, onCacheUpdated);
-          document.getElementById('btn-sum-sh-pdf').onclick = () =>
-            handleSingleReturnPdfAction(tp, retRow, fy, uPref, true, ensureSessionFn, onCacheUpdated);
-        }
-      } catch (err) {
-        GSTUI.toast(err.message || 'Could not load return summary.', 'error', 4000);
+    try {
+      const res = await getOrFetchReturnBundle(tp, retRow, fy, uPref, ensureSessionFn, { forceRefresh });
+      if (res.needsLogin || !res.bundle) {
+        if (typeof onBack === 'function') onBack();
+        return;
       }
-    });
+      if (!res.fromCache && typeof onCacheUpdated === 'function') {
+        onCacheUpdated();
+      }
+      const bundle = res.bundle;
+
+      let workspaceBodyHtml = '';
+      if (rtype === 'GSTR1') {
+        const secList = (bundle.summary && bundle.summary.sec_sum) || [];
+        const activeSecs = secList.filter(
+          (s) => !String(s.sec_nm || '').includes('_') || s.sec_nm === 'TTL_LIAB' || s.sec_nm === 'DOC_ISSUE'
+        );
+        workspaceBodyHtml = `
+          <div class="auth-card" style="padding:10px 12px">
+            <div style="font-weight:700; font-size:12.5px; margin-bottom:8px">GSTR-1 Table-Wise Summary</div>
+            <table class="hist-table tabular">
+              <thead><tr><th>Table / Section</th><th>Records</th><th style="text-align:right">Taxable</th><th style="text-align:right">Total Tax</th></tr></thead>
+              <tbody>
+                ${activeSecs
+                  .map(
+                    (s) => `
+                    <tr style="${s.sec_nm === 'TTL_LIAB' ? 'font-weight:800; background:var(--primary-soft)' : ''}">
+                      <td><strong>${GSTUI.esc(s.sec_nm)}</strong></td>
+                      <td>${s.ttl_rec ?? 0}</td>
+                      <td style="text-align:right">${GSTUI.formatINR(s.ttl_val || 0)}</td>
+                      <td style="text-align:right">${GSTUI.formatINR(s.ttl_tax || 0)}</td>
+                    </tr>
+                  `
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+      } else if (rtype === 'GSTR3B') {
+        const osup = (bundle.r3b.sup_details && bundle.r3b.sup_details.osup_det) || {};
+        const osupZero = (bundle.r3b.sup_details && bundle.r3b.sup_details.osup_zero) || {};
+        const isupRev = (bundle.r3b.sup_details && bundle.r3b.sup_details.isup_rev) || {};
+        const netItc = (bundle.r3b.itc_elg && bundle.r3b.itc_elg.itc_net) || {};
+        const tt = bundle.r3b.tt_val || {};
+
+        workspaceBodyHtml = `
+          <div class="detail-kv">
+            <div class="kv-card">
+              <div class="kv-label">3.1(a) Taxable Outward</div>
+              <div class="kv-value tabular">${GSTUI.formatINR(osup.txval || 0)}</div>
+            </div>
+            <div class="kv-card">
+              <div class="kv-label">Net ITC Available</div>
+              <div class="kv-value tabular">${GSTUI.formatINR((netItc.iamt || 0) + (netItc.camt || 0) + (netItc.samt || 0) + (netItc.csamt || 0))}</div>
+            </div>
+            <div class="kv-card">
+              <div class="kv-label">Paid via ITC</div>
+              <div class="kv-value tabular">${GSTUI.formatINR(tt.tt_itc_pd || 0)}</div>
+            </div>
+            <div class="kv-card">
+              <div class="kv-label">Paid in Cash</div>
+              <div class="kv-value tabular">${GSTUI.formatINR(tt.tt_csh_pd || 0)}</div>
+            </div>
+          </div>
+
+          <div class="auth-card" style="padding:10px 12px">
+            <div style="font-weight:700; font-size:12.5px; margin-bottom:8px">Tax &amp; ITC Head-Wise Breakdown</div>
+            <table class="ledger-table tabular">
+              <thead><tr><th>Particulars</th><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th></tr></thead>
+              <tbody>
+                <tr><td>3.1(a) Outward Tax</td><td>${GSTUI.formatINR(osup.iamt || 0)}</td><td>${GSTUI.formatINR(osup.camt || 0)}</td><td>${GSTUI.formatINR(osup.samt || 0)}</td><td>${GSTUI.formatINR(osup.csamt || 0)}</td></tr>
+                <tr><td>3.1(b) Zero-Rated</td><td>${GSTUI.formatINR(osupZero.iamt || 0)}</td><td>—</td><td>—</td><td>${GSTUI.formatINR(osupZero.csamt || 0)}</td></tr>
+                <tr><td>3.1(d) Reverse Charge</td><td>${GSTUI.formatINR(isupRev.iamt || 0)}</td><td>${GSTUI.formatINR(isupRev.camt || 0)}</td><td>${GSTUI.formatINR(isupRev.samt || 0)}</td><td>${GSTUI.formatINR(isupRev.csamt || 0)}</td></tr>
+                <tr><td>4(C) Net ITC Claimed</td><td>${GSTUI.formatINR(netItc.iamt || 0)}</td><td>${GSTUI.formatINR(netItc.camt || 0)}</td><td>${GSTUI.formatINR(netItc.samt || 0)}</td><td>${GSTUI.formatINR(netItc.csamt || 0)}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        `;
+      } else if (rtype === 'CMP08') {
+        const d = bundle.payload || {};
+        const t3 = d.table3 || {};
+        const outSup = t3.out_sup || {};
+        const inSup = t3.in_sup || {};
+        const taxPay = t3.tax_pay || {};
+        const intrPay = t3.intr_pay || {};
+        workspaceBodyHtml = `
+          <div class="detail-kv">
+            <div class="kv-card">
+              <div class="kv-label">Outward Turnover</div>
+              <div class="kv-value tabular">${GSTUI.formatINR(outSup.tax_val || 0)}</div>
+            </div>
+            <div class="kv-card">
+              <div class="kv-label">Total Tax Payable</div>
+              <div class="kv-value tabular">${GSTUI.formatINR((taxPay.iamt || 0) + (taxPay.camt || 0) + (taxPay.samt || 0) + (taxPay.csamt || 0))}</div>
+            </div>
+          </div>
+
+          <div class="auth-card" style="padding:10px 12px">
+            <div style="font-weight:700; font-size:12.5px; margin-bottom:8px">Table 3 · Self-Assessed Liability</div>
+            <table class="ledger-table tabular">
+              <thead><tr><th>Row</th><th>Taxable</th><th>IGST</th><th>CGST</th><th>SGST</th></tr></thead>
+              <tbody>
+                <tr><td>1. Outward</td><td>${GSTUI.formatINR(outSup.tax_val || 0)}</td><td>—</td><td>${GSTUI.formatINR(outSup.camt || 0)}</td><td>${GSTUI.formatINR(outSup.samt || 0)}</td></tr>
+                <tr><td>2. Inward RCM</td><td>${GSTUI.formatINR(inSup.tax_val || 0)}</td><td>${GSTUI.formatINR(inSup.iamt || 0)}</td><td>${GSTUI.formatINR(inSup.camt || 0)}</td><td>${GSTUI.formatINR(inSup.samt || 0)}</td></tr>
+                <tr><td><strong>3. Tax Payable</strong></td><td><strong>${GSTUI.formatINR(taxPay.tax_val || 0)}</strong></td><td><strong>${GSTUI.formatINR(taxPay.iamt || 0)}</strong></td><td><strong>${GSTUI.formatINR(taxPay.camt || 0)}</strong></td><td><strong>${GSTUI.formatINR(taxPay.samt || 0)}</strong></td></tr>
+                <tr><td>4. Interest</td><td>—</td><td>${GSTUI.formatINR(intrPay.iamt || 0)}</td><td>${GSTUI.formatINR(intrPay.camt || 0)}</td><td>${GSTUI.formatINR(intrPay.samt || 0)}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
+
+      const arnDisp =
+        (bundle.formDetails && bundle.formDetails.arn) ||
+        (bundle.payload && bundle.payload.arn) ||
+        retRow.arn ||
+        '-';
+      const filDtDisp =
+        (bundle.formDetails && bundle.formDetails.fil_dt) ||
+        (bundle.payload && (bundle.payload.arnDt || bundle.payload.arn_dt)) ||
+        retRow.dof ||
+        '-';
+
+      main.innerHTML = `
+        <div class="view-container">
+          <div class="profile-summary-card">
+            <div class="profile-top-row">
+              <div>
+                <div style="font-size:15px; font-weight:800; color:var(--text)">${GSTUI.esc(rtype)} · ${GSTUI.esc(retRow.taxp || retRow.periodKey)}</div>
+                <div style="font-size:11.5px; color:var(--text-secondary); margin-top:2px">FY ${GSTUI.esc(fyLabel)} · ${GSTUI.esc(tp.alias || tp.tradeName)}</div>
+              </div>
+              <span class="type-badge type-einvoice">${res.fromCache ? 'Offline Cached' : 'Live Synced'}</span>
+            </div>
+            <div class="mono" style="font-size:11px; color:var(--text-secondary); margin-top:6px">
+              ARN: ${GSTUI.esc(arnDisp)} · Filed: ${GSTUI.esc(filDtDisp)}
+            </div>
+          </div>
+
+          <div class="btn-grid" style="margin-bottom:10px">
+            <button type="button" class="btn btn-primary" id="rw-open-pdf">${GSTUI.ICONS.download} Open PDF</button>
+            <button type="button" class="btn" id="rw-share-pdf">${GSTUI.ICONS.upload} Share PDF</button>
+          </div>
+          <button type="button" class="btn btn-sm btn-full" id="rw-refresh-live" style="margin-bottom:12px">
+            ${GSTUI.ICONS.refresh} Refresh Live Return Data from Portal
+          </button>
+
+          ${workspaceBodyHtml}
+        </div>
+      `;
+
+      document.getElementById('rw-open-pdf').onclick = () =>
+        handleSingleReturnPdfAction(tp, retRow, fy, uPref, false, ensureSessionFn, onCacheUpdated);
+      document.getElementById('rw-share-pdf').onclick = () =>
+        handleSingleReturnPdfAction(tp, retRow, fy, uPref, true, ensureSessionFn, onCacheUpdated);
+      document.getElementById('rw-refresh-live').onclick = () =>
+        renderReturnWorkspaceView({
+          tp,
+          retRow,
+          fy,
+          uPref,
+          ensureSessionFn,
+          onBack,
+          onCacheUpdated,
+          forceRefresh: true,
+        });
+    } catch (err) {
+      GSTUI.toast(err.message || 'Could not load return data.', 'error', 4000);
+      if (typeof onBack === 'function') onBack();
+    }
   }
 
   // -------------------- CERTIFICATES (FREE — PROFILE TAB) --------------------
@@ -502,12 +593,14 @@
     GSTUI.toast('Refreshing Cash & Credit Ledger balances...', 'info', 1600);
 
     try {
-      const [cashBal, itcBal] = await Promise.all([
+      const [dashLedger, cashBal, itcBal] = await Promise.all([
+        GSTApi.fetchItcCashLedger(settings).catch(() => null),
         GSTPremiumApi.fetchCashBalance(settings).catch(() => null),
         GSTPremiumApi.fetchCreditBalance(settings).catch(() => null),
       ]);
 
       const snapUpdate = {};
+      if (dashLedger) snapUpdate.ledger = dashLedger;
       if (cashBal) snapUpdate.cashBalance = cashBal;
       if (itcBal) snapUpdate.itcBalance = itcBal;
 
@@ -526,7 +619,6 @@
     }
   }
 
-  // Ledger Statement is PRO: checks Pro license first, fetches 12-mo statement if needed, displays & exports PDF
   async function openLedgerStatementPro(tp, fy, ledgerType, ensureSessionFn, onCacheUpdated) {
     const fyLabel = `${fy}-${String(Number(fy) + 1).slice(-2)}`;
     const isCash = ledgerType === 'cash';
@@ -557,7 +649,7 @@
         `
           <div class="preview-box" style="margin-top:0">
             <div style="display:flex; align-items:center; justify-content:space-between; gap:8px">
-              <div style="font-size:12px; font-weight:700">${GSTUI.esc(stmt.fr_dt || '')} to ${GSTUI.esc(stmt.to_dt || '')} · ${stmt.tr.length} entries</div>
+              <div style="font-size:12px; font-weight:700">Return Period: ${GSTUI.esc(stmt.fr_dt || '')} – ${GSTUI.esc(stmt.to_dt || '')} · ${stmt.tr.length} entries</div>
               <button type="button" class="copy-pill" id="btn-led-stmt-refresh" style="padding:2px 8px; font-size:10.5px">${GSTUI.ICONS.refresh} Refresh</button>
             </div>
           </div>
@@ -772,10 +864,11 @@
   }
 
   global.GSTPremiumUI = {
+    isFyPdfEligible,
     isSupportedPdfReturn,
     handleSingleReturnPdfAction,
     openBatchReturnPdfSheet,
-    openReturnSummaryInspector,
+    renderReturnWorkspaceView,
     renderCertificatesRowsHtml,
     bindCertificateButtons,
     syncLedgerBalancesFree,

@@ -147,22 +147,40 @@
     let requiredTypes = ['GSTR1', 'GSTR3B'];
     let prefBadge = 'Reg · M';
 
-    if (taxpayer.gstType === 'COMPOSITION') {
-      effectivePeriodKey = qKey;
-      periodLabel = `${qKey} (${monthMeta.qRange})`;
-      requiredTypes = ['CMP08'];
-      prefBadge = 'Comp · Q';
-    } else if (taxpayer.gstType === 'TDS') {
+    if (taxpayer.gstType === 'TDS') {
       effectivePeriodKey = monthKey;
       requiredTypes = ['GSTR7'];
       prefBadge = 'TDS · M';
     } else {
-      const qPref = (prefsForClient && prefsForClient[qKey]) || 'M';
-      if (qPref === 'Q') {
+      const rawPref = prefsForClient && prefsForClient[qKey];
+      const hasCmpForQ = Boolean(findReturnRecord(retIndex, taxpayer.gstin, 'CMP08', qKey));
+      const hasRegForPeriod = Boolean(
+        findReturnRecord(retIndex, taxpayer.gstin, 'GSTR1', monthKey) ||
+        findReturnRecord(retIndex, taxpayer.gstin, 'GSTR3B', monthKey) ||
+        findReturnRecord(retIndex, taxpayer.gstin, 'GSTR1', qKey) ||
+        findReturnRecord(retIndex, taxpayer.gstin, 'GSTR3B', qKey)
+      );
+
+      let effectiveScheme = rawPref;
+      if (!effectiveScheme) {
+        if (hasCmpForQ && !hasRegForPeriod) effectiveScheme = 'C';
+        else if (hasRegForPeriod && !hasCmpForQ) effectiveScheme = 'M';
+        else effectiveScheme = taxpayer.gstType === 'COMPOSITION' ? 'C' : 'M';
+      }
+
+      if (effectiveScheme === 'C') {
         effectivePeriodKey = qKey;
         periodLabel = `${qKey} (${monthMeta.qRange})`;
+        requiredTypes = ['CMP08'];
+        prefBadge = 'Comp · Q';
+      } else if (effectiveScheme === 'Q') {
+        effectivePeriodKey = qKey;
+        periodLabel = `${qKey} (${monthMeta.qRange})`;
+        requiredTypes = ['GSTR1', 'GSTR3B'];
         prefBadge = 'Reg · QRMP';
       } else {
+        effectivePeriodKey = monthKey;
+        requiredTypes = ['GSTR1', 'GSTR3B'];
         prefBadge = 'REG · M';
       }
     }
