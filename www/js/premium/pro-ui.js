@@ -1,7 +1,7 @@
 (function (global) {
   'use strict';
 
-  const SUPPORTED_PDF_RETURNS = new Set(['GSTR1', 'GSTR3B', 'CMP08']);
+  const SUPPORTED_PDF_RETURNS = new Set(['GSTR1', 'GSTR3B', 'CMP08', 'GSTR7']);
   const MIN_PDF_FY = 2025; // FY 2025-26 onward supports PDF; older FYs are Status Only
 
   function isFyPdfEligible(fy) {
@@ -162,6 +162,8 @@
       bundle = await GSTPremiumApi.fetchGstr1PdfBundle(tp, rtnPrd, uPref, settings);
     } else if (rtype === 'GSTR3B') {
       bundle = await GSTPremiumApi.fetchGstr3bPdfBundle(tp, rtnPrd, uPref, settings);
+    } else if (rtype === 'GSTR7') {
+      bundle = await GSTPremiumApi.fetchGstr7PdfBundle(tp, rtnPrd, settings);
     } else {
       bundle = await GSTPremiumApi.fetchCmp08PdfBundle(tp, rtnPrd, settings);
     }
@@ -187,6 +189,12 @@
       const docDef = GSTPremiumPdf.buildCmp08PdfDocDef(bundle);
       const base64 = await GSTPremiumPdf.renderDocDefToBase64(docDef);
       return { fileName: `CMP08_${tp.gstin}_${rtnPrd}.pdf`, base64 };
+    }
+    if (rtype === 'GSTR7') {
+      bundle.taxpayer = { legalName: tp.legalName || '', tradeName: tp.tradeName || '' };
+      const docDef = GSTPremiumPdf.buildGstr7PdfDocDef(bundle);
+      const base64 = await GSTPremiumPdf.renderDocDefToBase64(docDef);
+      return { fileName: `GSTR7_${tp.gstin}_${rtnPrd}.pdf`, base64 };
     }
     const docDef = GSTPremiumPdf.buildGstr3bPdfDocDef(bundle);
     const base64 = await GSTPremiumPdf.renderDocDefToBase64(docDef);
@@ -800,6 +808,75 @@
     };
   }
 
+  async function openRcmLedgerPro(tp, fy, ensureSessionFn) {
+    const fyLabel = `${fy}-${String(Number(fy) + 1).slice(-2)}`;
+    GSTPremiumLicense.ensureProForFy(fy, async () => {
+      const valid = await ensureSessionFn(tp);
+      if (!valid) return;
+
+      GSTUI.toast(`Fetching RCM Ledger for FY ${fyLabel}...`, 'info', 1600);
+      try {
+        const [clsRes, detRes] = await Promise.all([
+          GSTPremiumApi.fetchRcmClosingBalance(getSettings()).catch(() => null),
+          GSTPremiumApi.fetchRcmLedgerStatement(fy, getSettings(), tp.activeFrom || ''),
+        ]);
+        const cls = (detRes && detRes.clsbal) || (clsRes && clsRes.clsBal) || {};
+        const tr = Array.isArray(detRes && detRes.tr) ? detRes.tr : [];
+
+        GSTUI.openSheet(
+          `RCM Ledger · FY ${fyLabel}`,
+          `
+            <div class="preview-box" style="margin-top:0">
+              <div style="font-size:12px; font-weight:700">Period: ${GSTUI.esc((detRes && detRes.frdt) || '')} – ${GSTUI.esc((detRes && detRes.todt) || '')} · ${tr.length} entries</div>
+              <div style="font-size:11px; color:var(--text-secondary); margin-top:3px" class="tabular">
+                Closing Bal — IGST: ${GSTUI.formatINR(cls.igst ?? cls.iamt ?? 0)} · CGST: ${GSTUI.formatINR(cls.cgst ?? cls.camt ?? 0)} · SGST: ${GSTUI.formatINR(cls.sgst ?? cls.samt ?? 0)} · Cess: ${GSTUI.formatINR(cls.cess ?? cls.csamt ?? 0)}
+              </div>
+            </div>
+
+            <div style="max-height:280px; overflow-y:auto">
+              <table class="hist-table tabular">
+                <thead><tr><th>Date / Ref</th><th>Particulars</th><th style="text-align:right">3.1(d)</th><th style="text-align:right">4(A)3</th><th style="text-align:right">Closing</th></tr></thead>
+                <tbody>
+                  ${
+                    tr.length === 0
+                      ? '<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:14px">No RCM ledger entries in this period.</td></tr>'
+                      : tr
+                          .map((r) => {
+                            const d31 = r.inwardsup_3_1d || {};
+                            const a43 = r.itc4a3 || {};
+                            const cb = r.clsbal || {};
+                            const sum31 = Number(d31.igst || 0) + Number(d31.cgst || 0) + Number(d31.sgst || 0) + Number(d31.cess || 0);
+                            const sum43 = Number(a43.igst || 0) + Number(a43.cgst || 0) + Number(a43.sgst || 0) + Number(a43.cess || 0);
+                            const sumCb = Number(cb.igst || 0) + Number(cb.cgst || 0) + Number(cb.sgst || 0) + Number(cb.cess || 0);
+                            return `
+                              <tr>
+                                <td>
+                                  <div>${GSTUI.esc(r.trandt || '-')}</div>
+                                  ${r.refno ? `<div class="mono" style="font-size:9.5px; color:var(--text-muted)">${GSTUI.esc(r.refno)}</div>` : ''}
+                                </td>
+                                <td>
+                                  <div>${GSTUI.esc(r.desc || '-')}</div>
+                                  ${r.rtnprd ? `<div style="font-size:9.5px; color:var(--text-muted)">Prd ${GSTUI.esc(r.rtnprd)}</div>` : ''}
+                                </td>
+                                <td style="text-align:right">${GSTUI.formatINR(sum31)}</td>
+                                <td style="text-align:right">${GSTUI.formatINR(sum43)}</td>
+                                <td style="text-align:right; font-weight:700">${GSTUI.formatINR(sumCb)}</td>
+                              </tr>
+                            `;
+                          })
+                          .join('')
+                  }
+                </tbody>
+              </table>
+            </div>
+          `
+        );
+      } catch (err) {
+        GSTUI.toast(err.message || 'Failed to load RCM Ledger.', 'error', 4000);
+      }
+    });
+  }
+
   global.GSTPremiumUI = {
     isFyPdfEligible,
     isSupportedPdfReturn,
@@ -813,5 +890,6 @@
     bindChallanRowHandlers,
     fetchAndRenderChallans,
     openCustomChallanRangeSheet,
+    openRcmLedgerPro,
   };
 })(window);

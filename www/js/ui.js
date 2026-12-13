@@ -153,12 +153,13 @@
       fy,
       monthKey,
       evaluations,
+      annualEvaluations = [],
       kpis,
       kpiFilter,
       typeFilter,
+      formFilter = 'ALL',
       search,
       sortBy,
-      trackerControlsTucked,
       selectMode,
       selectedGstins,
       activeSession,
@@ -210,12 +211,19 @@
     const mMeta = GSTEngine.getMonthMeta(monthKey);
     const mYear = GSTEngine.calendarYearFor(fy, mMeta.num);
 
-    const filtered = evaluations.filter((ev) => {
+    const isAnnualMode = typeFilter === 'ANNUAL';
+    const sourceList = isAnnualMode ? annualEvaluations : evaluations;
+
+    const filtered = sourceList.filter((ev) => {
       const tp = ev.taxpayer;
-      if (kpiFilter === 'FILED' && ev.overall !== 'FILED') return false;
-      if (kpiFilter === 'PENDING' && ev.overall !== 'PENDING') return false;
-      if (kpiFilter === 'OVERDUE' && ev.overall !== 'OVERDUE') return false;
-      if (typeFilter !== 'ALL' && tp.gstType !== typeFilter) return false;
+      if (!isAnnualMode) {
+        if (kpiFilter === 'FILED' && ev.overall !== 'FILED') return false;
+        if (kpiFilter === 'PENDING' && !(ev.hasPending || ev.overall === 'PENDING')) return false;
+        if (kpiFilter === 'OVERDUE' && !(ev.hasOverdue || ev.overall === 'OVERDUE')) return false;
+        if (typeFilter !== 'ALL' && tp.gstType !== typeFilter) return false;
+      } else {
+        if (tp.gstType === 'TDS') return false;
+      }
       if (search) {
         const q = search.toLowerCase();
         const cName = (tp.contacted && tp.contacted.name) || '';
@@ -228,7 +236,7 @@
     });
 
     const activeSort = sortBy || 'az';
-    const URGENCY_RANK = { OVERDUE: 0, PENDING: 1, FILED: 2, NA: 3 };
+    const URGENCY_RANK = { OVERDUE: 0, PENDING: 1, FILED: 2, ANNUAL: 2, NA: 3 };
     const sorted = [...filtered].sort((a, b) => {
       if (activeSort === 'urgent') {
         const ra = URGENCY_RANK[a.overall] ?? 3;
@@ -276,7 +284,11 @@
                 }
               }
 
-              const pillsHtml = ev.items
+              const displayItems =
+                !isAnnualMode && (typeFilter === 'ALL' || typeFilter === 'REGULAR') && (formFilter === 'GSTR1' || formFilter === 'GSTR3B')
+                  ? ev.items.filter((x) => x.returnType === formFilter)
+                  : ev.items;
+              const pillsHtml = displayItems
                 .map((item) => {
                   const shortCode = RETURN_SHORT[item.returnType] || item.returnType;
                   const qTag = item.freq === 'Q' ? `<span class="ret-pill-qtag">(${esc(item.periodKey)})</span>` : '';
@@ -302,6 +314,14 @@
                       <div class="ret-pill status-pending">
                         <span class="ret-pill-left">${esc(shortCode)}${qTag}</span>
                         <span class="ret-pill-right">${ICONS.clock} ${esc(GSTEngine.formatShortDate(item.dueDate))}</span>
+                      </div>
+                    `;
+                  }
+                  if (item.state === 'NOT_FILED') {
+                    return `
+                      <div class="ret-pill status-notdue">
+                        <span class="ret-pill-left">${esc(shortCode)}</span>
+                        <span class="ret-pill-right">${ICONS.clock} ${esc(item.reason || 'Not Filed')}</span>
                       </div>
                     `;
                   }
@@ -404,10 +424,21 @@
             ['ALL', 'All Types'],
             ['REGULAR', 'Regular'],
             ['COMPOSITION', 'Composition'],
-            ['TDS', 'TDS (GSTR-7)'],
+            ['TDS', 'TDS'],
+            ['ANNUAL', 'Annual'],
           ]
             .map(([val, lbl]) => `<button type="button" class="chip ${typeFilter === val ? 'active' : ''}" data-action="set-type-filter" data-val="${val}">${lbl}</button>`)
             .join('')}
+          ${
+            !isAnnualMode && (typeFilter === 'ALL' || typeFilter === 'REGULAR')
+              ? `${[['GSTR1', 'R1'], ['GSTR3B', 'R3B']]
+                  .map(
+                    ([fVal, fLbl]) =>
+                      `<button type="button" class="chip ${formFilter === fVal ? 'active' : ''}" data-action="set-form-filter" data-val="${fVal}">${fLbl}</button>`
+                  )
+                  .join('')}`
+              : ''
+          }
         </div>
 
         <div class="kpi-grid slim">
@@ -846,14 +877,59 @@
           </label>
         </div>
 
-        <div class="preview-box" style="margin-top:10px; margin-bottom:0">
-          <div style="font-size:11.5px; font-weight:700; color:var(--text); margin-bottom:4px">Included with GSTPulse Pro</div>
-          <div style="font-size:11px; color:var(--text-secondary); line-height:1.5">
-            • Official GSTR-1 / IFF, GSTR-3B &amp; CMP-08 PDFs (FY 2025-26+)<br/>
-            • Filtered Bulk ZIP export &amp; sharing<br/>
-            • Electronic Cash &amp; Credit (ITC) FY Ledger Statements<br/>
-            • PMT-06 Challan Receipt PDFs &amp; Due Date Notifications
-          </div>
+        <div style="margin-top:12px">
+          <div class="meta-cell-label" style="margin-bottom:4px">Free vs. Pro Comparison</div>
+          <table class="pro-cmp-table">
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th class="col-tier">Free</th>
+                <th class="col-tier">Pro</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Tracker, Matrix &amp; ARN Sync</strong><br/><span style="font-size:10px; color:var(--text-muted)">GSTINs, QRMP/Comp/TDS/Annual, Excel</span></td>
+                <td class="col-tier"><span class="cmp-yes">✓</span></td>
+                <td class="col-tier"><span class="cmp-yes">✓</span></td>
+              </tr>
+              <tr>
+                <td><strong>Portal Vault &amp; Multi-Session</strong><br/><span style="font-size:10px; color:var(--text-muted)">Biometric/PIN + instant client switch</span></td>
+                <td class="col-tier"><span class="cmp-yes">✓</span></td>
+                <td class="col-tier"><span class="cmp-yes">✓</span></td>
+              </tr>
+              <tr>
+                <td><strong>Certificates, Balances &amp; Turnover</strong><br/><span style="font-size:10px; color:var(--text-muted)">Reg cert PDFs, Cash/ITC/RCM &amp; TO</span></td>
+                <td class="col-tier"><span class="cmp-yes">✓</span></td>
+                <td class="col-tier"><span class="cmp-yes">✓</span></td>
+              </tr>
+              <tr>
+                <td><strong>Phone &amp; JSON Backups</strong><br/><span style="font-size:10px; color:var(--text-muted)">Download/GSTPulse + AES-256 vault</span></td>
+                <td class="col-tier"><span class="cmp-yes">✓</span></td>
+                <td class="col-tier"><span class="cmp-yes">✓</span></td>
+              </tr>
+              <tr>
+                <td><strong>PMT-06 Challan History</strong><br/><span style="font-size:10px; color:var(--text-muted)">Quarter list vs. Receipt PDFs</span></td>
+                <td class="col-tier"><span class="cmp-note">List</span></td>
+                <td class="col-tier"><span class="cmp-yes">PDFs</span></td>
+              </tr>
+              <tr>
+                <td><strong>Return PDFs &amp; Bulk ZIP</strong><br/><span style="font-size:10px; color:var(--text-muted)">GSTR-1/IFF, 3B, CMP-08, GSTR-7</span></td>
+                <td class="col-tier"><span class="cmp-no">—</span></td>
+                <td class="col-tier"><span class="cmp-yes">✓</span></td>
+              </tr>
+              <tr>
+                <td><strong>Cash &amp; ITC FY Statements</strong><br/><span style="font-size:10px; color:var(--text-muted)">Apr–Mar ledger entries &amp; PDF export</span></td>
+                <td class="col-tier"><span class="cmp-no">—</span></td>
+                <td class="col-tier"><span class="cmp-yes">✓</span></td>
+              </tr>
+              <tr>
+                <td><strong>Due Date Notifications</strong><br/><span style="font-size:10px; color:var(--text-muted)">Alerts 2d prior &amp; on due date</span></td>
+                <td class="col-tier"><span class="cmp-note">In-App</span></td>
+                <td class="col-tier"><span class="cmp-yes">System</span></td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </section>
     `;
@@ -913,13 +989,28 @@
                     : ''
                 }
               </div>
-              <div style="font-size:11.5px; font-weight:600; color:var(--primary)">Imagined by Chithresh &middot; Built with Gemini</div>
+              <div style="font-size:11.5px; font-weight:700; color:var(--primary)">Practitioner Vision by Chithresh &middot; Built with Gemini</div>
             </div>
           </div>
           <span id="about-ver-tap" class="type-badge type-regular tabular" style="cursor:pointer">v${GSTConfig.APP_VERSION}</span>
         </div>
 
-        <div class="split-toggle-card ${settings.autoCheckUpdates !== false ? 'checked' : ''}" id="card-autoupdate" style="margin-bottom:8px">
+        <div style="font-size:11.5px; color:var(--text-secondary); line-height:1.5">
+          Crafted around real-world GST compliance workflows—covering multi-GSTIN return tracking, QRMP/Composition/TDS/Annual cycles, ARN timelines, ledgers, and offline PDFs. Engineered and iterated natively with Gemini for speed, clarity, and zero third-party data servers.
+        </div>
+
+        <div class="about-highlights">
+          <div class="about-hi-box">
+            <div class="about-hi-title">Workflow &amp; UX</div>
+            <div class="about-hi-sub">Shaped by Chithresh from day-to-day filing &amp; practitioner needs</div>
+          </div>
+          <div class="about-hi-box">
+            <div class="about-hi-title">Architecture &amp; Native</div>
+            <div class="about-hi-sub">Built with Gemini · Dexie DB, Keystore vault &amp; PdfRenderer</div>
+          </div>
+        </div>
+
+        <div class="split-toggle-card ${settings.autoCheckUpdates !== false ? 'checked' : ''}" id="card-autoupdate">
           <button type="button" class="split-toggle-main" data-action="check-app-update">
             <div style="min-width:0">
               <div class="split-toggle-title">App Updates</div>
@@ -933,10 +1024,6 @@
             <input type="checkbox" class="switch-input" id="set-autoupdate" ${settings.autoCheckUpdates !== false ? 'checked' : ''} />
             <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
           </label>
-        </div>
-
-        <div style="font-size:11.5px; color:var(--text-secondary); line-height:1.5">
-          Offline-first GST Return, Ledger &amp; ARN Tracker. All taxpayer profiles, return statuses, ledgers, and ARN timelines remain stored locally on your device.
         </div>
       </section>
 

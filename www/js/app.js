@@ -9,6 +9,7 @@
     monthKey: defPeriod.monthKey,
     kpiFilter: 'ALL',
     typeFilter: 'ALL',
+    formFilter: 'ALL',
     search: '',
     sortBy: 'az', // 'az' | 'urgent' | 'recent'
     trackerControlsTucked: false,
@@ -25,6 +26,7 @@
     retIndex: {},
     arns: [],
     evaluations: [],
+    annualEvaluations: [],
     kpis: { all: 0, active: 0, filed: 0, pending: 0, overdue: 0 },
     activeSession: null, // { gstin, bname, utype, regType, Llogin }
     sessionBubbleMinimized: false,
@@ -60,8 +62,19 @@
     const retIndex = GSTEngine.indexReturns(returns);
     AppState.retIndex = retIndex;
     AppState.evaluations = taxpayers.map((tp) =>
-      GSTEngine.evaluateTaxpayerPeriod(tp, AppState.fy, AppState.monthKey, prefsMap[tp.gstin], retIndex)
+      GSTEngine.evaluateTaxpayerPeriod(
+        tp,
+        AppState.fy,
+        AppState.monthKey,
+        prefsMap[tp.gstin],
+        retIndex,
+        AppState.formFilter
+      )
     );
+    AppState.annualEvaluations =
+      typeof GSTEngine.evaluateAnnualReturnsForFY === 'function'
+        ? taxpayers.map((tp) => GSTEngine.evaluateAnnualReturnsForFY(tp, AppState.fy, retIndex))
+        : [];
     AppState.kpis = GSTEngine.computeKPIs(AppState.evaluations);
   }
 
@@ -567,7 +580,13 @@
     if (autoSyncEl) {
       autoSyncEl.onchange = async () => {
         const val = Boolean(autoSyncEl.checked);
-        if (autoSyncCard) autoSyncCard.classList.toggle('checked', val);
+        if (autoSyncCard) {
+          autoSyncCard.classList.toggle('checked', val);
+          const subEl = autoSyncCard.querySelector('.split-toggle-sub');
+          const hrs = Number(AppState.settings.bgSyncHours ?? 24);
+          const dly = Number(AppState.settings.batchDelayMs || 650);
+          if (subEl) subEl.textContent = `${val ? 'On add: Enabled' : 'On add: Off'} · Stale: ${hrs > 0 ? `${hrs}h` : 'Off'} · ${dly}ms`;
+        }
         await GSTDB.saveSetting('autoSyncOnAdd', val);
         AppState.settings.autoSyncOnAdd = val;
         GSTUI.toast(val ? 'Auto-sync enabled.' : 'Auto-sync disabled.', 'info', 1400);
@@ -579,7 +598,11 @@
     if (autoUpdEl) {
       autoUpdEl.onchange = async () => {
         const val = Boolean(autoUpdEl.checked);
-        if (autoUpdCard) autoUpdCard.classList.toggle('checked', val);
+        if (autoUpdCard) {
+          autoUpdCard.classList.toggle('checked', val);
+          const subEl = autoUpdCard.querySelector('.split-toggle-sub');
+          if (subEl) subEl.textContent = `${val ? 'Auto-check: On' : 'Auto-check: Off'} · Tap to check GitHub releases`;
+        }
         await GSTDB.saveSetting('autoCheckUpdates', val);
         AppState.settings.autoCheckUpdates = val;
         GSTUI.toast(val ? 'Auto-update check enabled.' : 'Auto-update check disabled.', 'info', 1400);
@@ -3446,7 +3469,15 @@
       AppState.kpiFilter = target.dataset.val;
       render();
     } else if (action === 'set-type-filter') {
-      AppState.typeFilter = target.dataset.val;
+      const nextType = target.dataset.val;
+      AppState.typeFilter = nextType;
+      if (nextType !== 'ALL' && nextType !== 'REGULAR') {
+        AppState.formFilter = 'ALL';
+      }
+      render();
+    } else if (action === 'set-form-filter') {
+      const nextForm = target.dataset.val;
+      AppState.formFilter = AppState.formFilter === nextForm ? 'ALL' : nextForm;
       render();
     } else if (action === 'clear-tracker-search') {
       AppState.search = '';

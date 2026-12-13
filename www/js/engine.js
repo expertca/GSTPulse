@@ -137,7 +137,7 @@
     return null;
   }
 
-  function evaluateTaxpayerPeriod(taxpayer, fy, monthKey, prefsForClient, retIndex) {
+  function evaluateTaxpayerPeriod(taxpayer, fy, monthKey, prefsForClient, retIndex, formFilter = 'ALL') {
     const monthMeta = getMonthMeta(monthKey);
     const qKey = monthMeta.quarter;
     const today = todayISO();
@@ -251,12 +251,20 @@
       }
     }
 
+    const activeFilter = String(formFilter || 'ALL').toUpperCase();
+    const scopedItems =
+      activeFilter !== 'ALL' && requiredTypes.includes(activeFilter)
+        ? items.filter((i) => i.returnType === activeFilter)
+        : items;
+
     let overall = 'NA';
-    const states = items.map((i) => i.state);
-    if (states.every((s) => s === 'NA')) overall = 'NA';
+    const states = scopedItems.map((i) => i.state);
+    const hasOverdue = states.includes('OVERDUE');
+    const hasPending = states.includes('PENDING');
+    if (states.length === 0 || states.every((s) => s === 'NA')) overall = 'NA';
     else if (states.every((s) => s === 'FILED')) overall = 'FILED';
-    else if (states.includes('OVERDUE')) overall = 'OVERDUE';
-    else if (states.includes('PENDING')) overall = 'PENDING';
+    else if (hasOverdue) overall = 'OVERDUE';
+    else if (hasPending) overall = 'PENDING';
     else if (states.includes('NOT_DUE')) overall = 'NOT_DUE';
 
     return {
@@ -266,7 +274,60 @@
       periodLabel,
       applicable: appCheck.applicable,
       overall,
+      hasPending,
+      hasOverdue,
       items,
+      scopedItems,
+    };
+  }
+
+  function evaluateAnnualReturnsForFY(taxpayer, fy, retIndex) {
+    const fyNum = parseInt(String(fy), 10);
+    const fyEndIso = `${fyNum + 1}-03-31`;
+    const isComp = taxpayer.gstType === 'COMPOSITION';
+    const types = isComp ? ['GSTR4'] : ['GSTR9', 'GSTR9C'];
+    const items = [];
+
+    for (const rType of types) {
+      const rec = findReturnRecord(retIndex, taxpayer.gstin, rType, 'ANNUAL');
+      const isFiled = Boolean(rec && String(rec.status || '').toLowerCase() === 'filed');
+      const notApplicableByReg = Boolean(taxpayer.activeFrom && taxpayer.activeFrom > fyEndIso);
+
+      let state = 'NOT_FILED';
+      let label = 'Not Filed';
+      if (isFiled) {
+        state = 'FILED';
+        label = 'Filed';
+      } else if (notApplicableByReg) {
+        state = 'NA';
+        label = 'N/A';
+      }
+
+      const defaultDue = rType === 'GSTR4' ? `${fyNum + 1}-06-30` : `${fyNum + 1}-12-31`;
+      items.push({
+        returnType: rType,
+        periodKey: 'ANNUAL',
+        periodLabel: `FY ${fyNum}-${String(fyNum + 1).slice(-2)}`,
+        state,
+        label,
+        dof: (rec && rec.dof) || '',
+        arn: (rec && rec.arn) || '',
+        dueDate: (rec && rec.dueDate) || defaultDue,
+      });
+    }
+
+    const prefBadge = isComp ? 'Comp · Annual' : 'Reg · Annual';
+    return {
+      taxpayer,
+      prefBadge,
+      effectivePeriodKey: 'ANNUAL',
+      periodLabel: `FY ${fyNum}-${String(fyNum + 1).slice(-2)}`,
+      applicable: true,
+      overall: items.every((i) => i.state === 'FILED') ? 'FILED' : 'ANNUAL',
+      hasPending: false,
+      hasOverdue: false,
+      items,
+      scopedItems: items,
     };
   }
 
@@ -323,10 +384,10 @@
       if (ev.overall === 'NA') continue;
       totalActive++;
       if (ev.overall === 'FILED') filed++;
-      else if (ev.overall === 'OVERDUE') overdue++;
-      else if (ev.overall === 'PENDING') pending++;
+      if (ev.hasOverdue || ev.overall === 'OVERDUE') overdue++;
+      if (ev.hasPending || ev.overall === 'PENDING') pending++;
     }
-    return { all: evaluations.length, active: totalActive, filed, pending, overdue };
+    return { all: totalActive, active: totalActive, filed, pending, overdue };
   }
 
   function classifyArnStatus(arnRec) {
@@ -362,6 +423,7 @@
     formatRelativeTime,
     indexReturns,
     evaluateTaxpayerPeriod,
+    evaluateAnnualReturnsForFY,
     setImportantDates,
     getImportantDate,
     computeSmartReminder,

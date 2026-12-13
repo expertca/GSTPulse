@@ -75,10 +75,9 @@ jobs:
           tag_name: v${{ steps.meta.outputs.version }}
           name: GSTPulse v${{ steps.meta.outputs.version }}
           body: |
-            - Sticky KPI strip (Clients, Filed, Pending, Overdue) pinned inside the unified Tracker header
-            - Structured Registration & Jurisdiction table on Client Profile with numbered Promoters/Partners, Nature of Business & offline Certificate caching
-            - Clamped Ledger Statement & PMT-06 Challan date ranges to taxpayer registration date
-            - Compact 4-tab Settings (General, Backup, Pro, About) with split-action toggle cards, Active Pro License summary card & resilient Backup Vault Passphrase
-            - Clean Free vs Pro UI: Pro controls appear automatically once Pro is activated
+            - Inclusive Pending & Overdue KPIs plus inline R1 / R3B return-form filters and standalone Annual (GSTR-9, 9C, GSTR-4) view
+            - Detailed Free vs. Pro comparison table in Settings -> Pro and practitioner-focused About tab
+            - Added RCM Ledger APIs, GSTR-7 PDF builder (with ENBL_TDS_INV support) and GSTN portal constants
+            - Fixed stale Keystore decryption errors when saving Backup Vault Passphrase and live subtitle updates on split toggles
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

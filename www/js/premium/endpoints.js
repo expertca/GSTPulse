@@ -615,6 +615,74 @@
     return data;
   }
 
+  // -------------------- RCM LEDGER & GSTR-7 BUNDLE APIS --------------------
+  async function fetchRcmClosingBalance(settings) {
+    const res = await GSTHttp.requestJson({
+      hostType: 'return',
+      path: `${GSTConfig.ENDPOINTS.RCM_CLS_BAL}?action=clsbal`,
+      method: 'GET',
+      settings,
+    });
+    if (!res.ok || !res.data || typeof res.data !== 'object') {
+      throw new Error('Failed to fetch RCM Ledger closing balance.');
+    }
+    return res.data;
+  }
+
+  async function fetchRcmLedgerStatement(fy, settings, activeFromIso = '') {
+    const fyNum = parseInt(String(fy), 10);
+    const fyLabel = `${fyNum}-${String(fyNum + 1).slice(-2)}`;
+    const { fyStart, effectiveEnd } = getFyDateBounds(fyNum, activeFromIso);
+    if (effectiveEnd < fyStart) {
+      return { frdt: formatDDMMYYYY(fyStart), todt: formatDDMMYYYY(effectiveEnd), fyLabel, tr: [] };
+    }
+    const fdate = formatDDMMYYYY(fyStart);
+    const tdate = formatDDMMYYYY(effectiveEnd);
+    const res = await GSTHttp.requestJson({
+      hostType: 'return',
+      path: `${GSTConfig.ENDPOINTS.RCM_DETAILS}?fdate=${encodeURIComponent(fdate)}&tdate=${encodeURIComponent(tdate)}`,
+      method: 'GET',
+      settings,
+    });
+    if (!res.ok || !res.data || typeof res.data !== 'object') {
+      throw new Error('Failed to fetch RCM Ledger statement.');
+    }
+    const rows = Array.isArray(res.data.tr)
+      ? res.data.tr.filter((r) => r && isRetPeriodInFy(r.rtnprd, fyNum))
+      : [];
+    return Object.assign({}, res.data, { fyLabel, tr: rows });
+  }
+
+  async function fetchGstr7PdfBundle(tp, rtnPrd, settings) {
+    const [formRes, sumRes] = await Promise.all([
+      fetchFormDetails(rtnPrd, 'GSTR7', settings).catch(() => ({})),
+      GSTHttp.requestJson({
+        hostType: 'return',
+        path: `${GSTConfig.ENDPOINTS.GSTR7_SUMMARY}?rtn_prd=${encodeURIComponent(rtnPrd)}&rtn_typ=GSTR7`,
+        method: 'GET',
+        settings,
+      }),
+    ]);
+
+    if (!sumRes.ok || !sumRes.data || Number(sumRes.data.status) !== 1 || !sumRes.data.data) {
+      throw new Error(
+        (sumRes.data && sumRes.data.error && sumRes.data.error.message) ||
+          'Failed to fetch GSTR-7 summary from GST portal.'
+      );
+    }
+
+    return {
+      gstin: tp.gstin,
+      rtnPrd,
+      taxpayer: {
+        legalName: tp.legalName || '',
+        tradeName: tp.tradeName || '',
+      },
+      formDetails: formRes,
+      payload: sumRes.data.data,
+    };
+  }
+
   global.GSTPremiumApi = {
     V2_ENDPOINTS,
     periodKeyToRtnPrd,
@@ -633,5 +701,8 @@
     fetchDevProvisionalAndBlockedItc,
     fetchSmartChallanHistory,
     fetchChallanReceiptData,
+    fetchRcmClosingBalance,
+    fetchRcmLedgerStatement,
+    fetchGstr7PdfBundle,
   };
 })(window);

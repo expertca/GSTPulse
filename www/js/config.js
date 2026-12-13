@@ -104,7 +104,7 @@
   };
 
   global.GSTConfig = {
-    APP_VERSION: '2.0.5',
+    APP_VERSION: '2.0.6',
     GITHUB_REPO: 'expertca/GSTPulse',
     ENDPOINTS: {
       WWW_BASE: 'https://www.gst.gov.in',
@@ -128,8 +128,17 @@
       AUTH_RETURN_STATUS: '/returns/auth/api/returnstatus',
       ITC_CASH_LEDGER: '/services/auth/api/dashboard/itcashldg',
       AGG_TURNOVER: '/services/auth/api/dashboard/aggTurnOver',
+      RCM_CLS_BAL: '/returns/auth/internalapi/getRcmAvl',
+      RCM_DETAILS: '/returns/auth/internalapi/getRcmDetls',
+      GSTR7_SUMMARY: '/returns2/auth/api/gstr7/summary',
       PORTAL_DASHBOARD: 'https://www.gst.gov.in/',
       PORTAL_CHANGE_PASS: 'https://www.gst.gov.in/',
+    },
+    PORTAL_CONSTANTS: {
+      GSTR7_SEQ_INFO_START_DATE: '102024',
+      IMS_LIVE_DT: '102024',
+      IMSDASH_LIVE_DT: '2024-10-15',
+      ENBL_TDS_INV: '202509',
     },
     MONTHS_FY,
     QUARTERS,

@@ -3000,3 +3000,83 @@ button:disabled {
   font-weight: 700;
   min-width: 15px;
 }
+
+/* ==========================================================================
+   v2.0.6: Pro vs Free Comparison Table, About Tab & Compact Form Sub-Chips
+   ========================================================================== */
+.pro-cmp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  margin-top: 8px;
+}
+
+.pro-cmp-table th,
+.pro-cmp-table td {
+  padding: 6px 5px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.pro-cmp-table tr:last-child th,
+.pro-cmp-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.pro-cmp-table th {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+  text-align: left;
+}
+
+.pro-cmp-table th.col-tier,
+.pro-cmp-table td.col-tier {
+  width: 54px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.cmp-yes {
+  color: var(--emerald);
+  font-weight: 800;
+}
+
+.cmp-no {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.cmp-note {
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.about-highlights {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+  margin: 10px 0;
+}
+
+.about-hi-box {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 9px;
+}
+
+.about-hi-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.about-hi-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  line-height: 1.35;
+}

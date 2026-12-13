@@ -211,7 +211,16 @@ public class GSTVaultPlugin extends Plugin {
             ret.put("value", new String(decrypted, StandardCharsets.UTF_8));
             call.resolve(ret);
         } catch (Exception e) {
-            call.reject("Keystore decrypt failed: " + e.getMessage());
+            // Stale entry from a prior Keystore key / reinstall: purge unreadable entry cleanly
+            try {
+                Context ctx = getContext();
+                if (ctx != null) {
+                    ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(key).apply();
+                }
+            } catch (Exception ignored) {}
+            JSObject ret = new JSObject();
+            ret.put("value", JSObject.NULL);
+            call.resolve(ret);
         }
     }
 

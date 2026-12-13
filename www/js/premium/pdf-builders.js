@@ -1746,6 +1746,316 @@ Designation / Status: ${desig}`,
     };
   }
 
+  // -------------------- 8. FORM GSTR-7 PDF BUILDER --------------------
+  function buildGstr7PdfDocDef(bundle) {
+    const T = global.GSTPortalLabels || {};
+    const fd = bundle.formDetails || {};
+    const sum = bundle.payload || {};
+    const tp = bundle.taxpayer || {};
+    const rtnPrd = String(sum.fp || bundle.rtnPrd || fd.fp || '');
+
+    const filStat = String(fd.status || '').toUpperCase();
+    const isFiled = filStat === 'FIL' || Boolean(sum.arn);
+    const watermarkText = isFiled ? '  FINAL  ' : '  DRAFT  ';
+
+    const mm = rtnPrd.slice(0, 2);
+    const yyyy = rtnPrd.slice(2, 6);
+    const prdYYYYMM = Number(`${yyyy}${mm}`);
+    const enblThreshold = Number((global.GSTConfig && GSTConfig.PORTAL_CONSTANTS && GSTConfig.PORTAL_CONSTANTS.ENBL_TDS_INV) || 202509);
+    const enableGstinCount = Number.isFinite(prdYYYYMM) && prdYYYYMM >= enblThreshold;
+
+    const finYr = fd.fy || formatFyFromRtnPrd(rtnPrd);
+    const monthLabel = fd.fm || (MONTH_NAMES[parseInt(mm, 10)] || rtnPrd);
+    const legalName = fd.ln || tp.legalName || '-';
+    const tradeName = fd.tn || tp.tradeName || '-';
+    const arn = sum.arn || fd.arn || '-';
+    const arnDt = String(sum.arn_dt || fd.fil_dt || '-').replace(/-/g, '/');
+
+    const tds = sum.tds || {};
+    const tdsa = sum.tdsa || {};
+    const tdsCount = enableGstinCount && tds.no_gstin ? tds.no_gstin : (tds.no_rec ?? 0);
+    const tdsCountHdr = enableGstinCount && tds.no_gstin ? 'No. of GSTINs' : 'No. of Records';
+    const tdsaCount = enableGstinCount && tdsa.no_gstin ? tdsa.no_gstin : (tdsa.no_rec ?? 0);
+    const tdsaCountHdr = enableGstinCount && tdsa.no_gstin ? 'No. of GSTINs' : 'No. of Records';
+
+    const idHeaderRow = [
+      { text: '1', bold: true },
+      { text: T.HEAD_GSTIN || 'GSTIN', bold: true, fillColor: '#F1F5F9' },
+      { text: sum.gstin || bundle.gstin || '-', colSpan: 3 },
+      {},
+      {},
+    ];
+    const idRows = [
+      idHeaderRow,
+      [
+        { text: '2(a)', bold: true },
+        { text: T.LBL_CMP08_PDF_TABLE3_LEAGAL || 'Legal name of the registered person', bold: true, fillColor: '#F1F5F9' },
+        { text: legalName, colSpan: 3 },
+        {},
+        {},
+      ],
+      [
+        { text: '2(b)', bold: true },
+        { text: T.LBL_CMP08_PDF_TABLE3_TRADE || 'Trade name, if any', bold: true, fillColor: '#F1F5F9' },
+        { text: tradeName, colSpan: 3 },
+        {},
+        {},
+      ],
+    ];
+    if (isFiled) {
+      idRows.push(
+        [
+          { text: '2(c)', bold: true },
+          { text: T.LBL_TRACK_ARN || 'ARN', bold: true, fillColor: '#F1F5F9' },
+          { text: arn, colSpan: 3 },
+          {},
+          {},
+        ],
+        [
+          { text: '2(d)', bold: true },
+          { text: T.LBL_DAT_OF_FIL || 'Date of ARN', bold: true, fillColor: '#F1F5F9' },
+          { text: arnDt, colSpan: 3 },
+          {},
+          {},
+        ]
+      );
+    }
+
+    const content = [
+      { text: 'Form GSTR-7', style: 'header' },
+      { text: '[See rule 66(1)]', style: 'rule' },
+      { text: 'Return for Tax Deducted at Source', style: 'center' },
+      {
+        style: 'retprd',
+        table: {
+          widths: ['50%', '50%'],
+          body: [
+            [{ text: 'Financial Year', bold: true, fillColor: '#F1F5F9' }, finYr],
+            [{ text: 'Month', bold: true, fillColor: '#F1F5F9' }, monthLabel],
+          ],
+        },
+        layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4 },
+      },
+      {
+        style: 'tableExample',
+        table: {
+          widths: ['10%', '35%', '18%', '18%', '19%'],
+          body: idRows,
+        },
+        layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4 },
+      },
+      { text: '3. Details of the tax deducted at source', style: 'subheader' },
+      {
+        style: 'tableExample',
+        table: {
+          widths: ['15%', '25%', '20%', '20%', '20%'],
+          body: [
+            [
+              { text: tdsCountHdr, bold: true, fillColor: '#F2F2F2' },
+              { text: 'Total Amount Paid to Deductees (₹)', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Integrated Tax (₹)', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Central Tax (₹)', bold: true, fillColor: '#F2F2F2' },
+              { text: 'State/UT Tax (₹)', bold: true, fillColor: '#F2F2F2' },
+            ],
+            [
+              { text: String(tdsCount), alignment: 'center' },
+              { text: fmt2(tds.ttl_amtDed), alignment: 'right' },
+              { text: fmt2(tds.ttl_igst), alignment: 'right' },
+              { text: fmt2(tds.ttl_cgst), alignment: 'right' },
+              { text: fmt2(tds.ttl_sgst), alignment: 'right' },
+            ],
+          ],
+        },
+        layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4 },
+      },
+      { text: '4. Amendments to details of tax deducted at source in respect of any earlier tax period', style: 'subheader' },
+      {
+        style: 'tableExample',
+        table: {
+          widths: ['15%', '25%', '20%', '20%', '20%'],
+          body: [
+            [
+              { text: tdsaCountHdr, bold: true, fillColor: '#F2F2F2' },
+              { text: 'Revised Total Amount Paid to Deductees (₹)', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Integrated Tax (₹)', bold: true, fillColor: '#F2F2F2' },
+              { text: 'Central Tax (₹)', bold: true, fillColor: '#F2F2F2' },
+              { text: 'State/UT Tax (₹)', bold: true, fillColor: '#F2F2F2' },
+            ],
+            [
+              { text: String(tdsaCount), alignment: 'center' },
+              { text: fmt2(tdsa.ttl_amtDed), alignment: 'right' },
+              { text: fmt2(tdsa.ttl_igst), alignment: 'right' },
+              { text: fmt2(tdsa.ttl_cgst), alignment: 'right' },
+              { text: fmt2(tdsa.ttl_sgst), alignment: 'right' },
+            ],
+          ],
+        },
+        layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4 },
+      },
+    ];
+
+    const payArr = Array.isArray(sum.tax_pay) ? sum.tax_pay : [];
+    if (payArr.length > 0) {
+      const p0 = payArr[0] || {};
+      const cashArr = (sum.tax_paid && Array.isArray(sum.tax_paid.pd_by_cash) && sum.tax_paid.pd_by_cash) || [];
+      const c0 = cashArr[0] || {};
+      const cellVal = (obj, field, allowZero = true) => {
+        if (!obj || obj[field] === undefined || obj[field] === null) return { text: '-', alignment: 'center' };
+        const n = num(obj[field]);
+        if (!allowZero && n === 0) return { text: '-', alignment: 'center' };
+        return { text: fmt2(n), alignment: 'right' };
+      };
+
+      content.push(
+        { text: '5,6. Payment of tax', style: 'subheader' },
+        {
+          style: 'tableExample',
+          table: {
+            widths: ['18%', '13%', '14%', '13%', '14%', '14%', '14%'],
+            body: [
+              [
+                { text: 'Description', bold: true, fillColor: '#F2F2F2' },
+                { text: 'Tax Payable (₹)', bold: true, fillColor: '#F2F2F2' },
+                { text: 'Tax Paid in Cash (₹)', bold: true, fillColor: '#F2F2F2' },
+                { text: 'Interest Payable (₹)', bold: true, fillColor: '#F2F2F2' },
+                { text: 'Interest Paid in Cash (₹)', bold: true, fillColor: '#F2F2F2' },
+                { text: 'Late Fee Payable (₹)', bold: true, fillColor: '#F2F2F2' },
+                { text: 'Late Fee Paid in Cash (₹)', bold: true, fillColor: '#F2F2F2' },
+              ],
+              [
+                'Integrated Tax',
+                cellVal(p0.igst, 'tx'),
+                cellVal(c0.igst, 'tx'),
+                cellVal(p0.igst, 'intr'),
+                cellVal(c0.igst, 'intr'),
+                { text: '-', alignment: 'center' },
+                { text: '-', alignment: 'center' },
+              ],
+              [
+                'Central Tax',
+                cellVal(p0.cgst, 'tx'),
+                cellVal(c0.cgst, 'tx'),
+                cellVal(p0.cgst, 'intr'),
+                cellVal(c0.cgst, 'intr'),
+                cellVal(p0.cgst, 'fee'),
+                cellVal(c0.cgst, 'fee'),
+              ],
+              [
+                'State/UT Tax',
+                cellVal(p0.sgst, 'tx'),
+                cellVal(c0.sgst, 'tx'),
+                cellVal(p0.sgst, 'intr'),
+                cellVal(c0.sgst, 'intr'),
+                cellVal(p0.sgst, 'fee'),
+                cellVal(c0.sgst, 'fee'),
+              ],
+            ],
+          },
+          layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4 },
+        }
+      );
+
+      if (cashArr.length > 0) {
+        content.push(
+          { pageBreak: 'after', text: '' },
+          { text: '8. Debit entries in electronic cash ledger for TDS/interest payment', style: 'subheader' },
+          {
+            style: 'tableExample',
+            layout: 'noBorders',
+            table: {
+              widths: ['22%', '28%', '24%', '26%'],
+              body: [[
+                { text: 'Debit entry no.', bold: true },
+                c0.debit_id || '-',
+                { text: 'Debit entry date.', bold: true },
+                c0.trandate || '-',
+              ]],
+            },
+          },
+          {
+            style: 'tableExample',
+            table: {
+              widths: ['34%', '22%', '22%', '22%'],
+              body: [
+                [
+                  { text: 'Description', bold: true, fillColor: '#F2F2F2' },
+                  { text: 'Tax Paid in Cash (₹)', bold: true, fillColor: '#F2F2F2' },
+                  { text: 'Interest (₹)', bold: true, fillColor: '#F2F2F2' },
+                  { text: 'Late Fee (₹)', bold: true, fillColor: '#F2F2F2' },
+                ],
+                ['Integrated Tax (₹)', cellVal(c0.igst, 'tx'), cellVal(c0.igst, 'intr'), { text: '-', alignment: 'center' }],
+                ['Central Tax (₹)', cellVal(c0.cgst, 'tx'), cellVal(c0.cgst, 'intr'), cellVal(c0.cgst, 'fee')],
+                ['State/UT Tax (₹)', cellVal(c0.sgst, 'tx'), cellVal(c0.sgst, 'intr'), cellVal(c0.sgst, 'fee')],
+              ],
+            },
+            layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4 },
+          }
+        );
+      }
+    }
+
+    if (isFiled) {
+      content.push(
+        { text: T.LBL_VERIFICATION || 'Verification', bold: true, fontSize: 9.5, margin: [0, 8, 0, 3] },
+        {
+          text:
+            T.LBL_POP_R7_18 ||
+            'I hereby solemnly affirm and declare that the information given herein above is true and correct to the best of my knowledge and belief and nothing has been concealed therefrom.',
+          fontSize: 8.5,
+          lineHeight: 1.25,
+          margin: [0, 0, 0, 10],
+        },
+        {
+          columns: [
+            { text: '' },
+            { text: T.LBL_AUTH_SIG || 'Name of authorised signatory', alignment: 'right', bold: true, fontSize: 8.5 },
+          ],
+        },
+        {
+          columns: [
+            { text: '' },
+            { text: sum.name || '', alignment: 'right', fontSize: 8.5 },
+          ],
+        },
+        {
+          marginTop: 8,
+          columns: [
+            { text: `${T.LBL_DATE || 'Date'}: ${arnDt}`, fontSize: 8.5 },
+            { text: T.LBL_DG_STATUS || 'Designation / Status', alignment: 'right', bold: true, fontSize: 8.5 },
+          ],
+        },
+        {
+          columns: [
+            { text: '' },
+            { text: sum.dg || '', alignment: 'right', fontSize: 8.5 },
+          ],
+        }
+      );
+    }
+
+    return {
+      pageSize: 'A4',
+      pageOrientation: 'portrait',
+      pageMargins: [32, 36, 32, 36],
+      watermark: {
+        text: watermarkText,
+        color: 'black',
+        opacity: 0.25,
+        bold: true,
+        italics: false,
+      },
+      content,
+      styles: {
+        header: { fontSize: 15, bold: true, alignment: 'center', margin: [0, 0, 0, 3] },
+        rule: { fontSize: 10, bold: true, alignment: 'center', margin: [0, 0, 0, 4] },
+        center: { fontSize: 11, bold: true, alignment: 'center', margin: [0, 0, 0, 6] },
+        retprd: { fontSize: 8.5, margin: [270, 2, 0, 6] },
+        subheader: { fontSize: 10, bold: true, margin: [0, 8, 0, 3], fillColor: '#FDE9D9' },
+        tableExample: { fontSize: 8, margin: [0, 2, 0, 8] },
+      },
+    };
+  }
+
   global.GSTPremiumPdf = {
     ensurePdfMakeLoaded,
     renderDocDefToBase64,
@@ -1756,6 +2066,7 @@ Designation / Status: ${desig}`,
     buildCashLedgerStatementPdfDocDef,
     buildCreditLedgerStatementPdfDocDef,
     buildCmp08PdfDocDef,
+    buildGstr7PdfDocDef,
   };
   global.GSTPremiumpdf = global.GSTPremiumPdf;
 })(window);
