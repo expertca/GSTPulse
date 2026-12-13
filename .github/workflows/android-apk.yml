@@ -75,10 +75,10 @@ jobs:
           tag_name: v${{ steps.meta.outputs.version }}
           name: GSTPulse v${{ steps.meta.outputs.version }}
           body: |
-            - In-App PDF Viewer with instant Download (Download/GSTPulse) and Share actions for Returns, PMT-06 Challans, Ledgers & Certificates
-            - Unified sticky Tracker header combining FY, Period, Search, Sort & Type Filters with compact client cards
-            - Flush 3-tab Settings bar (General, Backup, Pro & App) with streamlined appearance controls
-            - Compact table layout for PMT-06 Challan History and cleaner multi-client GST Portal session switching
-            - Official Form GST CMP-08 PDFs, Apr–Mar Ledger Statements, Pro Due Date Alerts & background stale sync
+            - Sticky KPI strip (Clients, Filed, Pending, Overdue) pinned inside the unified Tracker header
+            - Structured Registration & Jurisdiction table on Client Profile with numbered Promoters/Partners, Nature of Business & offline Certificate caching
+            - Clamped Ledger Statement & PMT-06 Challan date ranges to taxpayer registration date
+            - Compact 4-tab Settings (General, Backup, Pro, About) with split-action toggle cards, Active Pro License summary card & resilient Backup Vault Passphrase
+            - Clean Free vs Pro UI: Pro controls appear automatically once Pro is activated
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

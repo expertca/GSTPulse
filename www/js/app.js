@@ -508,7 +508,7 @@
         document.querySelectorAll('[data-set-tab]').forEach((b) => {
           b.classList.toggle('active', b.dataset.setTab === nextTab);
         });
-        ['general', 'backup', 'pro'].forEach((pane) => {
+        ['general', 'backup', 'pro', 'about'].forEach((pane) => {
           const el = document.getElementById(`set-pane-${pane}`);
           if (el) el.classList.toggle('hidden', pane !== nextTab);
         });
@@ -546,7 +546,7 @@
         AppState.settings.dueNotifyEnabled = true;
         await scheduleAllDueNotifications();
         render();
-        GSTUI.toast('Due date notifications enabled.', 'success', 1800);
+        openNotifyConfigSheet();
       };
     }
 
@@ -1534,7 +1534,7 @@
     return new Set(def.map((x) => String(x).toUpperCase()));
   }
 
-  function buildClientReturnsRowsHtml(returns, fy, fyLabel, cachedKeysSet) {
+  function buildClientReturnsRowsHtml(returns, fy, fyLabel, cachedKeysSet, isProActive = false) {
     if (!returns || returns.length === 0) {
       return `<tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:16px">No returns cached for FY ${GSTUI.esc(fyLabel)}. Tap Sync above.</td></tr>`;
     }
@@ -1548,13 +1548,15 @@
           ? GSTPremiumUI.isSupportedPdfReturn(rtype, fy)
           : fyEligible && (rtype === 'GSTR1' || rtype === 'GSTR3B' || rtype === 'CMP08');
         const isOfflineCached = Boolean(
-          fyEligible && cachedKeysSet && cachedKeysSet.has(`${rtype}_${String(r.periodKey || '').toUpperCase()}`)
+          isProActive && fyEligible && cachedKeysSet && cachedKeysSet.has(`${rtype}_${String(r.periodKey || '').toUpperCase()}`)
         );
         const dateCol = isFiled ? (r.dof || '—') : r.dueDate ? `Due ${GSTEngine.formatShortDate(r.dueDate)}` : '—';
 
         let actionHtml = `<span style="color:var(--amber); font-weight:700">${GSTUI.esc(r.status)}</span>`;
         if (isFiled) {
-          if (!fyEligible) {
+          if (!isProActive) {
+            actionHtml = `<span style="color:var(--emerald); font-weight:700">Filed</span>`;
+          } else if (!fyEligible) {
             actionHtml = `
               <div style="display:flex; flex-direction:column; align-items:flex-end; gap:2px">
                 <span style="color:var(--emerald); font-weight:700">Filed</span>
@@ -1596,7 +1598,7 @@
       .join('');
   }
 
-  function buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel, hasCashStmt, hasCreditStmt) {
+  function buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel, hasCashStmt, hasCreditStmt, isProActive) {
     const fyTurnover =
       (authSnap && authSnap.turnoverByFy && authSnap.turnoverByFy[selectedFy]) ||
       (authSnap && authSnap.turnover) ||
@@ -1641,15 +1643,19 @@
       `
       : '';
 
-    // 3. Electronic Cash Ledger (Balance FREE + FY Statement PRO)
+    // 3. Electronic Cash Ledger (Balance FREE + FY Statement shown when Pro active)
     const cashBal = (authSnap && authSnap.cashBalance) || null;
     const cashHtml = `
       <div class="auth-card">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px">
           <span style="font-weight:700; font-size:12.5px">Electronic Cash Ledger</span>
-          <button type="button" class="btn btn-sm" id="cd-cash-stmt-btn" style="height:27px; padding:0 9px; font-size:11px">
-            ${hasCashStmt ? 'View Statement' : 'Statement (PRO)'}
-          </button>
+          ${
+            isProActive
+              ? `<button type="button" class="btn btn-sm" id="cd-cash-stmt-btn" style="height:27px; padding:0 9px; font-size:11px">
+                  ${hasCashStmt ? 'View Statement' : 'Statement'}
+                </button>`
+              : ''
+          }
         </div>
         ${
           cashBal
@@ -1667,15 +1673,19 @@
       </div>
     `;
 
-    // 4. Electronic Credit (ITC) Ledger (Balance FREE + FY Statement PRO)
+    // 4. Electronic Credit (ITC) Ledger (Balance FREE + FY Statement shown when Pro active)
     const itcBal = (authSnap && authSnap.itcBalance) || null;
     const creditHtml = `
       <div class="auth-card">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px">
           <span style="font-weight:700; font-size:12.5px">Electronic Credit (ITC) Ledger</span>
-          <button type="button" class="btn btn-sm" id="cd-credit-stmt-btn" style="height:27px; padding:0 9px; font-size:11px">
-            ${hasCreditStmt ? 'View Statement' : 'Statement (PRO)'}
-          </button>
+          ${
+            isProActive
+              ? `<button type="button" class="btn btn-sm" id="cd-credit-stmt-btn" style="height:27px; padding:0 9px; font-size:11px">
+                  ${hasCreditStmt ? 'View Statement' : 'Statement'}
+                </button>`
+              : ''
+          }
         </div>
         <table class="ledger-table tabular">
           <thead><tr><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th><th>Total</th></tr></thead>
@@ -1692,7 +1702,6 @@
       </div>
     `;
 
-    // 5. Dev Stage: Provisional & Blocked ITC (only when Dev Mode unlocked)
     const devPreview = AppState.settings && AppState.settings.devUnlocked && authSnap && authSnap.devItcPreview;
     const devHtml = devPreview
       ? `
@@ -1703,7 +1712,6 @@
       `
       : '';
 
-    // 6. Liability & Other Ledgers (Coming Soon)
     const comingSoonHtml = `
       <div class="preview-box" style="margin-top:0">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px">
@@ -1836,6 +1844,8 @@
     const fyLabel = `${selectedFy}-${String(Number(selectedFy) + 1).slice(-2)}`;
     const isLoggedThis = AppState.activeSession && AppState.activeSession.gstin === tp.gstin;
     const fyEligible = global.GSTPremiumUI ? GSTPremiumUI.isFyPdfEligible(selectedFy) : Number(selectedFy) >= 2025;
+    const isProActive = Boolean(global.GSTPremiumLicense && GSTPremiumLicense.isFyUnlocked(selectedFy));
+    const isProActive = Boolean(global.GSTPremiumLicense && GSTPremiumLicense.isFyUnlocked(selectedFy));
 
     const fyBtnSpan = document.querySelector('#cd-fy-btn span');
     if (fyBtnSpan) fyBtnSpan.textContent = `FY ${fyLabel}`;
@@ -1845,7 +1855,7 @@
 
     const batchBtn = document.getElementById('cd-batch-pdf-btn');
     if (batchBtn) {
-      batchBtn.classList.toggle('hidden', !fyEligible);
+      batchBtn.classList.toggle('hidden', !(isProActive && fyEligible));
     }
 
     const loginBtn = document.getElementById('cd-portal-login');
@@ -1865,17 +1875,17 @@
 
     const tbody = document.getElementById('cd-returns-tbody');
     if (tbody) {
-      tbody.innerHTML = buildClientReturnsRowsHtml(returns, selectedFy, fyLabel, cachedKeysSet);
+      tbody.innerHTML = buildClientReturnsRowsHtml(returns, selectedFy, fyLabel, cachedKeysSet, isProActive);
     }
 
     const ltBody = document.getElementById('cd-lt-body');
     if (ltBody) {
-      ltBody.innerHTML = buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel, Boolean(cashStmt), Boolean(creditStmt));
+      ltBody.innerHTML = buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel, Boolean(cashStmt), Boolean(creditStmt), isProActive);
     }
 
     const chlnBody = document.getElementById('cd-challans-body');
     if (chlnBody) {
-      chlnBody.innerHTML = GSTPremiumUI.renderChallanCardsHtml(cachedChallans, fyLabel);
+      chlnBody.innerHTML = GSTPremiumUI.renderChallanCardsHtml(cachedChallans, fyLabel, isProActive);
       GSTPremiumUI.bindChallanRowHandlers(tp, selectedFy, chlnBody, ensureClientSessionInteractive);
     }
 
@@ -1995,6 +2005,7 @@
     const cInfo = tp.contacted || null;
     const hasGstnContact = Boolean(cInfo && (cInfo.name || cInfo.mobNum || cInfo.email));
     const cachedCerts = (authSnap && authSnap.certs) || [];
+    const cachedCertPdfs = (authSnap && authSnap.certPdfs) || {};
     const enabledNotifySet = getClientEnabledNotifyReturns(tp);
     const notifyOptions =
       tp.gstType === 'COMPOSITION'
@@ -2124,7 +2135,7 @@
             ${GSTUI.ICONS.refresh} Fetch
           </button>
         </div>
-        <div id="cd-certs-list">${GSTPremiumUI.renderCertificatesRowsHtml(cachedCerts)}</div>
+        <div id="cd-certs-list">${GSTPremiumUI.renderCertificatesRowsHtml(cachedCerts, cachedCertPdfs)}</div>
       </div>
 
       ${
@@ -2160,27 +2171,106 @@
       }
 
       <div class="auth-card">
-        <div class="meta-cell-label" style="margin-bottom:6px">Registration &amp; Jurisdiction</div>
-        ${tp.constitution ? `<div style="font-size:12px; margin-bottom:4px"><strong>Constitution:</strong> ${GSTUI.esc(tp.constitution)}</div>` : ''}
-        ${Array.isArray(tp.nba) && tp.nba.length > 0 ? `<div style="font-size:12px; margin-bottom:4px"><strong>Nature of Business:</strong> ${GSTUI.esc(tp.nba.join(', '))}</div>` : ''}
-        ${Array.isArray(tp.mbr) && tp.mbr.length > 0 ? `<div style="font-size:12px; margin-bottom:4px"><strong>Promoters / Partners:</strong> ${GSTUI.esc(tp.mbr.join(', '))}</div>` : ''}
-        ${
-          tp.adhrVFlag || tp.ekycVFlag
-            ? `<div style="font-size:12px; margin-bottom:4px"><strong>Verification:</strong> Aadhaar ${GSTUI.esc(tp.adhrVFlag || '—')} · e-KYC ${GSTUI.esc(tp.ekycVFlag || '—')}</div>`
-            : ''
-        }
-        ${tp.stj ? `<div style="font-size:12px; margin-bottom:4px"><strong>State Jurisdiction:</strong> ${GSTUI.esc(tp.stj)}</div>` : ''}
-        ${tp.ctj ? `<div style="font-size:12px; margin-bottom:4px"><strong>Central Jurisdiction:</strong> ${GSTUI.esc(tp.ctj)}</div>` : ''}
-        <div style="font-size:12px; color:var(--text-secondary)">
-          <strong>Principal Address:</strong> ${GSTUI.esc(tp.address || 'Refresh profile from GSTN to pull address.')}
-        </div>
+        <div class="meta-cell-label" style="margin-bottom:4px">Registration &amp; Jurisdiction</div>
+        <table class="reg-kv-table">
+          <tbody>
+            ${tp.constitution ? `<tr><th>Constitution</th><td><strong>${GSTUI.esc(tp.constitution)}</strong></td></tr>` : ''}
+            <tr>
+              <th>e-Invoice</th>
+              <td>
+                <span class="type-badge ${tp.einvoice ? 'type-einvoice' : 'type-regular'}" style="font-size:10px">
+                  ${tp.einvoice ? 'Enabled' : 'Not Enabled'}
+                </span>
+              </td>
+            </tr>
+            ${
+              tp.adhrVFlag || tp.ekycVFlag || tp.isFieldVisitConducted
+                ? `<tr>
+                    <th>Verification</th>
+                    <td>
+                      <div style="display:flex; gap:5px; flex-wrap:wrap">
+                        ${tp.adhrVFlag ? `<span class="type-badge ${String(tp.adhrVFlag).toLowerCase() === 'yes' ? 'type-einvoice' : 'type-regular'}" style="font-size:10px">Aadhaar: ${GSTUI.esc(tp.adhrVFlag)}</span>` : ''}
+                        ${tp.ekycVFlag ? `<span class="type-badge ${String(tp.ekycVFlag).toLowerCase() === 'yes' ? 'type-einvoice' : 'type-regular'}" style="font-size:10px">e-KYC: ${GSTUI.esc(tp.ekycVFlag)}</span>` : ''}
+                        ${tp.isFieldVisitConducted ? `<span class="type-badge type-regular" style="font-size:10px">Field Visit: ${GSTUI.esc(tp.isFieldVisitConducted)}</span>` : ''}
+                      </div>
+                    </td>
+                  </tr>`
+                : ''
+            }
+            ${
+              Array.isArray(tp.nba) && tp.nba.length > 0
+                ? `<tr>
+                    <th>Nature of Business</th>
+                    <td>
+                      ${tp.nba
+                        .map(
+                          (item, i) =>
+                            `<div class="reg-list-item"><span class="reg-list-num">${i + 1}.</span><span>${GSTUI.esc(item)}</span></div>`
+                        )
+                        .join('')}
+                    </td>
+                  </tr>`
+                : ''
+            }
+            ${
+              Array.isArray(tp.mbr) && tp.mbr.length > 0
+                ? `<tr>
+                    <th>Promoters / Partners</th>
+                    <td>
+                      ${tp.mbr
+                        .map(
+                          (person, i) =>
+                            `<div class="reg-list-item"><span class="reg-list-num">${i + 1}.</span><span><strong>${GSTUI.esc(person)}</strong></span></div>`
+                        )
+                        .join('')}
+                    </td>
+                  </tr>`
+                : ''
+            }
+            ${
+              tp.stj
+                ? `<tr>
+                    <th>State Jurisdiction</th>
+                    <td>${tp.stj
+                      .split(',')
+                      .map((part) => GSTUI.esc(part.trim()))
+                      .filter(Boolean)
+                      .join('<br/>')}</td>
+                  </tr>`
+                : ''
+            }
+            ${
+              tp.ctj
+                ? `<tr>
+                    <th>Central Jurisdiction</th>
+                    <td>${tp.ctj
+                      .split(',')
+                      .map((part) => GSTUI.esc(part.trim()))
+                      .filter(Boolean)
+                      .join('<br/>')}</td>
+                  </tr>`
+                : ''
+            }
+            <tr>
+              <th>Principal Address</th>
+              <td>
+                <div style="color:var(--text-secondary)">${GSTUI.esc(tp.address || 'Refresh profile from GSTN to pull address.')}</div>
+                ${
+                  tp.address
+                    ? `<button type="button" class="copy-pill" data-action="copy-text" data-value="${GSTUI.esc(tp.address)}" style="margin-top:5px; padding:2px 7px; font-size:10px">Copy Address ${GSTUI.ICONS.copy}</button>`
+                    : ''
+                }
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
 
       <button type="button" class="btn btn-lg btn-danger btn-full" id="cd-delete" style="margin-top:12px">${GSTUI.ICONS.trash} Remove Taxpayer</button>
     `;
 
     // TAB 2: RETURNS & PDFs
-    const retRows = buildClientReturnsRowsHtml(returns, selectedFy, fyLabel, cachedKeysSet);
+    const retRows = buildClientReturnsRowsHtml(returns, selectedFy, fyLabel, cachedKeysSet, isProActive);
     const returnsTabHtml = `
       <div class="section-bar" style="margin-top:2px">
         <button type="button" class="picker-btn compact" id="cd-fy-btn">
@@ -2188,7 +2278,7 @@
           ${GSTUI.ICONS.chevDown}
         </button>
         <div style="display:flex; align-items:center; gap:6px">
-          <button type="button" class="btn btn-sm ${fyEligible ? '' : 'hidden'}" id="cd-batch-pdf-btn" title="Bulk Download / Share PDFs">
+          <button type="button" class="btn btn-sm ${isProActive && fyEligible ? '' : 'hidden'}" id="cd-batch-pdf-btn" title="Bulk Download / Share PDFs">
             ${GSTUI.ICONS.download} Bulk ZIP
           </button>
           <button type="button" class="btn btn-primary btn-sm" id="cd-sync">
@@ -2204,7 +2294,7 @@
     `;
 
     // TAB 3: LEDGER
-    const ltBodyHtml = buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel, Boolean(cashStmt), Boolean(creditStmt));
+    const ltBodyHtml = buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel, Boolean(cashStmt), Boolean(creditStmt), isProActive);
     const ledgerTabHtml = `
       <div class="section-bar" style="margin-top:2px">
         <button type="button" class="picker-btn compact" id="cd-lt-fy-btn">
@@ -2226,7 +2316,7 @@
           </button>
         </div>
       </div>
-      <div id="cd-challans-body">${GSTPremiumUI.renderChallanCardsHtml(cachedChallans, fyLabel)}</div>
+      <div id="cd-challans-body">${GSTPremiumUI.renderChallanCardsHtml(cachedChallans, fyLabel, isProActive)}</div>
     `;
 
     const main = document.getElementById('main-view');
@@ -2279,7 +2369,7 @@
     });
 
     bindClientReturnRowHandlers(tp, returns, selectedFy, prefs);
-    GSTPremiumUI.bindCertificateButtons(tp, cachedCerts);
+    GSTPremiumUI.bindCertificateButtons(tp, cachedCerts, ensureClientSessionInteractive);
     GSTPremiumUI.bindChallanRowHandlers(tp, selectedFy, document.getElementById('cd-challans-body'), ensureClientSessionInteractive);
 
     document.getElementById('cd-refresh-profile').onclick = () =>
@@ -2304,8 +2394,9 @@
           await GSTDB.saveAuthSnapshot(tp.gstin, { certs });
           const listEl = document.getElementById('cd-certs-list');
           if (listEl) {
-            listEl.innerHTML = GSTPremiumUI.renderCertificatesRowsHtml(certs);
-            GSTPremiumUI.bindCertificateButtons(tp, certs);
+            const latestSnap = (await GSTDB.getAuthSnapshot(tp.gstin)) || {};
+            listEl.innerHTML = GSTPremiumUI.renderCertificatesRowsHtml(certs, latestSnap.certPdfs || {});
+            GSTPremiumUI.bindCertificateButtons(tp, certs, ensureClientSessionInteractive);
           }
           GSTUI.toast(`Loaded ${certs.length} certificate record(s).`, 'success');
         } catch (err) {
@@ -3383,6 +3474,23 @@
       AppState.settings.bgSyncHours = hrs;
       render();
       GSTUI.toast(hrs > 0 ? `Background stale sync set to every ${hrs}h.` : 'Background stale sync turned off.', 'info', 1600);
+    } else if (action === 'open-sync-config-sheet') {
+      openSyncConfigSheet();
+    } else if (action === 'open-notify-config-sheet') {
+      openNotifyConfigSheet();
+    } else if (action === 'remove-pro-license-direct') {
+      const lic = GSTPremiumLicense.getStatus();
+      const ok = await GSTUI.confirmDialog({
+        title: 'Remove Pro License?',
+        message: `Remove the Pro license for ${lic.name || 'this device'}? You can re-activate anytime with your key.`,
+        confirmText: 'Remove',
+        danger: true,
+      });
+      if (ok) {
+        await GSTPremiumLicense.removeLicense();
+        render();
+        GSTUI.toast('Pro license removed.', 'info', 2400);
+      }
     } else if (action === 'set-theme-mode') {
       const mode = String(target.dataset.val || 'system');
       await GSTDB.saveSetting('themeMode', mode);
@@ -3510,53 +3618,99 @@
         GSTPremiumLicense.openActivationSheet(AppState.fy, () => render());
       }
     } else if (action === 'configure-vault-pin') {
+      const savedCredClients = AppState.taxpayers.filter((t) => Boolean(t.portalUsername)).length;
       GSTUI.openSheet(
         'Backup Vault Passphrase',
         `
-          <p style="font-size:12.5px; color:var(--text-secondary); margin:0 0 10px; line-height:1.45">
-            Set a passphrase to encrypt your GST portal passwords (AES-256-GCM) inside Phone &amp; JSON backups so they restore automatically after reinstalling GSTPulse.
+          <p style="font-size:12px; color:var(--text-secondary); margin:0 0 10px; line-height:1.45">
+            Encrypts your saved GST portal passwords (AES-256-GCM) inside JSON backups so they restore safely after reinstalling GSTPulse.
+            ${savedCredClients > 0 ? `<br/><strong>${savedCredClients} client(s)</strong> currently have saved portal credentials.` : ''}
           </p>
           <div class="field">
-            <label for="new-vault-pin">Passphrase (min 4 characters)</label>
-            <input type="password" class="input" id="new-vault-pin" placeholder="Enter passphrase" />
+            <label for="new-vault-pin">New Passphrase (min 4 characters)</label>
+            <div class="input-row">
+              <input type="password" class="input" id="new-vault-pin" placeholder="Enter passphrase" autocomplete="new-password" />
+              <button type="button" class="btn btn-sm" id="btn-toggle-vault-pin-vis" aria-label="Show or hide passphrase">${GSTUI.ICONS.eye}</button>
+            </div>
           </div>
-          <div class="settings-stack">
-            <button type="button" class="btn btn-lg btn-primary btn-full" id="btn-save-vault-pin">Save Vault Passphrase</button>
-            ${AppState.settings.vaultPinConfigured ? '<button type="button" class="btn btn-lg btn-danger btn-full" id="btn-clear-vault-pin">Disable Vault Passphrase</button>' : ''}
+          <div class="field">
+            <label for="confirm-vault-pin">Confirm Passphrase</label>
+            <input type="password" class="input" id="confirm-vault-pin" placeholder="Re-enter passphrase" autocomplete="new-password" />
+          </div>
+          <div class="btn-grid">
+            <button type="button" class="btn btn-primary" id="btn-save-vault-pin">${GSTUI.ICONS.lock} Save Passphrase</button>
+            ${
+              AppState.settings.vaultPinConfigured
+                ? '<button type="button" class="btn btn-danger" id="btn-clear-vault-pin">Disable</button>'
+                : '<button type="button" class="btn" id="btn-cancel-vault-pin">Cancel</button>'
+            }
           </div>
         `
       );
+
+      const visBtn = document.getElementById('btn-toggle-vault-pin-vis');
+      if (visBtn) {
+        visBtn.onclick = () => {
+          const p1 = document.getElementById('new-vault-pin');
+          const p2 = document.getElementById('confirm-vault-pin');
+          const nextType = p1.type === 'password' ? 'text' : 'password';
+          p1.type = nextType;
+          p2.type = nextType;
+        };
+      }
+
+      const cancelPinBtn = document.getElementById('btn-cancel-vault-pin');
+      if (cancelPinBtn) cancelPinBtn.onclick = () => GSTUI.closeSheet();
+
       document.getElementById('btn-save-vault-pin').onclick = async () => {
-        const pin = document.getElementById('new-vault-pin').value;
-        if (!pin || pin.length < 4) {
+        const pin = String(document.getElementById('new-vault-pin').value || '').trim();
+        const confirmPin = String(document.getElementById('confirm-vault-pin').value || '').trim();
+        if (pin.length < 4) {
           GSTUI.toast('Passphrase must be at least 4 characters.', 'warning');
           return;
         }
-        await GSTVault.saveVaultPassphrase(pin);
-        await GSTDB.saveSetting('vaultPinConfigured', true);
-        AppState.settings.vaultPinConfigured = true;
-        const vRes = await GSTVault.exportEncryptedVaultBlob(AppState.taxpayers.map((t) => t.gstin));
-        const pwdCount = Number((vRes && vRes.count) || 0);
-        await performPhoneBackup({ silent: true });
-        GSTUI.closeSheet();
-        render();
-        GSTUI.toast(
-          pwdCount > 0
-            ? `Vault Passphrase saved & backed up (${pwdCount} encrypted passwords).`
-            : 'Vault Passphrase saved (0 client passwords in Keystore yet).',
-          'success',
-          3600
-        );
+        if (pin !== confirmPin) {
+          GSTUI.toast('Passphrases do not match.', 'warning');
+          return;
+        }
+        const saveBtn = document.getElementById('btn-save-vault-pin');
+        saveBtn.disabled = true;
+        try {
+          await GSTVault.saveVaultPassphrase(pin);
+          await GSTDB.saveSetting('vaultPinConfigured', true);
+          AppState.settings.vaultPinConfigured = true;
+          const vRes = await GSTVault.exportEncryptedVaultBlob(AppState.taxpayers.map((t) => t.gstin));
+          const pwdCount = Number((vRes && vRes.count) || 0);
+          await performPhoneBackup({ silent: true });
+          GSTUI.closeSheet();
+          render();
+          GSTUI.toast(
+            pwdCount > 0
+              ? `Vault Passphrase saved (${pwdCount} encrypted passwords ready in backups).`
+              : 'Vault Passphrase saved. Saved client passwords will now encrypt in backups.',
+            'success',
+            3600
+          );
+        } catch (err) {
+          GSTUI.toast(err.message || 'Could not save Vault Passphrase.', 'error', 4000);
+        } finally {
+          saveBtn.disabled = false;
+        }
       };
+
       const clrPinBtn = document.getElementById('btn-clear-vault-pin');
       if (clrPinBtn) {
         clrPinBtn.onclick = async () => {
-          await GSTVault.saveVaultPassphrase('');
-          await GSTDB.saveSetting('vaultPinConfigured', false);
-          AppState.settings.vaultPinConfigured = false;
-          GSTUI.closeSheet();
-          render();
-          GSTUI.toast('Backup Vault Passphrase disabled.', 'info');
+          try {
+            await GSTVault.saveVaultPassphrase('');
+            await GSTDB.saveSetting('vaultPinConfigured', false);
+            AppState.settings.vaultPinConfigured = false;
+            GSTUI.closeSheet();
+            render();
+            GSTUI.toast('Backup Vault Passphrase disabled.', 'info');
+          } catch (err) {
+            GSTUI.toast(err.message || 'Failed to disable passphrase.', 'error');
+          }
         };
       }
     } else if (action === 'pick-backup-folder') {
@@ -3708,6 +3862,167 @@
     }
   }
 
+
+
+  function openSyncConfigSheet() {
+    const delayMs = Number((AppState.settings && AppState.settings.batchDelayMs) || 650);
+    const bgSyncHrs = Number((AppState.settings && AppState.settings.bgSyncHours) ?? 24);
+    const autoAdd = Boolean(AppState.settings && AppState.settings.autoSyncOnAdd);
+
+    GSTUI.openSheet(
+      'Sync & Automation Settings',
+      `
+        <p style="font-size:12px; color:var(--text-secondary); margin:0 0 12px; line-height:1.45">
+          Control automatic syncing when adding new clients, background refresh intervals for stale pending clients, and request pacing.
+        </p>
+
+        <div class="field">
+          <label>Auto-Sync on Adding GSTIN</label>
+          <div class="seg-tabs-3" style="grid-template-columns:repeat(2,1fr)">
+            <button type="button" class="seg-tab ${autoAdd ? 'active' : ''}" data-sheet-autoadd="1">Enabled</button>
+            <button type="button" class="seg-tab ${!autoAdd ? 'active' : ''}" data-sheet-autoadd="0">Off</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Background Sync When Stale (Applicable Clients)</label>
+          <div class="seg-tabs-4">
+            ${[
+              [0, 'Off'],
+              [12, '12h'],
+              [24, '24h'],
+              [48, '48h'],
+            ]
+              .map(
+                ([hrs, lbl]) =>
+                  `<button type="button" class="seg-tab ${bgSyncHrs === hrs ? 'active' : ''}" data-sheet-bgsync="${hrs}">${lbl}</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="field" style="margin-bottom:0">
+          <label for="sheet-set-delay">Batch Sync Delay: <strong id="sheet-delay-label" class="tabular">${delayMs} ms</strong></label>
+          <input type="range" class="range-lg" id="sheet-set-delay" min="300" max="2000" step="50" value="${delayMs}" />
+          <div class="preset-row">
+            ${[
+              [400, 'Fast · 400ms'],
+              [650, 'Normal · 650ms'],
+              [1200, 'Safe · 1200ms'],
+            ]
+              .map(
+                ([ms, lbl]) =>
+                  `<button type="button" class="preset-chip ${delayMs === ms ? 'active' : ''}" data-sheet-delay-preset="${ms}">${lbl}</button>`
+              )
+              .join('')}
+          </div>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:6px">Prevents GST portal rate-limiting during bulk refreshes.</div>
+        </div>
+      `
+    );
+
+    document.querySelectorAll('[data-sheet-autoadd]').forEach((btn) => {
+      btn.onclick = async () => {
+        const val = btn.dataset.sheetAutoadd === '1';
+        await GSTDB.saveSetting('autoSyncOnAdd', val);
+        AppState.settings.autoSyncOnAdd = val;
+        document.querySelectorAll('[data-sheet-autoadd]').forEach((b) => b.classList.toggle('active', (b.dataset.sheetAutoadd === '1') === val));
+        render();
+      };
+    });
+
+    document.querySelectorAll('[data-sheet-bgsync]').forEach((btn) => {
+      btn.onclick = async () => {
+        const hrs = Number(btn.dataset.sheetBgsync || 0);
+        await GSTDB.saveSetting('bgSyncHours', hrs);
+        AppState.settings.bgSyncHours = hrs;
+        document.querySelectorAll('[data-sheet-bgsync]').forEach((b) => b.classList.toggle('active', Number(b.dataset.sheetBgsync) === hrs));
+        render();
+      };
+    });
+
+    const slider = document.getElementById('sheet-set-delay');
+    const lbl = document.getElementById('sheet-delay-label');
+    if (slider) {
+      slider.oninput = () => {
+        if (lbl) lbl.textContent = `${slider.value} ms`;
+      };
+      slider.onchange = async () => {
+        const ms = Number(slider.value || 650);
+        await GSTDB.saveSetting('batchDelayMs', ms);
+        AppState.settings.batchDelayMs = ms;
+        document.querySelectorAll('[data-sheet-delay-preset]').forEach((b) => b.classList.toggle('active', Number(b.dataset.sheetDelayPreset) === ms));
+        render();
+      };
+    }
+
+    document.querySelectorAll('[data-sheet-delay-preset]').forEach((btn) => {
+      btn.onclick = async () => {
+        const ms = Number(btn.dataset.sheetDelayPreset || 650);
+        await GSTDB.saveSetting('batchDelayMs', ms);
+        AppState.settings.batchDelayMs = ms;
+        if (slider) slider.value = String(ms);
+        if (lbl) lbl.textContent = `${ms} ms`;
+        document.querySelectorAll('[data-sheet-delay-preset]').forEach((b) => b.classList.toggle('active', Number(b.dataset.sheetDelayPreset) === ms));
+        render();
+      };
+    });
+  }
+
+  function openNotifyConfigSheet() {
+    const notifyEnabled = Boolean(AppState.settings && AppState.settings.dueNotifyEnabled);
+    const notifyTime = String((AppState.settings && AppState.settings.dueNotifyTime) || '09:30');
+
+    GSTUI.openSheet(
+      'Due Date Alerts (Pro)',
+      `
+        <p style="font-size:12px; color:var(--text-secondary); margin:0 0 12px; line-height:1.45">
+          Sends system notifications outside the app <strong>2 days before</strong> the due date and on the <strong>last due date</strong> for unfiled returns enabled inside each client's Profile.
+        </p>
+
+        <div class="field">
+          <label for="sheet-notify-time">Daily Reminder Time</label>
+          <div class="input-row">
+            <input type="time" class="input mono" id="sheet-notify-time" value="${GSTUI.esc(notifyTime)}" />
+            ${['09:00', '09:30', '18:00', '20:00']
+              .map(
+                (t) =>
+                  `<button type="button" class="preset-chip ${notifyTime === t ? 'active' : ''}" data-sheet-notify-preset="${t}">${t}</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <button type="button" class="btn btn-primary btn-full" id="btn-sheet-notify-done">Done</button>
+      `
+    );
+
+    const timeInput = document.getElementById('sheet-notify-time');
+    if (timeInput) {
+      timeInput.onchange = async () => {
+        const val = timeInput.value || '09:30';
+        await GSTDB.saveSetting('dueNotifyTime', val);
+        AppState.settings.dueNotifyTime = val;
+        document.querySelectorAll('[data-sheet-notify-preset]').forEach((b) => b.classList.toggle('active', b.dataset.sheetNotifyPreset === val));
+        if (notifyEnabled) await scheduleAllDueNotifications();
+        render();
+      };
+    }
+
+    document.querySelectorAll('[data-sheet-notify-preset]').forEach((btn) => {
+      btn.onclick = async () => {
+        const val = String(btn.dataset.sheetNotifyPreset || '09:30');
+        await GSTDB.saveSetting('dueNotifyTime', val);
+        AppState.settings.dueNotifyTime = val;
+        if (timeInput) timeInput.value = val;
+        document.querySelectorAll('[data-sheet-notify-preset]').forEach((b) => b.classList.toggle('active', b.dataset.sheetNotifyPreset === val));
+        if (notifyEnabled) await scheduleAllDueNotifications();
+        render();
+      };
+    });
+
+    document.getElementById('btn-sheet-notify-done').onclick = () => GSTUI.closeSheet();
+  }
 
   async function scheduleAllDueNotifications() {
     if (!global.GSTVault || typeof GSTVault.syncDueNotifications !== 'function') return;

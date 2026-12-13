@@ -2780,3 +2780,223 @@ button:disabled {
 .settings-sticky-tabs .client-tabs-3 {
   margin-bottom: 0;
 }
+
+/* ==========================================================================
+   v2.0.5: Sticky KPI Strip, Split-Action Settings Cards, 4-Tab Settings,
+           Active Pro Certificate Card & Client Registration Table
+   ========================================================================== */
+.period-bar .kpi-grid.slim {
+  margin-bottom: 0;
+  margin-top: 1px;
+}
+
+.settings-tabs-4 {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  padding: 4px;
+  border-radius: 12px;
+}
+
+/* Two-Target Split-Action Settings Row */
+.split-toggle-card {
+  display: flex;
+  align-items: stretch;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.split-toggle-card.checked {
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
+}
+
+.split-toggle-main {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  background: transparent;
+}
+
+.split-toggle-main:active {
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.split-toggle-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.split-toggle-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.split-toggle-switch-area {
+  width: 60px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-left: 1px solid var(--border);
+  cursor: pointer;
+}
+
+/* Active Pro License Certificate Card */
+.pro-cert-card {
+  background: linear-gradient(145deg, var(--surface) 0%, var(--emerald-bg) 100%);
+  border: 1.5px solid var(--emerald-border);
+  border-radius: 14px;
+  padding: 12px 13px;
+  margin-bottom: 12px;
+  box-shadow: var(--shadow-xs);
+}
+
+.pro-cert-card.renewal {
+  background: linear-gradient(145deg, var(--surface) 0%, var(--amber-bg) 100%);
+  border-color: var(--amber-border);
+}
+
+.pro-cert-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pro-cert-kicker {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--emerald);
+  text-transform: uppercase;
+}
+
+.pro-cert-card.renewal .pro-cert-kicker {
+  color: var(--amber);
+}
+
+.pro-cert-name {
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--text);
+  margin-top: 2px;
+  line-height: 1.25;
+}
+
+.pro-cert-pill {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 999px;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.pro-cert-pill.ok {
+  background: var(--emerald);
+  color: #ffffff;
+}
+
+.pro-cert-pill.warn {
+  background: var(--amber);
+  color: #ffffff;
+}
+
+.pro-cert-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.pro-cert-table th,
+.pro-cert-table td {
+  padding: 6px 2px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.pro-cert-table tr:last-child th,
+.pro-cert-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.pro-cert-table th {
+  width: 31%;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.pro-cert-table td {
+  color: var(--text);
+}
+
+/* Client Profile Structured Registration & Jurisdiction Table */
+.reg-kv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.reg-kv-table th,
+.reg-kv-table td {
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.reg-kv-table tr:last-child th,
+.reg-kv-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.reg-kv-table th {
+  width: 34%;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  padding-right: 8px;
+}
+
+.reg-kv-table td {
+  color: var(--text);
+  line-height: 1.4;
+}
+
+.reg-list-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 1.5px 0;
+}
+
+.reg-list-num {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  min-width: 15px;
+}

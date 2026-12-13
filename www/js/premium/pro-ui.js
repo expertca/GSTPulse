@@ -290,12 +290,12 @@
 
           <div id="bpdf-progress" class="hidden" style="font-size:12px; font-weight:700; color:var(--primary); margin-bottom:10px"></div>
 
-          <div class="settings-stack">
-            <button type="button" class="btn btn-lg btn-primary btn-full" id="btn-bpdf-zip-share">
-              ${GSTUI.ICONS.upload} Share ZIP (WhatsApp / Email)
+          <div class="btn-grid">
+            <button type="button" class="btn btn-primary" id="btn-bpdf-zip-share">
+              ${GSTUI.ICONS.upload} Share ZIP
             </button>
-            <button type="button" class="btn btn-lg btn-full" id="btn-bpdf-zip-save">
-              ${GSTUI.ICONS.download} Save ZIP to Download/GSTPulse
+            <button type="button" class="btn" id="btn-bpdf-zip-save">
+              ${GSTUI.ICONS.download} Save ZIP
             </button>
           </div>
         `
@@ -400,17 +400,21 @@
   }
 
   // -------------------- CERTIFICATES (FREE — PROFILE TAB) --------------------
-  function renderCertificatesRowsHtml(certs) {
+  function renderCertificatesRowsHtml(certs, cachedPdfsMap = {}) {
     if (!Array.isArray(certs) || certs.length === 0) {
       return `<div style="font-size:12px; color:var(--text-muted); padding:6px 0">Tap <strong>Fetch</strong> to load Registration &amp; Tax Certificates.</div>`;
     }
     return certs
       .map((c, idx) => {
         const hasDoc = c && c.docid !== null && c.docid !== undefined && c.applnId !== null && c.applnId !== undefined;
+        const isCached = hasDoc && Boolean(cachedPdfsMap && cachedPdfsMap[String(c.docid)]);
         return `
           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 0; border-top:1px solid var(--border)">
             <div style="min-width:0">
-              <div style="font-size:12.5px; font-weight:700; color:var(--text)">${GSTUI.esc(c.frmno || 'Certificate')}</div>
+              <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap">
+                <span style="font-size:12.5px; font-weight:700; color:var(--text)">${GSTUI.esc(c.frmno || 'Certificate')}</span>
+                ${isCached ? '<span class="type-badge type-einvoice" style="font-size:8.5px; padding:1px 4px">Offline</span>' : ''}
+              </div>
               <div style="font-size:11px; color:var(--text-secondary)">${GSTUI.esc(c.frmdc || '')}${c.isdt ? ` · Issued ${GSTUI.esc(c.isdt)}` : ''}</div>
             </div>
             ${
@@ -427,16 +431,38 @@
       .join('');
   }
 
-  function bindCertificateButtons(tp, certs) {
+  function bindCertificateButtons(tp, certs, ensureSessionFn) {
     document.querySelectorAll('[data-cert-idx]').forEach((btn) => {
       btn.onclick = async () => {
         const item = certs[Number(btn.dataset.certIdx)];
         if (!item || !item.docid || !item.applnId) return;
         const share = btn.dataset.share === '1';
+        const docKey = String(item.docid);
         btn.disabled = true;
         try {
-          GSTUI.toast(`Loading ${item.frmno || 'Certificate'} PDF...`, 'info', 1600);
-          const b64 = await GSTPremiumApi.fetchCertificatePdfBase64(item.docid, item.applnId, getSettings());
+          const snap = (await GSTDB.getAuthSnapshot(tp.gstin)) || {};
+          const cachedPdfs = Object.assign({}, snap.certPdfs || {});
+          let b64 = cachedPdfs[docKey] || '';
+
+          if (!b64) {
+            if (typeof ensureSessionFn === 'function') {
+              const valid = await ensureSessionFn(tp);
+              if (!valid) {
+                btn.disabled = false;
+                return;
+              }
+            }
+            GSTUI.toast(`Downloading ${item.frmno || 'Certificate'} PDF...`, 'info', 1600);
+            b64 = await GSTPremiumApi.fetchCertificatePdfBase64(item.docid, item.applnId, getSettings());
+            cachedPdfs[docKey] = b64;
+            await GSTDB.saveAuthSnapshot(tp.gstin, { certPdfs: cachedPdfs });
+            const listEl = document.getElementById('cd-certs-list');
+            if (listEl) {
+              listEl.innerHTML = renderCertificatesRowsHtml(certs, cachedPdfs);
+              bindCertificateButtons(tp, certs, ensureSessionFn);
+            }
+          }
+
           const safeFrm = String(item.frmno || 'Cert').replace(/[^a-zA-Z0-9_-]/g, '_');
           const fileName = `${safeFrm}_${tp.gstin}_${item.docid}.pdf`;
           await dispatchBase64File({
@@ -449,7 +475,7 @@
           });
           if (share) GSTUI.toast(`Sharing ${fileName}...`, 'success');
         } catch (err) {
-          GSTUI.toast(err.message || 'Certificate download failed. Ensure portal session is active.', 'error', 4000);
+          GSTUI.toast(err.message || 'Certificate download failed. Please sign in to GST Portal and retry.', 'error', 4000);
         } finally {
           btn.disabled = false;
         }
@@ -506,8 +532,8 @@
         GSTUI.toast(`Fetching ${isCash ? 'Cash' : 'Credit (ITC)'} statement for FY ${fyLabel}...`, 'info', 1800);
         try {
           stmt = isCash
-            ? await GSTPremiumApi.fetchCashLedgerStatement(fy, getSettings())
-            : await GSTPremiumApi.fetchCreditLedgerStatement(fy, getSettings());
+            ? await GSTPremiumApi.fetchCashLedgerStatement(fy, getSettings(), null, tp.activeFrom || '')
+            : await GSTPremiumApi.fetchCreditLedgerStatement(fy, getSettings(), null, tp.activeFrom || '');
           await GSTDB.saveLedgerStatement(tp.gstin, fy, ledgerType, stmt);
           if (typeof onCacheUpdated === 'function') onCacheUpdated();
         } catch (err) {
@@ -557,8 +583,8 @@
           </div>
 
           <div class="btn-grid">
-            <button type="button" class="btn btn-lg btn-primary" id="btn-led-stmt-pdf">${GSTUI.ICONS.download} Open PDF</button>
-            <button type="button" class="btn btn-lg" id="btn-led-stmt-share">${GSTUI.ICONS.upload} Share PDF</button>
+            <button type="button" class="btn btn-primary" id="btn-led-stmt-pdf">${GSTUI.ICONS.download} Open PDF</button>
+            <button type="button" class="btn" id="btn-led-stmt-share">${GSTUI.ICONS.upload} Share PDF</button>
           </div>
         `
       );
@@ -569,8 +595,8 @@
         try {
           GSTUI.toast('Refreshing statement...', 'info', 1400);
           const fresh = isCash
-            ? await GSTPremiumApi.fetchCashLedgerStatement(fy, getSettings())
-            : await GSTPremiumApi.fetchCreditLedgerStatement(fy, getSettings());
+            ? await GSTPremiumApi.fetchCashLedgerStatement(fy, getSettings(), null, tp.activeFrom || '')
+            : await GSTPremiumApi.fetchCreditLedgerStatement(fy, getSettings(), null, tp.activeFrom || '');
           await GSTDB.saveLedgerStatement(tp.gstin, fy, ledgerType, fresh);
           if (typeof onCacheUpdated === 'function') onCacheUpdated();
           GSTUI.closeSheet();
@@ -607,7 +633,7 @@
   }
 
   // -------------------- SMART CHALLAN TABLE & RECEIPT PDF --------------------
-  function renderChallanCardsHtml(list, fyLabel) {
+  function renderChallanCardsHtml(list, fyLabel, isProActive = false) {
     if (!Array.isArray(list) || list.length === 0) {
       return `<div style="padding:12px; text-align:center; font-size:12px; color:var(--text-muted)">No challans cached for FY ${GSTUI.esc(fyLabel)}. Tap <strong>Sync FY</strong> above.</div>`;
     }
@@ -618,7 +644,7 @@
             <th>CPIN</th>
             <th>Date / Mode</th>
             <th style="text-align:right">Amount</th>
-            <th style="text-align:right">Receipt</th>
+            ${isProActive ? '<th style="text-align:right">Receipt</th>' : ''}
           </tr>
         </thead>
         <tbody>
@@ -630,19 +656,23 @@
                 <tr>
                   <td>
                     <div class="mono" style="font-weight:700; font-size:11px; color:var(--text)">${GSTUI.esc(c.cpin)}</div>
-                    ${c.receiptData ? '<span class="type-badge type-einvoice" style="font-size:8.5px; padding:1px 4px">Offline</span>' : ''}
+                    ${isProActive && c.receiptData ? '<span class="type-badge type-einvoice" style="font-size:8.5px; padding:1px 4px">Offline</span>' : ''}
                   </td>
                   <td>
                     <div>${GSTUI.esc(dtStr)}</div>
                     <div style="font-size:10px; color:var(--text-muted)">${GSTUI.esc(modeStr)} · ${GSTUI.esc(c.status === 'S' ? 'Paid' : c.status || 'Paid')}</div>
                   </td>
                   <td style="text-align:right; font-weight:800; color:var(--primary)">${GSTUI.formatINR(c.total_amt || 0)}</td>
-                  <td style="text-align:right">
-                    <div style="display:inline-flex; align-items:center; gap:4px">
-                      <button type="button" class="copy-pill" data-chln-pdf="${GSTUI.esc(c.cpin)}" data-share="0" style="padding:2px 6px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">PDF</button>
-                      <button type="button" class="copy-pill" data-chln-pdf="${GSTUI.esc(c.cpin)}" data-share="1" style="padding:2px 6px; font-size:10px">${GSTUI.ICONS.upload}</button>
-                    </div>
-                  </td>
+                  ${
+                    isProActive
+                      ? `<td style="text-align:right">
+                          <div style="display:inline-flex; align-items:center; gap:4px">
+                            <button type="button" class="copy-pill" data-chln-pdf="${GSTUI.esc(c.cpin)}" data-share="0" style="padding:2px 6px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">PDF</button>
+                            <button type="button" class="copy-pill" data-chln-pdf="${GSTUI.esc(c.cpin)}" data-share="1" style="padding:2px 6px; font-size:10px">${GSTUI.ICONS.upload}</button>
+                          </div>
+                        </td>`
+                      : ''
+                  }
                 </tr>
               `;
             })
@@ -704,10 +734,12 @@
     const valid = await ensureSessionFn(tp);
     if (!valid) return;
 
+    const isProActive = Boolean(global.GSTPremiumLicense && GSTPremiumLicense.isFyUnlocked(fy));
     containerEl.innerHTML = `<div style="padding:14px; text-align:center; font-size:12px; color:var(--text-muted)">Smart syncing PMT-06 challans across quarters for FY ${GSTUI.esc(fyLabel)}...</div>`;
     try {
-      const list = await GSTPremiumApi.fetchSmartChallanHistory(tp.gstin, fy, getSettings(), options);
-      containerEl.innerHTML = renderChallanCardsHtml(list, fyLabel);
+      const fetchOpts = Object.assign({ activeFrom: tp.activeFrom || '' }, options);
+      const list = await GSTPremiumApi.fetchSmartChallanHistory(tp.gstin, fy, getSettings(), fetchOpts);
+      containerEl.innerHTML = renderChallanCardsHtml(list, fyLabel, isProActive);
       bindChallanRowHandlers(tp, fy, containerEl, ensureSessionFn);
       GSTUI.toast(`Loaded ${list.length} challan(s) for FY ${fyLabel}.`, 'success');
     } catch (err) {
@@ -716,27 +748,28 @@
   }
 
   function openCustomChallanRangeSheet(tp, fy, containerEl, ensureSessionFn) {
-    const { fyStart, effectiveEnd } = GSTPremiumApi.getFyDateBounds(fy);
+    const { fyStart, effectiveEnd } = GSTPremiumApi.getFyDateBounds(fy, tp.activeFrom || '');
     const toIso = (d) =>
       `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const minAttr = tp.activeFrom ? `min="${GSTUI.esc(tp.activeFrom)}"` : '';
 
     GSTUI.openSheet(
       'Custom Challan Date Range',
       `
         <p style="font-size:12px; color:var(--text-secondary); margin:0 0 10px">
-          Select any date range. Ranges longer than 90 days are automatically split into safe windows so GSTN never blocks the search.
+          Select any date range${tp.activeFrom ? ` on or after registration (${GSTEngine.formatShortDate(tp.activeFrom)})` : ''}. Ranges longer than 90 days are automatically split into safe windows.
         </p>
         <div class="btn-grid">
           <div class="field">
             <label for="chln-from-dt">From Date</label>
-            <input type="date" class="input" id="chln-from-dt" value="${toIso(fyStart)}" />
+            <input type="date" class="input" id="chln-from-dt" ${minAttr} value="${toIso(fyStart)}" />
           </div>
           <div class="field">
             <label for="chln-to-dt">To Date</label>
-            <input type="date" class="input" id="chln-to-dt" value="${toIso(effectiveEnd < fyStart ? fyStart : effectiveEnd)}" />
+            <input type="date" class="input" id="chln-to-dt" ${minAttr} value="${toIso(effectiveEnd < fyStart ? fyStart : effectiveEnd)}" />
           </div>
         </div>
-        <button type="button" class="btn btn-lg btn-primary btn-full" id="btn-run-custom-chln" style="margin-top:8px">
+        <button type="button" class="btn btn-primary btn-full" id="btn-run-custom-chln" style="margin-top:8px">
           ${GSTUI.ICONS.refresh} Fetch Challans in Range
         </button>
       `
@@ -747,6 +780,10 @@
       const tVal = document.getElementById('chln-to-dt').value;
       if (!fVal || !tVal) {
         GSTUI.toast('Select both From and To dates.', 'warning');
+        return;
+      }
+      if (tp.activeFrom && fVal < tp.activeFrom) {
+        GSTUI.toast(`From Date cannot be before registration date (${GSTEngine.formatShortDate(tp.activeFrom)}).`, 'warning');
         return;
       }
       const start = new Date(`${fVal}T00:00:00`);

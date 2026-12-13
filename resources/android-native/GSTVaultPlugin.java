@@ -126,6 +126,16 @@ public class GSTVaultPlugin extends Plugin {
         return keyGenerator.generateKey();
     }
 
+    private void resetSecretKey() {
+        try {
+            KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+            keyStore.load(null);
+            if (keyStore.containsAlias(KEYSTORE_ALIAS)) {
+                keyStore.deleteEntry(KEYSTORE_ALIAS);
+            }
+        } catch (Exception ignored) {}
+    }
+
     @PluginMethod
     public void saveSecret(PluginCall call) {
         String key = call.getString("key");
@@ -134,18 +144,35 @@ public class GSTVaultPlugin extends Plugin {
             call.reject("Missing key or value");
             return;
         }
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Context unavailable");
+            return;
+        }
         try {
-            SecretKey secretKey = getOrCreateSecretKey();
-            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey);
-            byte[] iv = cipher.getIV();
-            byte[] encrypted = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
+            byte[] encrypted;
+            byte[] iv;
+            try {
+                SecretKey secretKey = getOrCreateSecretKey();
+                Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+                cipher.init(Cipher.ENCRYPT_MODE, secretKey);
+                iv = cipher.getIV();
+                encrypted = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
+            } catch (Exception firstErr) {
+                // Regenerate invalidated Keystore key and retry once
+                resetSecretKey();
+                SecretKey freshKey = getOrCreateSecretKey();
+                Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+                cipher.init(Cipher.ENCRYPT_MODE, freshKey);
+                iv = cipher.getIV();
+                encrypted = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
+            }
 
             String payload = Base64.encodeToString(iv, Base64.NO_WRAP)
                 + ":"
                 + Base64.encodeToString(encrypted, Base64.NO_WRAP);
 
-            SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             prefs.edit().putString(key, payload).apply();
 
             JSObject ret = new JSObject();

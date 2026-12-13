@@ -48,9 +48,18 @@
     return `${dd}/${mm}/${yyyy}`;
   }
 
-  function getFyDateBounds(fy) {
+  function parseActiveFromDate(activeFromIso) {
+    const m = String(activeFromIso || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return null;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  function getFyDateBounds(fy, activeFromIso = '') {
     const fyNum = parseInt(String(fy), 10);
-    const fyStart = new Date(fyNum, 3, 1); // 01 Apr
+    const rawStart = new Date(fyNum, 3, 1); // 01 Apr
+    const regDate = parseActiveFromDate(activeFromIso);
+    const fyStart = regDate && regDate > rawStart ? regDate : rawStart;
     const fyEnd = new Date(fyNum + 1, 2, 31); // 31 Mar
     const today = new Date();
     const effectiveEnd = fyEnd > today ? today : fyEnd;
@@ -283,9 +292,11 @@
     return false;
   }
 
-  function buildFyLedgerWindows(fy) {
+  function buildFyLedgerWindows(fy, activeFromIso = '') {
     const fyNum = parseInt(String(fy), 10);
-    const fyStart = new Date(fyNum, 3, 1); // 01 Apr YYYY
+    const rawStart = new Date(fyNum, 3, 1); // 01 Apr YYYY
+    const regDate = parseActiveFromDate(activeFromIso);
+    const fyStart = regDate && regDate > rawStart ? regDate : rawStart;
     const extendedEnd = new Date(fyNum + 1, 3, 30); // 30 Apr (YYYY+1) captures March filings made in April
     const today = new Date();
     const effectiveEnd = extendedEnd > today ? today : extendedEnd;
@@ -295,9 +306,14 @@
     if (effectiveEnd <= mar31) {
       return [{ fdate: formatDDMMYYYY(fyStart), tdate: formatDDMMYYYY(effectiveEnd) }];
     }
+    const apr1Next = new Date(fyNum + 1, 3, 1);
+    const secondStart = fyStart > apr1Next ? fyStart : apr1Next;
+    if (fyStart > mar31) {
+      return [{ fdate: formatDDMMYYYY(secondStart), tdate: formatDDMMYYYY(effectiveEnd) }];
+    }
     return [
       { fdate: formatDDMMYYYY(fyStart), tdate: formatDDMMYYYY(mar31) },
-      { fdate: formatDDMMYYYY(new Date(fyNum + 1, 3, 1)), tdate: formatDDMMYYYY(effectiveEnd) },
+      { fdate: formatDDMMYYYY(secondStart), tdate: formatDDMMYYYY(effectiveEnd) },
     ];
   }
 
@@ -315,7 +331,7 @@
     return filtered;
   }
 
-  async function fetchCashLedgerStatement(fy, settings, customRange) {
+  async function fetchCashLedgerStatement(fy, settings, customRange, activeFromIso = '') {
     const fyNum = parseInt(String(fy), 10);
     const fyLabel = `${fyNum}-${String(fyNum + 1).slice(-2)}`;
 
@@ -332,7 +348,7 @@
       return res.data;
     }
 
-    const windows = buildFyLedgerWindows(fyNum);
+    const windows = buildFyLedgerWindows(fyNum, activeFromIso);
     if (windows.length === 0) {
       return { fr_dt: `Apr ${fyNum}`, to_dt: `Mar ${fyNum + 1}`, fyLabel, tr: [] };
     }
@@ -352,7 +368,7 @@
     }
 
     return {
-      fr_dt: `Apr ${fyNum}`,
+      fr_dt: windows[0].fdate,
       to_dt: `Mar ${fyNum + 1}`,
       fyLabel,
       tr: filterLedgerRowsByFyPeriod(combinedRows, fyNum),
@@ -372,7 +388,7 @@
     return res.data;
   }
 
-  async function fetchCreditLedgerStatement(fy, settings, customRange) {
+  async function fetchCreditLedgerStatement(fy, settings, customRange, activeFromIso = '') {
     const fyNum = parseInt(String(fy), 10);
     const fyLabel = `${fyNum}-${String(fyNum + 1).slice(-2)}`;
 
@@ -389,7 +405,7 @@
       return res.data;
     }
 
-    const windows = buildFyLedgerWindows(fyNum);
+    const windows = buildFyLedgerWindows(fyNum, activeFromIso);
     if (windows.length === 0) {
       return { fr_dt: `Apr ${fyNum}`, to_dt: `Mar ${fyNum + 1}`, fyLabel, tr: [] };
     }
@@ -409,7 +425,7 @@
     }
 
     return {
-      fr_dt: `Apr ${fyNum}`,
+      fr_dt: windows[0].fdate,
       to_dt: `Mar ${fyNum + 1}`,
       fyLabel,
       tr: filterLedgerRowsByFyPeriod(combinedRows, fyNum),
@@ -440,9 +456,10 @@
   }
 
   // -------------------- SMART FY QUARTER-CHUNKED CHALLAN SYNC --------------------
-  function buildQuarterWindowsForFy(fy) {
+  function buildQuarterWindowsForFy(fy, activeFromIso = '') {
     const fyNum = parseInt(String(fy), 10);
     const today = new Date();
+    const regDate = parseActiveFromDate(activeFromIso);
     const rawQuarters = [
       { key: 'Q1', start: new Date(fyNum, 3, 1), end: new Date(fyNum, 5, 30) },
       { key: 'Q2', start: new Date(fyNum, 6, 1), end: new Date(fyNum, 8, 30) },
@@ -453,11 +470,14 @@
     const windows = [];
     for (const q of rawQuarters) {
       if (q.start > today) continue;
+      if (regDate && q.end < regDate) continue;
+      const clampedStart = regDate && regDate > q.start ? regDate : q.start;
       const clampedEnd = q.end > today ? today : q.end;
+      if (clampedEnd < clampedStart) continue;
       const isCompleted = q.end < today;
       windows.push({
         key: q.key,
-        fm: formatDDMMYYYY(q.start),
+        fm: formatDDMMYYYY(clampedStart),
         to: formatDDMMYYYY(clampedEnd),
         isCompleted,
       });
@@ -508,7 +528,7 @@
       return GSTDB.getChallansForFY(gstin, fyStr);
     }
 
-    const qWindows = buildQuarterWindowsForFy(fyStr);
+    const qWindows = buildQuarterWindowsForFy(fyStr, options.activeFrom || '');
     const nextSyncedQuarters = Object.assign({}, syncedMap);
 
     for (const w of qWindows) {
