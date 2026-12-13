@@ -1983,6 +1983,7 @@
     const isLoggedThis = AppState.activeSession && AppState.activeSession.gstin === tp.gstin;
     const fyLabel = `${selectedFy}-${String(Number(selectedFy) + 1).slice(-2)}`;
     const fyEligible = global.GSTPremiumUI ? GSTPremiumUI.isFyPdfEligible(selectedFy) : Number(selectedFy) >= 2025;
+    const isProActive = Boolean(global.GSTPremiumLicense && GSTPremiumLicense.isFyUnlocked(selectedFy));
 
     const defP = tp.gstType === 'COMPOSITION' ? 'C' : 'M';
     const prefStripHtml =
