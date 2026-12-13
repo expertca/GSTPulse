@@ -353,6 +353,27 @@ public class GSTVaultPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void clearAuthTokenCookie(PluginCall call) {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            String expired = "AuthToken=; Path=/; Domain=.gst.gov.in; Max-Age=0; Secure";
+            cm.setCookie("https://services.gst.gov.in", expired);
+            cm.setCookie("https://return.gst.gov.in", expired);
+            cm.setCookie("https://payment.gst.gov.in", expired);
+            cm.setCookie("https://www.gst.gov.in", expired);
+            cm.flush();
+            JSObject ret = new JSObject();
+            ret.put("cleared", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("cleared", false);
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
     public void openPortalWebView(PluginCall call) {
         String url = call.getString("url", "https://www.gst.gov.in/");
         String titleText = call.getString("title", "GST Portal");

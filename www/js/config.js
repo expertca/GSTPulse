@@ -93,8 +93,8 @@
     lastAutoBackupAt: 0,
     phoneBackupFolderName: '',
     themeMode: 'system',
-    cardDensity: 'comfortable',
-    autoHideFilters: true,
+    cardDensity: 'compact',
+    autoHideFilters: false,
     vaultPinConfigured: false,
     dueNotifyEnabled: false,
     dueNotifyTime: '09:30',
@@ -104,7 +104,7 @@
   };
 
   global.GSTConfig = {
-    APP_VERSION: '2.0.3',
+    APP_VERSION: '2.0.4',
     GITHUB_REPO: 'expertca/GSTPulse',
     ENDPOINTS: {
       WWW_BASE: 'https://www.gst.gov.in',

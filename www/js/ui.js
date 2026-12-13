@@ -323,11 +323,8 @@
                 .join('');
 
               const displayTitle = tp.alias || tp.tradeName;
-              const isSpacious = !settings || settings.cardDensity !== 'compact';
-              const subName =
-                isSpacious && tp.alias && tp.tradeName && tp.alias !== tp.tradeName
-                  ? `<div class="card-sub">${esc(tp.tradeName)}</div>`
-                  : '';
+              const isSpacious = false;
+              const subName = '';
 
               return `
                 <article class="card ${isSel ? 'selected' : ''} ${isCancelled ? 'inactive-card' : ''}" data-action="open-client" data-gstin="${esc(tp.gstin)}">
@@ -367,10 +364,6 @@
             })
             .join('');
 
-    const isSpaciousList = !settings || settings.cardDensity !== 'compact';
-    const allowAutoHide = Boolean(settings && settings.autoHideFilters === true);
-    const isTucked = Boolean(allowAutoHide && trackerControlsTucked && !search && !selectMode);
-    const pinClass = !allowAutoHide ? 'pinned' : '';
     const sortMeta =
       activeSort === 'urgent'
         ? { label: 'Urgent', cls: 'urgent' }
@@ -380,17 +373,41 @@
 
     return `
       <div class="period-bar">
-        <button type="button" class="picker-btn" data-action="pick-fy">
-          <span>FY ${esc(fyLabel)}</span>
-          ${ICONS.chevDown}
-        </button>
-        <div class="period-nav-group">
-          <button type="button" class="step-btn" id="btn-prev-month" aria-label="Previous period">${ICONS.chevLeft}</button>
-          <button type="button" class="picker-btn grow" data-action="pick-month">
-            <span>${esc(mMeta.name)} ${mYear} (${esc(mMeta.quarter)})</span>
+        <div class="period-bar-top-row">
+          <button type="button" class="picker-btn" data-action="pick-fy">
+            <span>FY ${esc(fyLabel)}</span>
             ${ICONS.chevDown}
           </button>
-          <button type="button" class="step-btn" id="btn-next-month" aria-label="Next period">${ICONS.chevRight}</button>
+          <div class="period-nav-group">
+            <button type="button" class="step-btn" id="btn-prev-month" aria-label="Previous period">${ICONS.chevLeft}</button>
+            <button type="button" class="picker-btn grow" data-action="pick-month">
+              <span>${esc(mMeta.name)} ${mYear} (${esc(mMeta.quarter)})</span>
+              ${ICONS.chevDown}
+            </button>
+            <button type="button" class="step-btn" id="btn-next-month" aria-label="Next period">${ICONS.chevRight}</button>
+          </div>
+        </div>
+
+        <div class="tracker-search-row">
+          <div class="search-box">
+            ${ICONS.search}
+            <input type="search" class="search-input" id="tracker-search" placeholder="Search name or GSTIN..." value="${esc(search)}" />
+            ${search ? `<button type="button" class="search-clear" data-action="clear-tracker-search">${ICONS.close}</button>` : ''}
+          </div>
+          <button type="button" class="sort-pill-btn ${sortMeta.cls}" data-action="cycle-tracker-sort" title="Change sort order">
+            ${ICONS.sort} ${sortMeta.label}
+          </button>
+        </div>
+
+        <div class="chip-row">
+          ${[
+            ['ALL', 'All Types'],
+            ['REGULAR', 'Regular'],
+            ['COMPOSITION', 'Composition'],
+            ['TDS', 'TDS (GSTR-7)'],
+          ]
+            .map(([val, lbl]) => `<button type="button" class="chip ${typeFilter === val ? 'active' : ''}" data-action="set-type-filter" data-val="${val}">${lbl}</button>`)
+            .join('')}
         </div>
       </div>
 
@@ -415,31 +432,7 @@
           </button>
         </div>
 
-        <div class="tracker-controls-collapse ${pinClass} ${isTucked ? 'tucked' : ''}" id="tracker-controls-collapse">
-          <div class="tracker-search-row">
-            <div class="search-box">
-              ${ICONS.search}
-              <input type="search" class="search-input" id="tracker-search" placeholder="Search name or GSTIN..." value="${esc(search)}" />
-              ${search ? `<button type="button" class="search-clear" data-action="clear-tracker-search">${ICONS.close}</button>` : ''}
-            </div>
-            <button type="button" class="sort-pill-btn ${sortMeta.cls}" data-action="cycle-tracker-sort" title="Change sort order">
-              ${ICONS.sort} ${sortMeta.label}
-            </button>
-          </div>
-
-          <div class="chip-row">
-            ${[
-              ['ALL', 'All Types'],
-              ['REGULAR', 'Regular'],
-              ['COMPOSITION', 'Composition'],
-              ['TDS', 'TDS (GSTR-7)'],
-            ]
-              .map(([val, lbl]) => `<button type="button" class="chip ${typeFilter === val ? 'active' : ''}" data-action="set-type-filter" data-val="${val}">${lbl}</button>`)
-              .join('')}
-          </div>
-        </div>
-
-        <div class="card-list ${isSpaciousList ? 'spacious' : ''}">${cardsHtml}</div>
+        <div class="card-list">${cardsHtml}</div>
       </div>
     `;
   }
@@ -705,10 +698,10 @@
 
       <section class="settings-group">
         <h3 class="settings-title">
-          <span>Appearance &amp; Layout</span>
+          <span>Appearance</span>
         </h3>
 
-        <div class="field">
+        <div class="field" style="margin-bottom:0">
           <label>App Theme</label>
           <div class="seg-tabs-3">
             ${[
@@ -722,26 +715,6 @@
               )
               .join('')}
           </div>
-        </div>
-
-        <div class="settings-stack">
-          <label class="toggle-card ${settings.cardDensity !== 'compact' ? 'checked' : ''}" id="card-density-toggle" for="set-card-spacious">
-            <div>
-              <div class="toggle-card-title">Client Card Breathing Room</div>
-              <div class="toggle-card-sub">Extra padding, larger title &amp; trade name subtitle on Tracker cards</div>
-            </div>
-            <input type="checkbox" class="switch-input" id="set-card-spacious" ${settings.cardDensity !== 'compact' ? 'checked' : ''} />
-            <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
-          </label>
-
-          <label class="toggle-card ${settings.autoHideFilters !== false ? 'checked' : ''}" id="card-autohide-toggle" for="set-autohide-filters">
-            <div>
-              <div class="toggle-card-title">Auto-Hide Search &amp; Filters on Scroll</div>
-              <div class="toggle-card-sub">Tuck search &amp; type chips when scrolling down to show more clients</div>
-            </div>
-            <input type="checkbox" class="switch-input" id="set-autohide-filters" ${settings.autoHideFilters !== false ? 'checked' : ''} />
-            <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
-          </label>
         </div>
       </section>
 
@@ -1010,13 +983,15 @@
     `;
 
     return `
-      <div class="view-container">
-        <div class="client-tabs-3" style="position:sticky; top:calc(var(--safe-top) + 57px); z-index:20; background:var(--surface-subtle)">
+      <div class="settings-sticky-tabs">
+        <div class="client-tabs-3">
           <button type="button" class="client-tab-btn ${settingsTab === 'general' ? 'active' : ''}" data-set-tab="general">General</button>
           <button type="button" class="client-tab-btn ${settingsTab === 'backup' ? 'active' : ''}" data-set-tab="backup">Backup</button>
           <button type="button" class="client-tab-btn ${settingsTab === 'pro' ? 'active' : ''}" data-set-tab="pro">Pro &amp; App</button>
         </div>
+      </div>
 
+      <div class="view-container">
         <div id="set-pane-general" class="${settingsTab === 'general' ? '' : 'hidden'}">${generalTabHtml}</div>
         <div id="set-pane-backup" class="${settingsTab === 'backup' ? '' : 'hidden'}">${backupTabHtml}</div>
         <div id="set-pane-pro" class="${settingsTab === 'pro' ? '' : 'hidden'}">${proAppTabHtml}</div>

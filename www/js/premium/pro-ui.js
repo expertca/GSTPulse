@@ -2,7 +2,7 @@
   'use strict';
 
   const SUPPORTED_PDF_RETURNS = new Set(['GSTR1', 'GSTR3B', 'CMP08']);
-  const MIN_PDF_FY = 2025; // FY 2025-26 onward supports detailed view & PDF; older FYs are Status Only
+  const MIN_PDF_FY = 2025; // FY 2025-26 onward supports PDF; older FYs are Status Only
 
   function isFyPdfEligible(fy) {
     const fyNum = parseInt(String(fy || '0'), 10);
@@ -22,8 +22,70 @@
     return (global.Capacitor && global.Capacitor.Plugins && global.Capacitor.Plugins.GSTPremium) || null;
   }
 
+  function openBrowserPdfModal({ base64, fileName, title }) {
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
+
+    GSTUI.openSheet(
+      title || fileName,
+      `
+        <div class="btn-grid" style="margin-bottom:10px">
+          <button type="button" class="btn btn-primary btn-sm" id="web-pdf-dl-btn">${GSTUI.ICONS.download} Download PDF</button>
+          <button type="button" class="btn btn-sm" id="web-pdf-share-btn">${GSTUI.ICONS.upload} Share</button>
+        </div>
+        <div style="border:1px solid var(--border); border-radius:10px; overflow:hidden; height:62vh; background:#cbd5e1">
+          <iframe src="${url}" title="${GSTUI.esc(fileName)}" style="width:100%; height:100%; border:0"></iframe>
+        </div>
+      `
+    );
+
+    const triggerDownload = () => {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      GSTUI.toast(`Downloaded ${fileName}`, 'success');
+    };
+
+    const dlBtn = document.getElementById('web-pdf-dl-btn');
+    if (dlBtn) dlBtn.onclick = triggerDownload;
+
+    const shBtn = document.getElementById('web-pdf-share-btn');
+    if (shBtn) {
+      shBtn.onclick = async () => {
+        try {
+          const fileObj = new File([blob], fileName, { type: 'application/pdf' });
+          if (navigator.canShare && navigator.canShare({ files: [fileObj] })) {
+            await navigator.share({ title: title || fileName, files: [fileObj] });
+            return;
+          }
+        } catch {}
+        triggerDownload();
+      };
+    }
+  }
+
   async function dispatchBase64File({ base64, fileName, mimeType = 'application/pdf', share = false, saveToDownloads = false, title }) {
     const plugin = getPremiumPlugin();
+    const isPdf = String(mimeType || '').toLowerCase() === 'application/pdf';
+
+    if (!share && isPdf) {
+      if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.openPdfViewer === 'function') {
+        return plugin.openPdfViewer({
+          base64,
+          fileName,
+          title: title || fileName,
+        });
+      }
+      openBrowserPdfModal({ base64, fileName, title });
+      return { opened: true, fileName };
+    }
+
     if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.saveAndShareFile === 'function') {
       return plugin.saveAndShareFile({
         base64,
@@ -34,6 +96,7 @@
         title: title || fileName,
       });
     }
+
     const bin = atob(base64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -65,7 +128,7 @@
         base64: entry.base64,
         fileName: entry.fileName,
         mimeType: 'application/pdf',
-        share: false,
+        share: true,
       });
     }
     return { saved: true, fileName: zipFileName };
@@ -73,7 +136,7 @@
 
   async function getOrFetchReturnBundle(tp, retRow, fy, uPref, ensureSessionFn, options = {}) {
     if (!isFyPdfEligible(fy)) {
-      throw new Error('Detailed view & PDFs are available from FY 2025-26 onward.');
+      throw new Error('Return PDFs are available from FY 2025-26 onward.');
     }
     const rtype = String(retRow.returnType || '').toUpperCase();
     if (!isSupportedPdfReturn(rtype, fy)) {
@@ -143,7 +206,7 @@
 
     GSTPremiumLicense.ensureProForFy(fy, async () => {
       try {
-        GSTUI.toast(`Preparing ${rtype} (${retRow.taxp || retRow.periodKey}) PDF...`, 'info', 1800);
+        GSTUI.toast(`Preparing ${rtype} (${retRow.taxp || retRow.periodKey}) PDF...`, 'info', 1600);
         const res = await getOrFetchReturnBundle(tp, retRow, fy, uPref, ensureSessionFn, options);
         if (res.needsLogin || !res.bundle) return;
 
@@ -154,15 +217,14 @@
           mimeType: 'application/pdf',
           share: Boolean(shareMode),
           saveToDownloads: false,
-          title: `${tp.alias || tp.tradeName} · ${generated.fileName}`,
+          title: `${tp.alias || tp.tradeName} · ${rtype} (${retRow.taxp || retRow.periodKey})`,
         });
         if (!res.fromCache && typeof onCacheUpdated === 'function') {
           onCacheUpdated();
         }
-        GSTUI.toast(
-          shareMode ? `Sharing ${generated.fileName}...` : `Opened ${generated.fileName}`,
-          'success'
-        );
+        if (shareMode) {
+          GSTUI.toast(`Sharing ${generated.fileName}...`, 'success');
+        }
       } catch (err) {
         GSTUI.toast(err.message || 'Failed to generate return PDF.', 'error', 4000);
       }
@@ -337,195 +399,6 @@
     });
   }
 
-  // -------------------- DEDICATED RETURN WORKSPACE SECTION (FULL VIEW) --------------------
-  async function renderReturnWorkspaceView({ tp, retRow, fy, uPref, ensureSessionFn, onBack, onCacheUpdated, forceRefresh = false }) {
-    const fyLabel = `${fy}-${String(Number(fy) + 1).slice(-2)}`;
-    const rtype = String(retRow.returnType || '').toUpperCase();
-    const main = document.getElementById('main-view');
-    if (!main) return;
-
-    main.innerHTML = `
-      <div class="view-container">
-        <div class="auth-card" style="text-align:center; padding:24px 16px">
-          <div class="boot-spinner" style="margin:0 auto 10px"></div>
-          <div style="font-weight:700; font-size:14px">Loading ${GSTUI.esc(rtype)} (${GSTUI.esc(retRow.taxp || retRow.periodKey)})...</div>
-          <div style="font-size:12px; color:var(--text-muted); margin-top:4px">Checking offline return cache &amp; GST portal</div>
-        </div>
-      </div>
-    `;
-
-    try {
-      const res = await getOrFetchReturnBundle(tp, retRow, fy, uPref, ensureSessionFn, { forceRefresh });
-      if (res.needsLogin || !res.bundle) {
-        if (typeof onBack === 'function') onBack();
-        return;
-      }
-      if (!res.fromCache && typeof onCacheUpdated === 'function') {
-        onCacheUpdated();
-      }
-      const bundle = res.bundle;
-
-      let workspaceBodyHtml = '';
-      if (rtype === 'GSTR1') {
-        const secList = (bundle.summary && bundle.summary.sec_sum) || [];
-        const activeSecs = secList.filter(
-          (s) => !String(s.sec_nm || '').includes('_') || s.sec_nm === 'TTL_LIAB' || s.sec_nm === 'DOC_ISSUE'
-        );
-        workspaceBodyHtml = `
-          <div class="auth-card" style="padding:10px 12px">
-            <div style="font-weight:700; font-size:12.5px; margin-bottom:8px">GSTR-1 Table-Wise Summary</div>
-            <table class="hist-table tabular">
-              <thead><tr><th>Table / Section</th><th>Records</th><th style="text-align:right">Taxable</th><th style="text-align:right">Total Tax</th></tr></thead>
-              <tbody>
-                ${activeSecs
-                  .map(
-                    (s) => `
-                    <tr style="${s.sec_nm === 'TTL_LIAB' ? 'font-weight:800; background:var(--primary-soft)' : ''}">
-                      <td><strong>${GSTUI.esc(s.sec_nm)}</strong></td>
-                      <td>${s.ttl_rec ?? 0}</td>
-                      <td style="text-align:right">${GSTUI.formatINR(s.ttl_val || 0)}</td>
-                      <td style="text-align:right">${GSTUI.formatINR(s.ttl_tax || 0)}</td>
-                    </tr>
-                  `
-                  )
-                  .join('')}
-              </tbody>
-            </table>
-          </div>
-        `;
-      } else if (rtype === 'GSTR3B') {
-        const osup = (bundle.r3b.sup_details && bundle.r3b.sup_details.osup_det) || {};
-        const osupZero = (bundle.r3b.sup_details && bundle.r3b.sup_details.osup_zero) || {};
-        const isupRev = (bundle.r3b.sup_details && bundle.r3b.sup_details.isup_rev) || {};
-        const netItc = (bundle.r3b.itc_elg && bundle.r3b.itc_elg.itc_net) || {};
-        const tt = bundle.r3b.tt_val || {};
-
-        workspaceBodyHtml = `
-          <div class="detail-kv">
-            <div class="kv-card">
-              <div class="kv-label">3.1(a) Taxable Outward</div>
-              <div class="kv-value tabular">${GSTUI.formatINR(osup.txval || 0)}</div>
-            </div>
-            <div class="kv-card">
-              <div class="kv-label">Net ITC Available</div>
-              <div class="kv-value tabular">${GSTUI.formatINR((netItc.iamt || 0) + (netItc.camt || 0) + (netItc.samt || 0) + (netItc.csamt || 0))}</div>
-            </div>
-            <div class="kv-card">
-              <div class="kv-label">Paid via ITC</div>
-              <div class="kv-value tabular">${GSTUI.formatINR(tt.tt_itc_pd || 0)}</div>
-            </div>
-            <div class="kv-card">
-              <div class="kv-label">Paid in Cash</div>
-              <div class="kv-value tabular">${GSTUI.formatINR(tt.tt_csh_pd || 0)}</div>
-            </div>
-          </div>
-
-          <div class="auth-card" style="padding:10px 12px">
-            <div style="font-weight:700; font-size:12.5px; margin-bottom:8px">Tax &amp; ITC Head-Wise Breakdown</div>
-            <table class="ledger-table tabular">
-              <thead><tr><th>Particulars</th><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th></tr></thead>
-              <tbody>
-                <tr><td>3.1(a) Outward Tax</td><td>${GSTUI.formatINR(osup.iamt || 0)}</td><td>${GSTUI.formatINR(osup.camt || 0)}</td><td>${GSTUI.formatINR(osup.samt || 0)}</td><td>${GSTUI.formatINR(osup.csamt || 0)}</td></tr>
-                <tr><td>3.1(b) Zero-Rated</td><td>${GSTUI.formatINR(osupZero.iamt || 0)}</td><td>—</td><td>—</td><td>${GSTUI.formatINR(osupZero.csamt || 0)}</td></tr>
-                <tr><td>3.1(d) Reverse Charge</td><td>${GSTUI.formatINR(isupRev.iamt || 0)}</td><td>${GSTUI.formatINR(isupRev.camt || 0)}</td><td>${GSTUI.formatINR(isupRev.samt || 0)}</td><td>${GSTUI.formatINR(isupRev.csamt || 0)}</td></tr>
-                <tr><td>4(C) Net ITC Claimed</td><td>${GSTUI.formatINR(netItc.iamt || 0)}</td><td>${GSTUI.formatINR(netItc.camt || 0)}</td><td>${GSTUI.formatINR(netItc.samt || 0)}</td><td>${GSTUI.formatINR(netItc.csamt || 0)}</td></tr>
-              </tbody>
-            </table>
-          </div>
-        `;
-      } else if (rtype === 'CMP08') {
-        const d = bundle.payload || {};
-        const t3 = d.table3 || {};
-        const outSup = t3.out_sup || {};
-        const inSup = t3.in_sup || {};
-        const taxPay = t3.tax_pay || {};
-        const intrPay = t3.intr_pay || {};
-        workspaceBodyHtml = `
-          <div class="detail-kv">
-            <div class="kv-card">
-              <div class="kv-label">Outward Turnover</div>
-              <div class="kv-value tabular">${GSTUI.formatINR(outSup.tax_val || 0)}</div>
-            </div>
-            <div class="kv-card">
-              <div class="kv-label">Total Tax Payable</div>
-              <div class="kv-value tabular">${GSTUI.formatINR((taxPay.iamt || 0) + (taxPay.camt || 0) + (taxPay.samt || 0) + (taxPay.csamt || 0))}</div>
-            </div>
-          </div>
-
-          <div class="auth-card" style="padding:10px 12px">
-            <div style="font-weight:700; font-size:12.5px; margin-bottom:8px">Table 3 · Self-Assessed Liability</div>
-            <table class="ledger-table tabular">
-              <thead><tr><th>Row</th><th>Taxable</th><th>IGST</th><th>CGST</th><th>SGST</th></tr></thead>
-              <tbody>
-                <tr><td>1. Outward</td><td>${GSTUI.formatINR(outSup.tax_val || 0)}</td><td>—</td><td>${GSTUI.formatINR(outSup.camt || 0)}</td><td>${GSTUI.formatINR(outSup.samt || 0)}</td></tr>
-                <tr><td>2. Inward RCM</td><td>${GSTUI.formatINR(inSup.tax_val || 0)}</td><td>${GSTUI.formatINR(inSup.iamt || 0)}</td><td>${GSTUI.formatINR(inSup.camt || 0)}</td><td>${GSTUI.formatINR(inSup.samt || 0)}</td></tr>
-                <tr><td><strong>3. Tax Payable</strong></td><td><strong>${GSTUI.formatINR(taxPay.tax_val || 0)}</strong></td><td><strong>${GSTUI.formatINR(taxPay.iamt || 0)}</strong></td><td><strong>${GSTUI.formatINR(taxPay.camt || 0)}</strong></td><td><strong>${GSTUI.formatINR(taxPay.samt || 0)}</strong></td></tr>
-                <tr><td>4. Interest</td><td>—</td><td>${GSTUI.formatINR(intrPay.iamt || 0)}</td><td>${GSTUI.formatINR(intrPay.camt || 0)}</td><td>${GSTUI.formatINR(intrPay.samt || 0)}</td></tr>
-              </tbody>
-            </table>
-          </div>
-        `;
-      }
-
-      const arnDisp =
-        (bundle.formDetails && bundle.formDetails.arn) ||
-        (bundle.payload && bundle.payload.arn) ||
-        retRow.arn ||
-        '-';
-      const filDtDisp =
-        (bundle.formDetails && bundle.formDetails.fil_dt) ||
-        (bundle.payload && (bundle.payload.arnDt || bundle.payload.arn_dt)) ||
-        retRow.dof ||
-        '-';
-
-      main.innerHTML = `
-        <div class="view-container">
-          <div class="profile-summary-card">
-            <div class="profile-top-row">
-              <div>
-                <div style="font-size:15px; font-weight:800; color:var(--text)">${GSTUI.esc(rtype)} · ${GSTUI.esc(retRow.taxp || retRow.periodKey)}</div>
-                <div style="font-size:11.5px; color:var(--text-secondary); margin-top:2px">FY ${GSTUI.esc(fyLabel)} · ${GSTUI.esc(tp.alias || tp.tradeName)}</div>
-              </div>
-              <span class="type-badge type-einvoice">${res.fromCache ? 'Offline Cached' : 'Live Synced'}</span>
-            </div>
-            <div class="mono" style="font-size:11px; color:var(--text-secondary); margin-top:6px">
-              ARN: ${GSTUI.esc(arnDisp)} · Filed: ${GSTUI.esc(filDtDisp)}
-            </div>
-          </div>
-
-          <div class="btn-grid" style="margin-bottom:10px">
-            <button type="button" class="btn btn-primary" id="rw-open-pdf">${GSTUI.ICONS.download} Open PDF</button>
-            <button type="button" class="btn" id="rw-share-pdf">${GSTUI.ICONS.upload} Share PDF</button>
-          </div>
-          <button type="button" class="btn btn-sm btn-full" id="rw-refresh-live" style="margin-bottom:12px">
-            ${GSTUI.ICONS.refresh} Refresh Live Return Data from Portal
-          </button>
-
-          ${workspaceBodyHtml}
-        </div>
-      `;
-
-      document.getElementById('rw-open-pdf').onclick = () =>
-        handleSingleReturnPdfAction(tp, retRow, fy, uPref, false, ensureSessionFn, onCacheUpdated);
-      document.getElementById('rw-share-pdf').onclick = () =>
-        handleSingleReturnPdfAction(tp, retRow, fy, uPref, true, ensureSessionFn, onCacheUpdated);
-      document.getElementById('rw-refresh-live').onclick = () =>
-        renderReturnWorkspaceView({
-          tp,
-          retRow,
-          fy,
-          uPref,
-          ensureSessionFn,
-          onBack,
-          onCacheUpdated,
-          forceRefresh: true,
-        });
-    } catch (err) {
-      GSTUI.toast(err.message || 'Could not load return data.', 'error', 4000);
-      if (typeof onBack === 'function') onBack();
-    }
-  }
-
   // -------------------- CERTIFICATES (FREE — PROFILE TAB) --------------------
   function renderCertificatesRowsHtml(certs) {
     if (!Array.isArray(certs) || certs.length === 0) {
@@ -562,7 +435,7 @@
         const share = btn.dataset.share === '1';
         btn.disabled = true;
         try {
-          GSTUI.toast(`Downloading ${item.frmno || 'Certificate'} PDF...`, 'info', 1800);
+          GSTUI.toast(`Loading ${item.frmno || 'Certificate'} PDF...`, 'info', 1600);
           const b64 = await GSTPremiumApi.fetchCertificatePdfBase64(item.docid, item.applnId, getSettings());
           const safeFrm = String(item.frmno || 'Cert').replace(/[^a-zA-Z0-9_-]/g, '_');
           const fileName = `${safeFrm}_${tp.gstin}_${item.docid}.pdf`;
@@ -574,7 +447,7 @@
             saveToDownloads: false,
             title: `${tp.alias || tp.tradeName} · ${item.frmno}`,
           });
-          GSTUI.toast(share ? `Sharing ${fileName}...` : `Opened ${fileName}`, 'success');
+          if (share) GSTUI.toast(`Sharing ${fileName}...`, 'success');
         } catch (err) {
           GSTUI.toast(err.message || 'Certificate download failed. Ensure portal session is active.', 'error', 4000);
         } finally {
@@ -714,8 +587,15 @@
             : GSTPremiumPdf.buildCreditLedgerStatementPdfDocDef(tp, stmt, fyLabel);
           const base64 = await GSTPremiumPdf.renderDocDefToBase64(docDef);
           const fileName = `${isCash ? 'CashLedger' : 'CreditLedger'}_${tp.gstin}_FY${fyLabel}.pdf`;
-          await dispatchBase64File({ base64, fileName, mimeType: 'application/pdf', share, saveToDownloads: false });
-          GSTUI.toast(share ? `Sharing ${fileName}...` : `Opened ${fileName}`, 'success');
+          await dispatchBase64File({
+            base64,
+            fileName,
+            mimeType: 'application/pdf',
+            share,
+            saveToDownloads: false,
+            title: `${tp.alias || tp.tradeName} · ${title}`,
+          });
+          if (share) GSTUI.toast(`Sharing ${fileName}...`, 'success');
         } catch (err) {
           GSTUI.toast(err.message || 'Ledger PDF failed.', 'error');
         }
@@ -726,37 +606,50 @@
     });
   }
 
-  // -------------------- SMART CHALLAN LIST & RECEIPT PDF --------------------
+  // -------------------- SMART CHALLAN TABLE & RECEIPT PDF --------------------
   function renderChallanCardsHtml(list, fyLabel) {
     if (!Array.isArray(list) || list.length === 0) {
       return `<div style="padding:12px; text-align:center; font-size:12px; color:var(--text-muted)">No challans cached for FY ${GSTUI.esc(fyLabel)}. Tap <strong>Sync FY</strong> above.</div>`;
     }
-    return list
-      .map(
-        (c) => `
-        <div class="auth-card" style="margin-bottom:8px; padding:10px 12px">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px">
-            <div style="min-width:0">
-              <div style="display:flex; align-items:center; gap:5px">
-                <span class="mono" style="font-weight:800; font-size:12.5px; color:var(--text)">CPIN: ${GSTUI.esc(c.cpin)}</span>
-                ${c.receiptData ? '<span class="type-badge type-einvoice" style="font-size:9px; padding:1px 5px">Offline</span>' : ''}
-              </div>
-              <div style="font-size:11px; color:var(--text-muted); margin-top:2px">
-                ${GSTUI.esc(c.payment_dt || c.pymntDt || c.chln_cre_dt || '')} · Mode: ${GSTUI.esc(c.payment_mod || '-')} · <strong>${GSTUI.esc(c.status === 'S' ? 'Paid' : c.status || 'Paid')}</strong>
-              </div>
-            </div>
-            <div style="text-align:right; flex-shrink:0">
-              <div style="font-weight:800; font-size:13.5px; color:var(--primary)" class="tabular">${GSTUI.formatINR(c.total_amt || 0)}</div>
-              <div style="display:flex; gap:5px; margin-top:4px; justify-content:flex-end">
-                <button type="button" class="btn btn-sm" data-chln-pdf="${GSTUI.esc(c.cpin)}" data-share="0" style="height:26px; padding:0 8px; font-size:11px">PDF</button>
-                <button type="button" class="btn btn-sm" data-chln-pdf="${GSTUI.esc(c.cpin)}" data-share="1" style="height:26px; padding:0 8px; font-size:11px">Share</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      `
-      )
-      .join('');
+    return `
+      <table class="hist-table tabular">
+        <thead>
+          <tr>
+            <th>CPIN</th>
+            <th>Date / Mode</th>
+            <th style="text-align:right">Amount</th>
+            <th style="text-align:right">Receipt</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${list
+            .map((c) => {
+              const dtStr = c.payment_dt || c.pymntDt || c.chln_cre_dt || '-';
+              const modeStr = c.payment_mod || '-';
+              return `
+                <tr>
+                  <td>
+                    <div class="mono" style="font-weight:700; font-size:11px; color:var(--text)">${GSTUI.esc(c.cpin)}</div>
+                    ${c.receiptData ? '<span class="type-badge type-einvoice" style="font-size:8.5px; padding:1px 4px">Offline</span>' : ''}
+                  </td>
+                  <td>
+                    <div>${GSTUI.esc(dtStr)}</div>
+                    <div style="font-size:10px; color:var(--text-muted)">${GSTUI.esc(modeStr)} · ${GSTUI.esc(c.status === 'S' ? 'Paid' : c.status || 'Paid')}</div>
+                  </td>
+                  <td style="text-align:right; font-weight:800; color:var(--primary)">${GSTUI.formatINR(c.total_amt || 0)}</td>
+                  <td style="text-align:right">
+                    <div style="display:inline-flex; align-items:center; gap:4px">
+                      <button type="button" class="copy-pill" data-chln-pdf="${GSTUI.esc(c.cpin)}" data-share="0" style="padding:2px 6px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">PDF</button>
+                      <button type="button" class="copy-pill" data-chln-pdf="${GSTUI.esc(c.cpin)}" data-share="1" style="padding:2px 6px; font-size:10px">${GSTUI.ICONS.upload}</button>
+                    </div>
+                  </td>
+                </tr>
+              `;
+            })
+            .join('')}
+        </tbody>
+      </table>
+    `;
   }
 
   function bindChallanRowHandlers(tp, fy, containerEl, ensureSessionFn) {
@@ -787,8 +680,15 @@
             const docDef = GSTPremiumPdf.buildChallanReceiptPdfDocDef(receipt);
             const base64 = await GSTPremiumPdf.renderDocDefToBase64(docDef);
             const fileName = `Challan_${cpin}_${tp.gstin}.pdf`;
-            await dispatchBase64File({ base64, fileName, mimeType: 'application/pdf', share, saveToDownloads: false });
-            GSTUI.toast(share ? `Sharing ${fileName}...` : `Opened ${fileName}`, 'success');
+            await dispatchBase64File({
+              base64,
+              fileName,
+              mimeType: 'application/pdf',
+              share,
+              saveToDownloads: false,
+              title: `${tp.alias || tp.tradeName} · Challan ${cpin}`,
+            });
+            if (share) GSTUI.toast(`Sharing ${fileName}...`, 'success');
           } catch (err) {
             GSTUI.toast(err.message || 'Challan receipt download failed.', 'error', 4000);
           } finally {
@@ -868,7 +768,6 @@
     isSupportedPdfReturn,
     handleSingleReturnPdfAction,
     openBatchReturnPdfSheet,
-    renderReturnWorkspaceView,
     renderCertificatesRowsHtml,
     bindCertificateButtons,
     syncLedgerBalancesFree,

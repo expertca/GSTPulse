@@ -368,6 +368,9 @@
   }
 
   async function authenticatePortal(username, password, captcha, settings) {
+    if (global.GSTVault && typeof GSTVault.clearAuthTokenCookie === 'function') {
+      await GSTVault.clearAuthTokenCookie();
+    }
     const res = await GSTHttp.requestJson({
       hostType: 'services',
       path: GSTConfig.ENDPOINTS.AUTHENTICATE,

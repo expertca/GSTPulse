@@ -158,6 +158,15 @@
     }
   }
 
+  async function clearAuthTokenCookie() {
+    const plugin = getVaultPlugin();
+    if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.clearAuthTokenCookie === 'function') {
+      try {
+        await plugin.clearAuthTokenCookie();
+      } catch {}
+    }
+  }
+
   async function clearSessionToken(gstin) {
     const cleanGstin = String(gstin || '').trim().toUpperCase();
     if (!cleanGstin) return;
@@ -393,6 +402,7 @@
     cacheSessionToken,
     restoreCachedSessionToken,
     clearSessionToken,
+    clearAuthTokenCookie,
     openPortalWebView,
     openExternalBrowser,
     pickBackupFolder,

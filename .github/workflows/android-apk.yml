@@ -75,10 +75,10 @@ jobs:
           tag_name: v${{ steps.meta.outputs.version }}
           name: GSTPulse v${{ steps.meta.outputs.version }}
           body: |
-            - Added Form GST CMP-08 official statement PDF & Return Workspace for Composition taxpayers
-            - Dedicated full-screen Return Workspace for GSTR-1 / IFF, GSTR-3B & CMP-08 (FY 2025-26 onward) with filtered Bulk ZIP exports
-            - Fixed Ledger Statement Financial Year alignment (Apr–Mar return periods) & restored multi-row Dashboard Ledger summary (Cash, RCM, ITC)
-            - Fixed authenticated Profile Sync (nature of business, promoters & jurisdiction) and Composition ↔ Regular scheme switching across years
-            - Organized 3-tab Settings (General, Backup, Pro & App), Pro Due Date Reminders with custom alert time & per-client return toggles, and background stale status sync
+            - In-App PDF Viewer with instant Download (Download/GSTPulse) and Share actions for Returns, PMT-06 Challans, Ledgers & Certificates
+            - Unified sticky Tracker header combining FY, Period, Search, Sort & Type Filters with compact client cards
+            - Flush 3-tab Settings bar (General, Backup, Pro & App) with streamlined appearance controls
+            - Compact table layout for PMT-06 Challan History and cleaner multi-client GST Portal session switching
+            - Official Form GST CMP-08 PDFs, Apr–Mar Ledger Statements, Pro Due Date Alerts & background stale sync
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

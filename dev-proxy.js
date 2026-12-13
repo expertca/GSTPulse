@@ -203,6 +203,9 @@ async function handleProxy(req, res, targetUrl) {
 
   const isPublic = target.hostname === 'publicservices.gst.gov.in' || target.hostname === 'www.gst.gov.in';
   const isCaptcha = target.pathname.includes('/captcha');
+  if (target.pathname.endsWith('/services/authenticate')) {
+    delete cookieJar.AuthToken;
+  }
   const body = req.method === 'POST' ? await readRequestBody(req) : Buffer.alloc(0);
 
   // Host-matched Origin and Referer so return.gst.gov.in & services.gst.gov.in both validate cleanly

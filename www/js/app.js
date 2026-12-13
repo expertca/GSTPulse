@@ -196,24 +196,6 @@
     const brandWrap = document.querySelector('.topbar .brand');
     const actions = document.getElementById('topbar-actions');
 
-    if (AppState.tab === 'return_view' && AppState.returnView) {
-      const rv = AppState.returnView;
-      const tp = AppState.taxpayers.find((t) => t.gstin === rv.gstin);
-      if (brandEl) {
-        brandEl.innerHTML = `
-          <button type="button" class="topbar-back-btn" data-action="close-return-view" aria-label="Back to Returns">
-            ${GSTUI.ICONS.chevLeft}
-          </button>
-          <div style="min-width:0">
-            <div class="brand-title" style="font-size:15.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(rv.retRow.returnType)} · ${GSTUI.esc(rv.retRow.taxp || rv.retRow.periodKey)}</div>
-            <div class="brand-sub" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc((tp && (tp.alias || tp.tradeName)) || rv.gstin)}</div>
-          </div>
-        `;
-      }
-      actionsEl.innerHTML = '';
-      return;
-    }
-
     if (AppState.tab === 'client' && AppState.clientDetail) {
       const cd = AppState.clientDetail;
       const tp = AppState.taxpayers.find((t) => t.gstin === cd.gstin);
@@ -429,22 +411,6 @@
     } else if (AppState.tab === 'arn') {
       main.innerHTML = GSTUI.renderArnView(AppState);
       bindArnInputs();
-    } else if (AppState.tab === 'return_view' && AppState.returnView) {
-      const rv = AppState.returnView;
-      const tp = AppState.taxpayers.find((x) => x.gstin === rv.gstin);
-      if (!tp) {
-        closeReturnWorkspace();
-        return;
-      }
-      GSTPremiumUI.renderReturnWorkspaceView({
-        tp,
-        retRow: rv.retRow,
-        fy: rv.fy,
-        uPref: rv.uPref,
-        ensureSessionFn: ensureClientSessionInteractive,
-        onBack: closeReturnWorkspace,
-        onCacheUpdated: () => {},
-      });
     } else if (AppState.tab === 'matrix') {
       main.innerHTML = GSTUI.renderMatrixView(AppState);
     } else {
@@ -1605,8 +1571,7 @@
           } else {
             actionHtml = `
               <div style="display:flex; align-items:center; justify-content:flex-end; gap:4px">
-                <button type="button" class="copy-pill" data-cd-ret-sum="${idx}" title="Open Return Workspace" style="padding:2px 6px; font-size:10px">View</button>
-                <button type="button" class="copy-pill" data-cd-ret-pdf="${idx}" data-share="0" title="Open PDF" style="padding:2px 6px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">PDF</button>
+                <button type="button" class="copy-pill" data-cd-ret-pdf="${idx}" data-share="0" title="Open PDF" style="padding:2px 7px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">PDF</button>
                 <button type="button" class="copy-pill" data-cd-ret-pdf="${idx}" data-share="1" title="Share PDF" style="padding:2px 6px; font-size:10px">${GSTUI.ICONS.upload}</button>
               </div>
             `;
@@ -3405,8 +3370,6 @@
       GSTUI.toast(names[next], 'info', 1400);
     } else if (action === 'inspect-matrix-cell') {
       openMatrixCellSheet(target.dataset.gstin, target.dataset.col, target.dataset.rtype);
-    } else if (action === 'close-return-view') {
-      closeReturnWorkspace();
     } else if (action === 'set-notify-time-preset') {
       const val = String(target.dataset.val || '09:30');
       await GSTDB.saveSetting('dueNotifyTime', val);
@@ -3730,10 +3693,6 @@
           AppState.selectedGstins.clear();
           AppState.selectedArns.clear();
           render();
-          return;
-        }
-        if (AppState.tab === 'return_view') {
-          closeReturnWorkspace();
           return;
         }
         if (AppState.tab === 'client') {
