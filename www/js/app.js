@@ -1845,7 +1845,6 @@
     const isLoggedThis = AppState.activeSession && AppState.activeSession.gstin === tp.gstin;
     const fyEligible = global.GSTPremiumUI ? GSTPremiumUI.isFyPdfEligible(selectedFy) : Number(selectedFy) >= 2025;
     const isProActive = Boolean(global.GSTPremiumLicense && GSTPremiumLicense.isFyUnlocked(selectedFy));
-    const isProActive = Boolean(global.GSTPremiumLicense && GSTPremiumLicense.isFyUnlocked(selectedFy));
 
     const fyBtnSpan = document.querySelector('#cd-fy-btn span');
     if (fyBtnSpan) fyBtnSpan.textContent = `FY ${fyLabel}`;
