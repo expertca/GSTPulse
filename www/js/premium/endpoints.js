@@ -80,9 +80,18 @@
     return res.data.data || {};
   }
 
+  function assertReturnIsFiled(formDetails, rtnTyp) {
+    const st = String((formDetails && formDetails.status) || '').toUpperCase();
+    if (st !== 'FIL') {
+      throw new Error(`${rtnTyp} is not filed yet (status: ${st || 'DRAFT'}). Only filed returns can be downloaded.`);
+    }
+  }
+
   async function fetchGstr1PdfBundle(tp, rtnPrd, uPref, settings) {
-    const [formRes, countRes, sumRes] = await Promise.all([
-      fetchFormDetails(rtnPrd, 'GSTR1', settings),
+    const formRes = await fetchFormDetails(rtnPrd, 'GSTR1', settings);
+    assertReturnIsFiled(formRes, 'GSTR-1');
+
+    const [countRes, sumRes] = await Promise.all([
       GSTHttp.requestJson({
         hostType: 'return',
         path: `${V2_ENDPOINTS.GSTR1_COUNT}?rtn_prd=${encodeURIComponent(rtnPrd)}`,
@@ -118,8 +127,10 @@
   }
 
   async function fetchGstr3bPdfBundle(tp, rtnPrd, uPref, settings) {
-    const [formRes, pdfRes, sysIntRes] = await Promise.all([
-      fetchFormDetails(rtnPrd, 'GSTR3B', settings).catch(() => ({})),
+    const formRes = await fetchFormDetails(rtnPrd, 'GSTR3B', settings);
+    assertReturnIsFiled(formRes, 'GSTR-3B');
+
+    const [pdfRes, sysIntRes] = await Promise.all([
       GSTHttp.requestJson({
         hostType: 'return',
         path: `${V2_ENDPOINTS.GSTR3B_GET_PDF}?rtn_prd=${encodeURIComponent(rtnPrd)}`,
@@ -176,15 +187,15 @@
   }
 
   async function fetchCmp08PdfBundle(tp, rtnPrd, settings) {
-    const [formRes, cmpRes] = await Promise.all([
-      fetchFormDetails(rtnPrd, 'CMP08', settings).catch(() => ({})),
-      GSTHttp.requestJson({
-        hostType: 'return',
-        path: `${V2_ENDPOINTS.CMP08_GET}?gstin=${encodeURIComponent(tp.gstin)}&ret_period=${encodeURIComponent(rtnPrd)}`,
-        method: 'GET',
-        settings,
-      }),
-    ]);
+    const formRes = await fetchFormDetails(rtnPrd, 'CMP08', settings);
+    assertReturnIsFiled(formRes, 'CMP-08');
+
+    const cmpRes = await GSTHttp.requestJson({
+      hostType: 'return',
+      path: `${V2_ENDPOINTS.CMP08_GET}?gstin=${encodeURIComponent(tp.gstin)}&ret_period=${encodeURIComponent(rtnPrd)}`,
+      method: 'GET',
+      settings,
+    });
 
     if (!cmpRes.ok || !cmpRes.data || Number(cmpRes.data.status) !== 1 || !cmpRes.data.data) {
       throw new Error(
@@ -629,14 +640,40 @@
     return res.data;
   }
 
-  async function fetchRcmLedgerStatement(fy, settings, activeFromIso = '') {
+  function getRcmLiveMinDate() {
+    const raw = String((global.GSTConfig && GSTConfig.getConstant('RTN_RCM_LIVEDT_MD')) || '2024-08-24|W|082024|2024-08-01');
+    const parts = raw.split('|');
+    const iso = parts[3] || '2024-08-01';
+    return parseActiveFromDate(iso) || new Date(2024, 7, 1);
+  }
+
+  async function fetchRcmLedgerStatement(fy, settings, activeFromIso = '', customRange = null) {
     const fyNum = parseInt(String(fy), 10);
     const fyLabel = `${fyNum}-${String(fyNum + 1).slice(-2)}`;
-    const { fyStart, effectiveEnd } = getFyDateBounds(fyNum, activeFromIso);
-    if (effectiveEnd < fyStart) {
-      return { frdt: formatDDMMYYYY(fyStart), todt: formatDDMMYYYY(effectiveEnd), fyLabel, tr: [] };
+    const rcmMin = getRcmLiveMinDate();
+
+    if (customRange && customRange.fdate && customRange.tdate) {
+      const res = await GSTHttp.requestJson({
+        hostType: 'return',
+        path: `${GSTConfig.ENDPOINTS.RCM_DETAILS}?fdate=${encodeURIComponent(customRange.fdate)}&tdate=${encodeURIComponent(customRange.tdate)}`,
+        method: 'GET',
+        settings,
+      });
+      if (!res.ok || !res.data || typeof res.data !== 'object') {
+        throw new Error('Failed to fetch RCM Ledger statement.');
+      }
+      return Object.assign({}, res.data, {
+        fyLabel,
+        tr: Array.isArray(res.data.tr) ? res.data.tr : [],
+      });
     }
-    const fdate = formatDDMMYYYY(fyStart);
+
+    const { fyStart, effectiveEnd } = getFyDateBounds(fyNum, activeFromIso);
+    const clampedStart = fyStart < rcmMin ? rcmMin : fyStart;
+    if (effectiveEnd < clampedStart) {
+      return { frdt: formatDDMMYYYY(clampedStart), todt: formatDDMMYYYY(effectiveEnd), fyLabel, tr: [] };
+    }
+    const fdate = formatDDMMYYYY(clampedStart);
     const tdate = formatDDMMYYYY(effectiveEnd);
     const res = await GSTHttp.requestJson({
       hostType: 'return',
@@ -654,15 +691,15 @@
   }
 
   async function fetchGstr7PdfBundle(tp, rtnPrd, settings) {
-    const [formRes, sumRes] = await Promise.all([
-      fetchFormDetails(rtnPrd, 'GSTR7', settings).catch(() => ({})),
-      GSTHttp.requestJson({
-        hostType: 'return',
-        path: `${GSTConfig.ENDPOINTS.GSTR7_SUMMARY}?rtn_prd=${encodeURIComponent(rtnPrd)}&rtn_typ=GSTR7`,
-        method: 'GET',
-        settings,
-      }),
-    ]);
+    const formRes = await fetchFormDetails(rtnPrd, 'GSTR7', settings);
+    assertReturnIsFiled(formRes, 'GSTR-7');
+
+    const sumRes = await GSTHttp.requestJson({
+      hostType: 'return',
+      path: `${GSTConfig.ENDPOINTS.GSTR7_SUMMARY}?rtn_prd=${encodeURIComponent(rtnPrd)}&rtn_typ=GSTR7`,
+      method: 'GET',
+      settings,
+    });
 
     if (!sumRes.ok || !sumRes.data || Number(sumRes.data.status) !== 1 || !sumRes.data.data) {
       throw new Error(

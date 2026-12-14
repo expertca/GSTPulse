@@ -1,6 +1,9 @@
 node_modules/
 android/
-private/
+/Private
+Private/
+*.pem
+*.key
 .DS_Store
 Thumbs.db
 *.log
@@ -8,4 +11,3 @@ Thumbs.db
 *.aab
 *.keystore
 *.jks
-*.pem

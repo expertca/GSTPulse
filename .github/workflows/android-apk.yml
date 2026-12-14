@@ -75,9 +75,9 @@ jobs:
           tag_name: v${{ steps.meta.outputs.version }}
           name: GSTPulse v${{ steps.meta.outputs.version }}
           body: |
-            - Inclusive Pending & Overdue KPIs plus inline R1 / R3B return-form filters and standalone Annual (GSTR-9, 9C, GSTR-4) view
-            - Detailed Free vs. Pro comparison table in Settings -> Pro and practitioner-focused About tab
-            - Added RCM Ledger APIs, GSTR-7 PDF builder (with ENBL_TDS_INV support) and GSTN portal constants
-            - Fixed stale Keystore decryption errors when saving Backup Vault Passphrase and live subtitle updates on split toggles
+            - Tracker filter chips: All, Reg (expands R1 & 3B), Cmp, TDS & More (Annual GSTR-9, 9C, GSTR-4) with dynamic KPI updates
+            - Quarter-level scheme detection & override for mid-FY Composition <-> Regular transitions
+            - Ledger "As on" timestamp, compact Annual Turnover in Profile, dedicated Ledger Statements section (Cash, Credit & RCM) & 4-tab Client View with More tab
+            - Full GSTR-1 / IFF & GSTR-3B PDF builders, merged GSTN constants, strict Filed-only (FIL) PDF gate, full public profile refresh & stale Keystore cleanup
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

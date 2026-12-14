@@ -172,6 +172,8 @@
       CMP08: 'CMP08',
       GSTR7: 'R7',
       GSTR9: 'R9',
+      GSTR9C: 'R9C',
+      GSTR4: 'R4',
     };
 
     const snoozedUntil = Number((settings && settings.reminderSnoozedUntil) || 0);
@@ -216,11 +218,12 @@
 
     const filtered = sourceList.filter((ev) => {
       const tp = ev.taxpayer;
+      const effType = ev.effectiveGstType || tp.gstType;
       if (!isAnnualMode) {
         if (kpiFilter === 'FILED' && ev.overall !== 'FILED') return false;
         if (kpiFilter === 'PENDING' && !(ev.hasPending || ev.overall === 'PENDING')) return false;
         if (kpiFilter === 'OVERDUE' && !(ev.hasOverdue || ev.overall === 'OVERDUE')) return false;
-        if (typeFilter !== 'ALL' && tp.gstType !== typeFilter) return false;
+        if (typeFilter !== 'ALL' && effType !== typeFilter) return false;
       } else {
         if (tp.gstType === 'TDS') return false;
       }
@@ -285,7 +288,7 @@
               }
 
               const displayItems =
-                !isAnnualMode && (typeFilter === 'ALL' || typeFilter === 'REGULAR') && (formFilter === 'GSTR1' || formFilter === 'GSTR3B')
+                !isAnnualMode && typeFilter === 'REGULAR' && (formFilter === 'GSTR1' || formFilter === 'GSTR3B')
                   ? ev.items.filter((x) => x.returnType === formFilter)
                   : ev.items;
               const pillsHtml = displayItems
@@ -420,18 +423,11 @@
         </div>
 
         <div class="chip-row">
-          ${[
-            ['ALL', 'All Types'],
-            ['REGULAR', 'Regular'],
-            ['COMPOSITION', 'Composition'],
-            ['TDS', 'TDS'],
-            ['ANNUAL', 'Annual'],
-          ]
-            .map(([val, lbl]) => `<button type="button" class="chip ${typeFilter === val ? 'active' : ''}" data-action="set-type-filter" data-val="${val}">${lbl}</button>`)
-            .join('')}
+          <button type="button" class="chip ${typeFilter === 'ALL' ? 'active' : ''}" data-action="set-type-filter" data-val="ALL">All</button>
+          <button type="button" class="chip ${typeFilter === 'REGULAR' ? 'active' : ''}" data-action="set-type-filter" data-val="REGULAR">Reg</button>
           ${
-            !isAnnualMode && (typeFilter === 'ALL' || typeFilter === 'REGULAR')
-              ? `${[['GSTR1', 'R1'], ['GSTR3B', 'R3B']]
+            typeFilter === 'REGULAR'
+              ? `${[['GSTR1', 'R1'], ['GSTR3B', '3B']]
                   .map(
                     ([fVal, fLbl]) =>
                       `<button type="button" class="chip ${formFilter === fVal ? 'active' : ''}" data-action="set-form-filter" data-val="${fVal}">${fLbl}</button>`
@@ -439,6 +435,11 @@
                   .join('')}`
               : ''
           }
+          <button type="button" class="chip ${typeFilter === 'COMPOSITION' ? 'active' : ''}" data-action="set-type-filter" data-val="COMPOSITION">Cmp</button>
+          <button type="button" class="chip ${typeFilter === 'TDS' ? 'active' : ''}" data-action="set-type-filter" data-val="TDS">TDS</button>
+          <button type="button" class="chip ${isAnnualMode ? 'active' : ''}" data-action="open-tracker-more-sheet">
+            ${isAnnualMode ? 'More · Annual' : 'More'} ${ICONS.chevDown}
+          </button>
         </div>
 
         <div class="kpi-grid slim">
@@ -989,25 +990,14 @@
                     : ''
                 }
               </div>
-              <div style="font-size:11.5px; font-weight:700; color:var(--primary)">Practitioner Vision by Chithresh &middot; Built with Gemini</div>
+              <div style="font-size:11.5px; font-weight:700; color:var(--primary)">By Chithresh &amp; Gemini</div>
             </div>
           </div>
           <span id="about-ver-tap" class="type-badge type-regular tabular" style="cursor:pointer">v${GSTConfig.APP_VERSION}</span>
         </div>
 
-        <div style="font-size:11.5px; color:var(--text-secondary); line-height:1.5">
-          Crafted around real-world GST compliance workflows—covering multi-GSTIN return tracking, QRMP/Composition/TDS/Annual cycles, ARN timelines, ledgers, and offline PDFs. Engineered and iterated natively with Gemini for speed, clarity, and zero third-party data servers.
-        </div>
-
-        <div class="about-highlights">
-          <div class="about-hi-box">
-            <div class="about-hi-title">Workflow &amp; UX</div>
-            <div class="about-hi-sub">Shaped by Chithresh from day-to-day filing &amp; practitioner needs</div>
-          </div>
-          <div class="about-hi-box">
-            <div class="about-hi-title">Architecture &amp; Native</div>
-            <div class="about-hi-sub">Built with Gemini · Dexie DB, Keystore vault &amp; PdfRenderer</div>
-          </div>
+        <div style="font-size:11.5px; color:var(--text-secondary); line-height:1.5; margin-bottom:10px">
+          Offline-first GST Return, ARN, Ledger &amp; Compliance Tracker built for GST practitioners—covering multi-GSTIN tracking, QRMP/Composition/TDS/Annual cycles, encrypted Android Keystore portal sessions, offline official PDFs, and local-first backups without third-party servers.
         </div>
 
         <div class="split-toggle-card ${settings.autoCheckUpdates !== false ? 'checked' : ''}" id="card-autoupdate">

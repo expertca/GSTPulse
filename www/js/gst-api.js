@@ -56,6 +56,7 @@
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, '');
     if (clean.startsWith('GSTR1')) return 'GSTR1';
+    if (clean === 'GSTR4X') return 'GSTR4';
     return clean;
   }
 
@@ -95,6 +96,9 @@
       throw new Error(errMsg);
     }
 
+    const nba = Array.isArray(d.nba) ? d.nba.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    const mbr = Array.isArray(d.mbr) ? d.mbr.map((x) => String(x || '').trim()).filter(Boolean) : [];
+
     return {
       gstin: (d.gstin || cleanGstin).toUpperCase(),
       tradeName: (d.tradeNam || d.lgnm || cleanGstin).trim(),
@@ -102,8 +106,18 @@
       gstType: mapDtyToGstType(d.dty),
       status: (d.sts || 'Active').trim(),
       activeFrom: parseDDMMYYYYToISO(d.rgdt),
-      cancelledOn: parseDDMMYYYYToISO(d.cxdt),
+      cancelledOn: parseDDMMYYYYToISO(d.cxdt || d.canclDt),
       einvoice: String(d.einvoiceStatus || '').toLowerCase() === 'yes',
+      constitution: String(d.ctb || '').trim(),
+      address: d.pradr && d.pradr.adr ? String(d.pradr.adr).trim() : '',
+      stj: String(d.stj || '').trim(),
+      ctj: String(d.ctj || '').trim(),
+      nba,
+      ntcrbs: String(d.ntcrbs || '').trim(),
+      mbr,
+      adhrVFlag: String(d.adhrVFlag || '').trim(),
+      ekycVFlag: String(d.ekycVFlag || '').trim(),
+      isFieldVisitConducted: String(d.isFieldVisitConducted || '').trim(),
     };
   }
 

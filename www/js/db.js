@@ -231,6 +231,12 @@
       updatedAt: new Date().toISOString(),
     });
     // Ledger balance is strictly a single current-balance object per GSTIN (never duplicated)
+    if (
+      partialData &&
+      (partialData.ledger || partialData.cashBalance || partialData.itcBalance || partialData.rcmBalance)
+    ) {
+      next.ledgerSyncedAt = new Date().toISOString();
+    }
     if (partialData && partialData.ledger && typeof partialData.ledger === 'object') {
       next.ledger = Object.assign({}, partialData.ledger, {
         syncedAt: new Date().toISOString(),

@@ -122,89 +122,659 @@
     });
   }
 
-  // -------------------- 1. FORM GSTR-1 / IFF PDF BUILDER --------------------
+  // -------------------- 1. FORM GSTR-1 / IFF PDF BUILDER (r1.js FULL SPEC) --------------------
+  const GSTR1_NEW_ROWS = [
+    { rowType: 'sub-header', subHeader: '4A - Taxable outward supplies made to registered persons (other than reverse charge supplies) - B2B Regular' },
+    { rowType: 'record', title: 'Total', id: 'B2B_4A', docType: 'Invoice' },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '4B - Taxable outward supplies made to registered persons attracting tax on reverse charge - B2B Reverse charge' },
+    { rowType: 'record', title: 'Total', id: 'B2B_4B', docType: 'Invoice' },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '5A - Taxable outward inter-state supplies made to unregistered persons (where invoice value is more than Rs.2.5 lakh) - B2CL (Large)' },
+    { rowType: 'record', title: 'Total', id: 'B2CL', docType: 'Invoice', noCgst: true, noSgst: true },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '6A – Exports (with/without payment)' },
+    { rowType: 'record', title: 'Total', id: 'EXP', docType: 'Invoice', noCgst: true, noSgst: true },
+    { rowType: 'record', style: 'subsec', title: '-  EXPWP', id: 'EXP_EXPWP', docType: 'Invoice', noCgst: true, noSgst: true },
+    { rowType: 'record', style: 'subsec', title: '-  EXPWOP', id: 'EXP_EXPWOP', docType: 'Invoice', noIgst: true, noCgst: true, noSgst: true, noCess: true },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '6B - Supplies made to SEZ unit or SEZ developer - SEZWP/SEZWOP' },
+    { rowType: 'record', title: 'Total', id: 'B2B_SEZ', docType: 'Invoice', noCgst: true, noSgst: true },
+    { rowType: 'record', style: 'subsec', title: '-  SEZWP', id: 'B2B_SEZWP', docType: 'Invoice', noCgst: true, noSgst: true },
+    { rowType: 'record', style: 'subsec', title: '-  SEZWOP', id: 'B2B_SEZWOP', docType: 'Invoice', noIgst: true, noCgst: true, noSgst: true, noCess: true },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '6C - Deemed Exports – DE' },
+    { rowType: 'record', title: 'Total', id: 'B2B_6C', docType: 'Invoice' },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '7 - Taxable supplies (Net of debit and credit notes) to unregistered persons (other than the supplies covered in Table 5) - B2CS (Others)' },
+    { rowType: 'record', title: 'Total', id: 'B2CS', docType: 'Net Value' },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '8 - Nil rated, exempted and non GST outward supplies' },
+    { rowType: 'record', title: 'Total', id: 'NIL', docType: 'Invoice', noIgst: true, noCgst: true, noSgst: true, noCess: true, colSpan: 3 },
+    { rowType: 'record', style: 'subsec', title: '-  Nil', id: 'NIL-NilRated', docType: 'Invoice', noIgst: true, noCgst: true, noSgst: true, noCess: true, colSpan: 3 },
+    { rowType: 'record', style: 'subsec', title: '-  Exempted', id: 'NIL-Exempt', docType: 'Invoice', noIgst: true, noCgst: true, noSgst: true, noCess: true, colSpan: 3 },
+    { rowType: 'record', style: 'subsec', title: '-  Non-GST', id: 'NIL-NonGst', docType: 'Invoice', noIgst: true, noCgst: true, noSgst: true, noCess: true, colSpan: 3 },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '9A - Amendment to taxable outward supplies made to registered person in returns of earlier tax periods in table 4 - B2B Regular' },
+    { rowType: 'record', title: 'Amended amount - Total', id: 'B2BA_4A', docType: 'Invoice' },
+    { rowType: 'record', title: 'Net differential amount (Amended - Original)', id: 'B2BA_4A_NET', docType: '', noCount: true },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '9A - Amendment to taxable outward supplies made to registered person in returns of earlier tax periods in table 4 - B2B Reverse charge' },
+    { rowType: 'record', title: 'Amended amount - Total', id: 'B2BA_4B', docType: 'Invoice' },
+    { rowType: 'record', title: 'Net differential amount (Amended - Original)', id: 'B2BA_4B_NET', docType: '', noCount: true },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '9A - Amendment to Inter-State supplies made to unregistered person (where invoice value is more than Rs.2.5 lakh) in returns of earlier tax periods in table 5 - B2CL (Large)' },
+    { rowType: 'record', title: 'Amended amount - Total', id: 'B2CLA', docType: 'Invoice', noCgst: true, noSgst: true },
+    { rowType: 'record', title: 'Net differential amount (Amended - Original)', id: 'B2CLA_NET', docType: '', noCount: true, noCgst: true, noSgst: true },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '9A - Amendment to Export supplies in returns of earlier tax periods in table 6A (EXPWP/EXPWOP)' },
+    { rowType: 'record', title: 'Amended amount - Total', id: 'EXPA', docType: 'Invoice', noCgst: true, noSgst: true },
+    { rowType: 'record', title: 'Net differential amount (Amended - Original)', id: 'EXPA_NET', docType: '', noCount: true, noCgst: true, noSgst: true },
+    { rowType: 'record', style: 'subsec', title: '-  EXPWP', id: 'EXPA_EXPWP_NET', docType: 'Invoice', noCgst: true, noSgst: true },
+    { rowType: 'record', style: 'subsec', title: '-  EXPWOP', id: 'EXPA_EXPWOP_NET', docType: 'Invoice', noIgst: true, noCgst: true, noSgst: true, noCess: true },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '9A - Amendment to supplies made to SEZ units or SEZ developers in returns of earlier tax periods in table 6B (SEZWP/SEZWOP)' },
+    { rowType: 'record', title: 'Amended amount - Total', id: 'B2BA_SEZ', docType: 'Invoice', noCgst: true, noSgst: true },
+    { rowType: 'record', title: 'Net differential amount (Amended - Original)', id: 'B2BA_SEZ_NET', docType: '', noCount: true, noCgst: true, noSgst: true },
+    { rowType: 'record', style: 'subsec', title: '-  SEZWP', id: 'B2BA_SEZWP_NET', docType: 'Invoice', noCgst: true, noSgst: true },
+    { rowType: 'record', style: 'subsec', title: '-  SEZWOP', id: 'B2BA_SEZWOP_NET', docType: 'Invoice', noIgst: true, noCgst: true, noSgst: true, noCess: true },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '9A - Amendment to Deemed Exports in returns of earlier tax periods in table 6C (DE)' },
+    { rowType: 'record', title: 'Amended amount - Total', id: 'B2BA_6C', docType: 'Invoice' },
+    { rowType: 'record', title: 'Net differential amount (Amended - Original)', id: 'B2BA_6C_NET', docType: '', noCount: true },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '9B - Credit/Debit Notes (Registered) – CDNR' },
+    { rowType: 'record', title: 'Total - Net off debit/credit notes (Debit notes - Credit notes)', id: 'CDNR', docType: 'Note' },
+    { rowType: 'sub-header', style: 'cdnsubsec', subHeader: 'Credit / Debit notes issued to registered person for taxable outward supplies in table 4 other than table 6 - B2B Regular' },
+    { rowType: 'record', style: 'subSubsec', title: 'Net Total (Debit notes – Credit notes)', id: 'CDNR_4A', docType: 'Note' },
+    { rowType: 'sub-header', style: 'cdnsubsec', subHeader: 'Credit / Debit notes issued to registered person for taxable outward supplies in table 4 other than table 6 - B2B Reverse charge' },
+    { rowType: 'record', style: 'subSubsec', title: 'Net Total (Debit notes – Credit notes)', id: 'CDNR_4B', docType: 'Note' },
+    { rowType: 'sub-header', style: 'cdnsubsec', subHeader: 'Credit / Debit notes issued to registered person for taxable outward supplies in table 6B - SEZWP/SEZWOP' },
+    { rowType: 'record', style: 'subSubsec', title: 'Net Total (Debit notes – Credit notes)', id: 'CDNR_SEZ', docType: 'Note', noCgst: true, noSgst: true },
+    { rowType: 'sub-header', style: 'cdnsubsec', subHeader: 'Credit / Debit notes issued to registered person for taxable outward supplies in table 6C – DE' },
+    { rowType: 'record', style: 'subSubsec', title: 'Net Total (Debit notes – Credit notes)', id: 'CDNR_6C', docType: 'Note' },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '9B - Credit/Debit Notes (Unregistered) – CDNUR' },
+    { rowType: 'record', title: 'Total - Net off debit/credit notes (Debit notes - Credit notes)', id: 'CDNUR', docType: 'Note', noCgst: true, noSgst: true },
+    { rowType: 'sub-header', style: 'subsec', subHeader: 'Unregistered Type' },
+    { rowType: 'record', style: 'subSubsec', title: '-  B2CL', id: 'CDNUR_B2CL', docType: 'Note', noCgst: true, noSgst: true },
+    { rowType: 'record', style: 'subSubsec', title: '-  EXPWP', id: 'CDNUR_EXPWP', docType: 'Note', noCgst: true, noSgst: true },
+    { rowType: 'record', style: 'subSubsec', title: '-  EXPWOP', id: 'CDNUR_EXPWOP', docType: 'Note', noIgst: true, noCgst: true, noSgst: true, noCess: true },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '9C - Amended Credit/Debit Notes (Registered) - CDNRA' },
+    { rowType: 'record', title: 'Amended amount - Total', id: 'CDNRA', docType: 'Note' },
+    { rowType: 'record', title: 'Net Differential amount (Net Amended Debit notes - Net Amended Credit notes) - Total', id: 'CDNRA_NET', docType: '', noCount: true },
+    { rowType: 'sub-header', style: 'cdnsubsec', subHeader: 'Amended Credit / Debit notes issued to registered person for taxable outward supplies in table 4 other than table 6 - B2B Regular' },
+    { rowType: 'record', style: 'subSubsec', title: 'Net total (Net Amended Debit notes - Net Amended Credit notes)', id: 'CDNRA_4A_NET', docType: 'Note' },
+    { rowType: 'sub-header', style: 'cdnsubsec', subHeader: 'Amended Credit / Debit notes issued to registered person for taxable outward supplies in table 4 other than table 6 - B2B Reverse charge' },
+    { rowType: 'record', style: 'subSubsec', title: 'Net total (Net Amended Debit notes - Net Amended Credit notes)', id: 'CDNRA_4B_NET', docType: 'Note' },
+    { rowType: 'sub-header', style: 'cdnsubsec', subHeader: 'Amended Credit / Debit notes issued to registered person for taxable outward supplies in table 6B - SEZWP/SEZWOP' },
+    { rowType: 'record', style: 'subSubsec', title: 'Net total (Net Amended Debit notes - Net Amended Credit notes)', id: 'CDNRA_SEZ_NET', docType: 'Note', noCgst: true, noSgst: true },
+    { rowType: 'sub-header', style: 'cdnsubsec', subHeader: 'Amended Credit / Debit notes issued to registered person for taxable outward supplies in table 6C – DE' },
+    { rowType: 'record', style: 'subSubsec', title: 'Net total (Net Amended Debit notes - Net Amended Credit notes)', id: 'CDNRA_6C_NET', docType: 'Note' },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '9C - Amended Credit/Debit Notes (Unregistered) - CDNURA' },
+    { rowType: 'record', title: 'Amended amount - Total', id: 'CDNURA', docType: 'Note', noCgst: true, noSgst: true },
+    { rowType: 'record', title: 'Net Differential amount (Net Amended Debit notes - Net Amended Credit notes) - Total', id: 'CDNURA_NET', docType: '', noCount: true },
+    { rowType: 'sub-header', style: 'subsec', subHeader: 'Unregistered Type' },
+    { rowType: 'record', style: 'subSubsec', title: '-  B2CL', id: 'CDNURA_B2CL_NET', docType: 'Note', noCgst: true, noSgst: true },
+    { rowType: 'record', style: 'subSubsec', title: '-  EXPWP', id: 'CDNURA_EXPWP_NET', docType: 'Note', noCgst: true, noSgst: true },
+    { rowType: 'record', style: 'subSubsec', title: '-  EXPWOP', id: 'CDNURA_EXPWOP_NET', docType: 'Note', noIgst: true, noCgst: true, noSgst: true, noCess: true },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '10 - Amendment to taxable outward supplies made to unregistered person in returns for earlier tax periods in table 7 - B2C (Others)' },
+    { rowType: 'record', title: 'Amended amount - Total', id: 'B2CSA', docType: 'Net Value' },
+    { rowType: 'record', title: 'Net differential amount (Amended - Original)', id: 'B2CSA_NET', docType: '', noCount: true },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '11A(1), 11A(2) - Advances received for which invoice has not been issued (tax amount to be added to the output tax liability) (Net of refund vouchers)' },
+    { rowType: 'record', title: 'Total', id: 'AT', docType: 'Net Value' },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '11B(1), 11B(2) - Advance amount received in earlier tax period and adjusted against the supplies being shown in this tax period in Table Nos. 4, 5, 6 and 7' },
+    { rowType: 'record', title: 'Total', id: 'TXPD', docType: 'Net Value' },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '11A - Amendment to advances received in returns for earlier tax periods in table 11A(1), 11A(2)' },
+    { rowType: 'record', title: 'Amended amount - Total', id: 'ATA', docType: 'Net Value' },
+    { rowType: 'record', title: 'Total', id: 'ATA_NET', docType: '', noCount: true },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '11B - Amendment to advances adjusted in returns for earlier tax periods in table 11B(1), 11B(2)' },
+    { rowType: 'record', title: 'Amended amount - Total', id: 'TXPDA', docType: 'Net Value' },
+    { rowType: 'record', title: 'Total', id: 'TXPDA_NET', docType: '', noCount: true },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '12 - HSN-wise summary of outward supplies' },
+    { rowType: 'record', title: 'Total', id: 'HSN', docType: 'NA' },
+    { rowType: 'blank' },
+    { rowType: 'sub-header', subHeader: '13 - Documents issued' },
+    { rowType: 'record', title: 'Net issued documents', id: 'DOC_ISSUE', docType: 'All Documents', noIgst: true, noCgst: true, noSgst: true, noCess: true },
+    { rowType: 'blank', requires: 'SUPECOM' },
+    { rowType: 'sub-header', subHeader: '14 - Supplies made through E-Commerce Operators', requires: 'SUPECOM' },
+    { rowType: 'record', title: 'Total', id: 'SUPECOM', docType: 'Net Value', requires: 'SUPECOM' },
+    { requires: 'SUPECOM', rowType: 'record', style: 'subsec', title: '(a) Liable to collect tax u/s 52', id: 'SUPECOM_14A', docType: 'Net Value' },
+    { requires: 'SUPECOM', rowType: 'record', style: 'subsec', title: '(b) Liable to pay tax u/s 9(5)', id: 'SUPECOM_14B', docType: 'Net Value' },
+    { rowType: 'blank', requires: 'SUPECOMA' },
+    { rowType: 'sub-header', subHeader: '14A - Amended Supplies made through E-Commerce Operators', requires: 'SUPECOMA' },
+    { rowType: 'record', title: 'Amended amount - Total', id: 'SUPECOMA', docType: 'Net Value', requires: 'SUPECOMA' },
+    { requires: 'SUPECOMA', rowType: 'record', title: 'Net differential amount (Amended - Original)', id: 'SUPECOMA_NET', docType: '', noCount: true },
+    { rowType: 'sub-header', style: 'subsec', subHeader: '(a) Liable to collect tax u/s 52', requires: 'SUPECOMA' },
+    { requires: 'SUPECOMA', rowType: 'record', style: 'subSubsec', title: 'Amended amount - Total', id: 'SUPECOMA_14A', docType: 'Net Value' },
+    { requires: 'SUPECOMA', rowType: 'record', style: 'subSubsec', title: 'Net differential amount (Amended - Original)', id: 'SUPECOMA_14A_NET', docType: '', noCount: true },
+    { rowType: 'sub-header', style: 'subsec', subHeader: '(b) Liable to pay tax u/s 9(5)', requires: 'SUPECOMA' },
+    { requires: 'SUPECOMA', rowType: 'record', style: 'subSubsec', title: 'Amended amount - Total', id: 'SUPECOMA_14B', docType: 'Net Value' },
+    { requires: 'SUPECOMA', rowType: 'record', style: 'subSubsec', title: 'Net differential amount (Amended - Original)', id: 'SUPECOMA_14B_NET', docType: '', noCount: true },
+    { rowType: 'blank', requires: 'ECOM' },
+    { rowType: 'sub-header', subHeader: '15 - Supplies U/s 9(5)', requires: 'ECOM' },
+    { rowType: 'record', title: 'Total', id: 'ECOM', docType: 'Document/Net Value', requires: 'ECOM' },
+    { requires: 'ECOM', rowType: 'record', style: 'subsec', title: '-  For Registered Recipients', id: 'ECOM_REGD', docType: 'Document' },
+    { requires: 'ECOM', rowType: 'record', style: 'subSubsec', title: '-  Regular', id: 'ECOM_REG', docType: 'Document' },
+    { requires: 'ECOM', rowType: 'record', style: 'subSubsec', title: '-  DE', id: 'ECOM_DE', docType: 'Document' },
+    { requires: 'ECOM', rowType: 'record', style: 'subSubsec', title: '-  SEZWP', id: 'ECOM_SEZWP', docType: 'Document', noCgst: true, noSgst: true },
+    { requires: 'ECOM', rowType: 'record', style: 'subSubsec', title: '-  SEZWOP', id: 'ECOM_SEZWOP', docType: 'Document', noIgst: true, noCgst: true, noSgst: true, noCess: true },
+    { requires: 'ECOM', rowType: 'record', style: 'subsec', title: '-  For Unregistered Recipients', id: 'ECOM_UNREG', docType: 'Net Value' },
+    { rowType: 'blank', requires: 'ECOMA_REGD' },
+    { rowType: 'sub-header', subHeader: '15A (I) - Amended Supplies U/s 9(5) - For Registered Recipients', requires: 'ECOMA_REGD' },
+    { rowType: 'record', title: 'Amended amount - Total', id: 'ECOMA_REGD', docType: 'Document', requires: 'ECOMA_REGD' },
+    { requires: 'ECOMA_REGD', rowType: 'record', title: 'Net differential amount (Amended - Original)', id: 'ECOMA_REGD_NET', docType: '', noCount: true },
+    { requires: 'ECOMA_REGD', rowType: 'record', style: 'subSubsec', title: '-  Regular', id: 'ECOMA_REG_NET', docType: 'Document' },
+    { requires: 'ECOMA_REGD', rowType: 'record', style: 'subSubsec', title: '-  DE', id: 'ECOMA_DE_NET', docType: 'Document' },
+    { requires: 'ECOMA_REGD', rowType: 'record', style: 'subSubsec', title: '-  SEZWP', id: 'ECOMA_SEZWP_NET', docType: 'Document', noCgst: true, noSgst: true },
+    { requires: 'ECOMA_REGD', rowType: 'record', style: 'subSubsec', title: '-  SEZWOP', id: 'ECOMA_SEZWOP_NET', docType: 'Document', noIgst: true, noCgst: true, noSgst: true, noCess: true },
+    { rowType: 'blank', requires: 'ECOMA_UNREG' },
+    { rowType: 'sub-header', subHeader: '15A (II) - Amended Supplies U/s 9(5) - For Unregistered Recipients', requires: 'ECOMA_UNREG' },
+    { rowType: 'record', title: 'Amended amount - Total', id: 'ECOMA_UNREG', docType: 'Net Value', requires: 'ECOMA_UNREG' },
+    { requires: 'ECOMA_UNREG', rowType: 'record', title: 'Net differential amount (Amended - Original)', id: 'ECOMA_UNREG_NET', docType: '', noCount: true },
+    { rowType: 'blank' },
+    { rowType: 'record', title: 'Total Liability (Outward supplies other than Reverse charge)', colSpan: 3, id: 'TTL_LIAB', docType: '', fillColor: '#ED7D31' },
+  ];
+
+  function parseGstr1SummaryMap(sum) {
+    const items = new Map();
+    const raw = new Map();
+    const secList = Array.isArray(sum && sum.sec_sum) ? sum.sec_sum : [];
+    for (const sec of secList) {
+      if (!sec || !sec.sec_nm) continue;
+      raw.set(sec.sec_nm, sec);
+      if (Array.isArray(sec.sub_sections)) {
+        for (const sub of sec.sub_sections) {
+          if (!sub) continue;
+          const k = sub.sec_nm || `${sec.sec_nm}_${sub.typ}`;
+          raw.set(k, sub);
+        }
+      }
+    }
+
+    const optNum = (v) => (v === undefined || v === null || v === '' ? undefined : num(v));
+    const sumOpt = (...vals) => {
+      const present = vals.filter((v) => v !== undefined);
+      if (present.length === 0) return undefined;
+      return present.reduce((a, b) => a + b, 0);
+    };
+
+    const addSec = (secKey, tableNo, isNet = false, aliasId = null) => {
+      const id = aliasId || secKey;
+      const o = raw.get(secKey);
+      if (!o) {
+        items.set(id, undefined);
+        return;
+      }
+      const entry = {
+        id,
+        tableNo,
+        recordCount: optNum(o.ttl_rec),
+        invoiceValue: optNum(isNet ? o.ttl_val : o.act_val ?? o.ttl_val),
+        taxableValue: optNum(isNet ? o.ttl_tax : o.act_tax ?? o.ttl_tax),
+        igst: optNum(isNet ? o.ttl_igst : o.act_igst ?? o.ttl_igst),
+        cgst: optNum(isNet ? o.ttl_cgst : o.act_cgst ?? o.ttl_cgst),
+        sgst: optNum(isNet ? o.ttl_sgst : o.act_sgst ?? o.ttl_sgst),
+        cess: optNum(isNet ? o.ttl_cess : o.act_cess ?? o.ttl_cess),
+        docIssued: optNum(o.ttl_doc_issued),
+        docCancelled: optNum(o.ttl_doc_cancelled),
+        docNetIssued: optNum(o.net_doc_issued),
+        nilRated: optNum(o.ttl_nilsup_amt),
+        exempt: optNum(o.ttl_expt_amt),
+        nonGst: optNum(o.ttl_ngsup_amt),
+        isNet: Boolean(isNet),
+      };
+      items.set(id, entry);
+      if (id === 'NIL') {
+        items.set('NIL-NilRated', { id: 'NIL-NilRated', tableNo, invoiceValue: entry.nilRated, taxableValue: entry.nilRated });
+        items.set('NIL-Exempt', { id: 'NIL-Exempt', tableNo, invoiceValue: entry.exempt, taxableValue: entry.exempt });
+        items.set('NIL-NonGst', { id: 'NIL-NonGst', tableNo, invoiceValue: entry.nonGst, taxableValue: entry.nonGst });
+      }
+    };
+
+    const mergeSec = (targetId, ...srcKeys) => {
+      const list = srcKeys.map((k) => items.get(k));
+      if (list.every((x) => x === undefined)) {
+        items.set(targetId, undefined);
+        return;
+      }
+      const first = list.find((x) => x !== undefined);
+      items.set(targetId, {
+        id: targetId,
+        tableNo: (first && first.tableNo) || '',
+        recordCount: sumOpt(...list.map((x) => x && x.recordCount)),
+        invoiceValue: sumOpt(...list.map((x) => x && x.invoiceValue)),
+        taxableValue: sumOpt(...list.map((x) => x && x.taxableValue)),
+        igst: sumOpt(...list.map((x) => x && x.igst)),
+        cgst: sumOpt(...list.map((x) => x && x.cgst)),
+        sgst: sumOpt(...list.map((x) => x && x.sgst)),
+        cess: sumOpt(...list.map((x) => x && x.cess)),
+        isNet: false,
+      });
+    };
+
+    addSec('B2B', '4A, 4B, 4C, 6B, 6C');
+    addSec('B2B_4A', '4A');
+    addSec('B2B_4B', '4B');
+    addSec('B2B_SEZWP', '6B');
+    addSec('B2B_SEZWOP', '6B');
+    addSec('B2B_6C', '6C');
+    addSec('B2CL', '5A');
+    addSec('CDNR', '9B');
+    addSec('CDNR_4A', '9B');
+    addSec('CDNR_4B', '9B');
+    addSec('CDNR_6C', '9B');
+    addSec('CDNR_SEZWP', '9B');
+    addSec('CDNR_SEZWOP', '9B');
+    addSec('CDNUR', '9B');
+    addSec('CDNUR_B2CL', '9B');
+    addSec('CDNUR_EXPWP', '9B');
+    addSec('CDNUR_EXPWOP', '9B');
+    addSec('EXP', '6A');
+    addSec('EXP_EXPWP', '6A');
+    addSec('EXP_EXPWOP', '6A');
+    addSec('B2CS', '7');
+    addSec('NIL', '8');
+    addSec('AT', '11A(1), 11A(2)');
+    addSec('TXPD', '11B(1), 11B(2)');
+    addSec('HSN', '12');
+    addSec('DOC_ISSUE', '13');
+    addSec('B2BA', '9A');
+    addSec('B2BA', '9A', true, 'B2BA_NET');
+    addSec('B2BA_4A', '9A');
+    addSec('B2BA_4A', '9A', true, 'B2BA_4A_NET');
+    addSec('B2BA_4B', '9A');
+    addSec('B2BA_4B', '9A', true, 'B2BA_4B_NET');
+    addSec('B2BA_SEZWP', '9A');
+    addSec('B2BA_SEZWP', '9A', true, 'B2BA_SEZWP_NET');
+    addSec('B2BA_SEZWOP', '9A');
+    addSec('B2BA_SEZWOP', '9A', true, 'B2BA_SEZWOP_NET');
+    addSec('B2BA_6C', '9A');
+    addSec('B2BA_6C', '9A', true, 'B2BA_6C_NET');
+    addSec('B2CLA', '9A');
+    addSec('B2CLA', '9A', true, 'B2CLA_NET');
+    addSec('CDNRA', '9C');
+    addSec('CDNRA', '9C', true, 'CDNRA_NET');
+    addSec('CDNRA_4A', '9C');
+    addSec('CDNRA_4A', '9C', true, 'CDNRA_4A_NET');
+    addSec('CDNRA_4B', '9C');
+    addSec('CDNRA_4B', '9C', true, 'CDNRA_4B_NET');
+    addSec('CDNRA_6C', '9C');
+    addSec('CDNRA_6C', '9C', true, 'CDNRA_6C_NET');
+    addSec('CDNRA_SEZWP', '9C');
+    addSec('CDNRA_SEZWP', '9C', true, 'CDNRA_SEZWP_NET');
+    addSec('CDNRA_SEZWOP', '9C');
+    addSec('CDNRA_SEZWOP', '9C', true, 'CDNRA_SEZWOP_NET');
+    addSec('CDNURA', '9C');
+    addSec('CDNURA', '9C', true, 'CDNURA_NET');
+    addSec('CDNURA_B2CL', '9C');
+    addSec('CDNURA_B2CL', '9C', true, 'CDNURA_B2CL_NET');
+    addSec('CDNURA_EXPWP', '9C');
+    addSec('CDNURA_EXPWP', '9C', true, 'CDNURA_EXPWP_NET');
+    addSec('CDNURA_EXPWOP', '9C');
+    addSec('CDNURA_EXPWOP', '9C', true, 'CDNURA_EXPWOP_NET');
+    addSec('EXPA', '9A');
+    addSec('EXPA', '9A', true, 'EXPA_NET');
+    addSec('EXPA_EXPWP', '9A');
+    addSec('EXPA_EXPWP', '9A', true, 'EXPA_EXPWP_NET');
+    addSec('EXPA_EXPWOP', '9A');
+    addSec('EXPA_EXPWOP', '9A', true, 'EXPA_EXPWOP_NET');
+    addSec('B2CSA', '10');
+    addSec('B2CSA', '10', true, 'B2CSA_NET');
+    addSec('ATA', '11A');
+    addSec('ATA', '11A', true, 'ATA_NET');
+    addSec('TXPDA', '11B');
+    addSec('TXPDA', '11B', true, 'TXPDA_NET');
+    addSec('SUPECOM', '14');
+    addSec('SUPECOM_14A', '14');
+    addSec('SUPECOM_14B', '14');
+    addSec('SUPECOMA', '14A');
+    addSec('SUPECOMA', '14A', true, 'SUPECOMA_NET');
+    addSec('SUPECOMA_14A', '14A');
+    addSec('SUPECOMA_14A', '14A', true, 'SUPECOMA_14A_NET');
+    addSec('SUPECOMA_14B', '14A');
+    addSec('SUPECOMA_14B', '14A', true, 'SUPECOMA_14B_NET');
+    addSec('ECOM', '15');
+    addSec('ECOM_REG', '15');
+    addSec('ECOM_DE', '15');
+    addSec('ECOM_SEZWP', '15');
+    addSec('ECOM_SEZWOP', '15');
+    addSec('ECOM_UNREG', '15');
+    mergeSec('ECOM_REGD', 'ECOM_REG', 'ECOM_DE', 'ECOM_SEZWP', 'ECOM_SEZWOP');
+    addSec('ECOMA_REG', '15A');
+    addSec('ECOMA_REG', '15A', true, 'ECOMA_REG_NET');
+    addSec('ECOMA_DE', '15A');
+    addSec('ECOMA_DE', '15A', true, 'ECOMA_DE_NET');
+    addSec('ECOMA_SEZWP', '15A');
+    addSec('ECOMA_SEZWP', '15A', true, 'ECOMA_SEZWP_NET');
+    addSec('ECOMA_SEZWOP', '15A');
+    addSec('ECOMA_SEZWOP', '15A', true, 'ECOMA_SEZWOP_NET');
+    mergeSec('ECOMA_REGD', 'ECOMA_REG', 'ECOMA_DE', 'ECOMA_SEZWP', 'ECOMA_SEZWOP');
+    mergeSec('ECOMA_REGD_NET', 'ECOMA_REG_NET', 'ECOMA_DE_NET', 'ECOMA_SEZWP_NET', 'ECOMA_SEZWOP_NET');
+    addSec('ECOMA_UNREG', '15A');
+    addSec('ECOMA_UNREG', '15A', true, 'ECOMA_UNREG_NET');
+    addSec('TTL_LIAB', 'ALL');
+
+    if (items.get('B2B_SEZ') === undefined) mergeSec('B2B_SEZ', 'B2B_SEZWP', 'B2B_SEZWOP');
+    if (items.get('B2BA_SEZ') === undefined) mergeSec('B2BA_SEZ', 'B2BA_SEZWP', 'B2BA_SEZWOP');
+    if (items.get('B2BA_SEZ_NET') === undefined) mergeSec('B2BA_SEZ_NET', 'B2BA_SEZWP_NET', 'B2BA_SEZWOP_NET');
+    if (items.get('CDNR_SEZ') === undefined) mergeSec('CDNR_SEZ', 'CDNR_SEZWP', 'CDNR_SEZWOP');
+    if (items.get('CDNRA_SEZ') === undefined) mergeSec('CDNRA_SEZ', 'CDNRA_SEZWP', 'CDNRA_SEZWOP');
+    if (items.get('CDNRA_SEZ_NET') === undefined) mergeSec('CDNRA_SEZ_NET', 'CDNRA_SEZWP_NET', 'CDNRA_SEZWOP_NET');
+
+    const nilItem = items.get('NIL');
+    if (nilItem !== undefined) {
+      const nilTot = sumOpt(nilItem.nilRated, nilItem.exempt, nilItem.nonGst);
+      nilItem.invoiceValue = nilTot;
+      nilItem.taxableValue = nilTot;
+    }
+
+    return {
+      gstin: (sum && sum.gstin) || '',
+      format: sum && sum.newSumFlag ? 'New' : 'Old',
+      items,
+    };
+  }
+
   function buildGstr1PdfDocDef(bundle) {
     const fd = bundle.formDetails || {};
     const sum = bundle.summary || {};
     const status = String(fd.status || '').toUpperCase();
-    const isFiled = status === 'FIL' || status === 'FRZ';
-    const isIff = String(bundle.uPref || '').toUpperCase() === 'Q' && (parseInt(String(bundle.rtnPrd).slice(0, 2), 10) % 3 !== 0);
-    const watermarkText = status === 'FIL' ? '  FINAL  ' : '  DRAFT  ';
+    if (status !== 'FIL') {
+      throw new Error('Only filed GSTR-1 / IFF returns (status FIL) can be exported as PDF.');
+    }
 
+    const isIff =
+      (fd.gstr1IFF && String(fd.gstr1IFF.form || '').toUpperCase() === 'IFF') ||
+      (String(bundle.uPref || '').toUpperCase() === 'Q' && parseInt(String(bundle.rtnPrd).slice(0, 2), 10) % 3 !== 0);
+
+    const parsed = parseGstr1SummaryMap(sum);
     const finYr = fd.fy || formatFyFromRtnPrd(bundle.rtnPrd);
     const periodLabel = fd.fm || formatPeriodText(bundle.rtnPrd, bundle.uPref);
     const arnDate = String(fd.fil_dt || '').replace(/-/g, '/');
 
-    const secList = Array.isArray(sum.sec_sum) ? sum.sec_sum : [];
+    const optCnt = (v) => (v !== undefined && v !== null ? String(v) : '');
+    const optAmt = (v) => (v !== undefined && v !== null ? Number(v).toFixed(2) : '');
+
+    if (parsed.format === 'Old') {
+      const oldSections = isIff
+        ? [
+            { name: 'B2B', desc: 'B2B Invoices' },
+            { name: 'CDNR', desc: 'Credit / Debit Notes (Registered)' },
+            { name: 'B2BA', desc: 'Amended B2B Invoices' },
+            { name: 'CDNRA', desc: 'Amended Credit/Debit Notes (Registered)' },
+          ]
+        : [
+            { name: 'B2B', desc: 'B2B Invoices' },
+            { name: 'B2CL', desc: 'B2C (Large) Invoices' },
+            { name: 'CDNR', desc: 'Credit / Debit Notes (Registered)' },
+            { name: 'CDNUR', desc: 'Credit / Debit Notes (Unregistered)' },
+            { name: 'EXP', desc: 'Exports Invoices' },
+            { name: 'B2CS', desc: 'B2C (Others)' },
+            { name: 'NIL', desc: 'Nil rated, exempted and non GST outward supplies' },
+            { name: 'AT', desc: 'Tax Liability (Advances Received)' },
+            { name: 'TXPD', desc: 'Adjustment of Advances' },
+            { name: 'HSN', desc: 'HSN-wise summary of outward supplies' },
+            { name: 'DOC_ISSUE', desc: 'Documents Issued' },
+            { name: 'B2BA', desc: 'Amended B2B Invoices' },
+            { name: 'B2CLA', desc: 'Amended B2C (Large) Invoices' },
+            { name: 'CDNRA', desc: 'Amended Credit/Debit Notes (Registered)' },
+            { name: 'CDNURA', desc: 'Amended Credit/Debit Notes (Unregistered)' },
+            { name: 'EXPA', desc: 'Amended Exports Invoices' },
+            { name: 'B2CSA', desc: 'Amended B2C(Others)' },
+            { name: 'ATA', desc: 'Amendment of Advance Received' },
+            { name: 'TXPDA', desc: 'Amendment of Adjustment of Advances' },
+          ];
+
+      const oldContent = [
+        { text: isIff ? 'Invoice Furnishing Facility (IFF)' : 'Form GSTR-1', style: 'header' },
+        { text: '[See rule 59(1)]', style: 'header' },
+        { text: 'Details of outward supplies of goods or services', style: 'header' },
+        {
+          style: 'retprd',
+          table: {
+            widths: ['55%', '45%'],
+            body: [
+              [{ text: 'Financial year', fillColor: '#fbe4d5' }, finYr],
+              [{ text: 'Tax period', fillColor: '#fbe4d5' }, periodLabel],
+            ],
+          },
+          layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+        },
+        {
+          style: 'tableExample',
+          table: {
+            widths: ['35%', '65%'],
+            body: [
+              ['1. GSTIN', fd.gstin || bundle.gstin || '-'],
+              ['2(a) Legal name of the registered person', fd.ln || fd.bn || '-'],
+              ['2(b) Trade name, if any', fd.tn || fd.bn || '-'],
+              ['2(c) ARN', fd.arn || '-'],
+              ['2(d) ARN date', arnDate || '-'],
+            ],
+          },
+          layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+        },
+      ];
+
+      for (const sec of oldSections) {
+        const it = parsed.items.get(sec.name);
+        if (!it) continue;
+        oldContent.push({ text: `${it.tableNo} – ${sec.desc}`, bold: true, fontSize: 9, margin: [0, 6, 0, 2] });
+        if (it.id === 'B2CL' || it.id === 'B2CLA') {
+          oldContent.push({
+            style: 'tableExample',
+            table: {
+              headerRows: 1,
+              widths: ['17%', '21.5%', '21.5%', '21.5%', '18.5%'],
+              body: [
+                ['No. of Records', 'Total Invoice value', 'Total Taxable value', 'Total Integrated Tax', 'Total Cess'],
+                [optCnt(it.recordCount), optAmt(it.invoiceValue), optAmt(it.taxableValue), optAmt(it.igst), optAmt(it.cess)],
+              ],
+            },
+          });
+        } else if (it.id === 'CDNUR' || it.id === 'CDNURA') {
+          oldContent.push({
+            style: 'tableExample',
+            table: {
+              headerRows: 1,
+              widths: ['17%', '21.5%', '21.5%', '21.5%', '18.5%'],
+              body: [
+                ['No. of Records', 'Total Note value', 'Total Taxable value', 'Total Integrated Tax', 'Total Cess'],
+                [optCnt(it.recordCount), optAmt(it.invoiceValue), optAmt(it.taxableValue), optAmt(it.igst), optAmt(it.cess)],
+              ],
+            },
+          });
+        } else if (it.id === 'EXP' || it.id === 'EXPA') {
+          oldContent.push({
+            style: 'tableExample',
+            table: {
+              headerRows: 1,
+              widths: ['25%', '25%', '25%', '25%'],
+              body: [
+                ['No. of Records', 'Total Invoice value', 'Total Taxable value', 'Total Integrated Tax'],
+                [optCnt(it.recordCount), optAmt(it.invoiceValue), optAmt(it.taxableValue), optAmt(it.igst)],
+              ],
+            },
+          });
+        } else if (it.id === 'NIL') {
+          oldContent.push({
+            style: 'tableExample',
+            table: {
+              headerRows: 1,
+              widths: ['25%', '25%', '25%', '25%'],
+              body: [
+                ['No. of Records', 'Total Nil Amount', 'Total Exempted Amount', 'Total Non-GST Amount'],
+                [optCnt(it.recordCount), optAmt(it.nilRated), optAmt(it.exempt), optAmt(it.nonGst)],
+              ],
+            },
+          });
+        } else if (it.id === 'DOC_ISSUE') {
+          oldContent.push({
+            style: 'tableExample',
+            table: {
+              headerRows: 1,
+              widths: ['25%', '25%', '25%', '25%'],
+              body: [
+                ['No. of Records', 'Documents Issued', 'Documents Cancelled', 'Net Issued Documents'],
+                [optCnt(it.recordCount), optCnt(it.docIssued), optCnt(it.docCancelled), optCnt(it.docNetIssued)],
+              ],
+            },
+          });
+        } else {
+          oldContent.push({
+            style: 'tableExample',
+            table: {
+              headerRows: 1,
+              body: [
+                [
+                  'No. of Records',
+                  it.id === 'CDNR' || it.id === 'CDNRA' ? 'Total Note Value' : 'Total Invoice Value',
+                  'Total Taxable Value',
+                  'Total Integrated Tax',
+                  'Total Central Tax',
+                  'Total State/UT Tax',
+                  'Total Cess',
+                ],
+                [
+                  optCnt(it.recordCount),
+                  it.id === 'HSN' ? 'NA' : optAmt(it.invoiceValue),
+                  optAmt(it.taxableValue),
+                  optAmt(it.igst),
+                  optAmt(it.cgst),
+                  optAmt(it.sgst),
+                  optAmt(it.cess),
+                ],
+              ],
+            },
+          });
+        }
+      }
+
+      oldContent.push(
+        { text: 'Verification:', alignment: 'left', margin: [0, 8, 0, 2], fontSize: 9, bold: true },
+        {
+          text: 'I hereby solemnly affirm and declare that the information given herein above is true and correct to the best of my knowledge and belief and nothing has been concealed therefrom and in case of any reduction in output tax liability the benefit thereof has been/ will be passed on to the recipient of supply.',
+          alignment: 'left',
+          fontSize: 8.5,
+        },
+        { text: `Date: ${arnDate}`, alignment: 'left', margin: [0, 8, 0, 0], fontSize: 8.5 },
+        { text: 'Signature', alignment: 'left', fontSize: 8.5 },
+        { text: `Name of Authorized Signatory: ${fd.auth_name || ''}`, alignment: 'left', fontSize: 8.5 },
+        { text: `Designation/Status: ${fd.auth_dg || ''}`, alignment: 'left', fontSize: 8.5 }
+      );
+
+      return {
+        pageSize: 'A4',
+        pageOrientation: 'landscape',
+        watermark: { text: 'FINAL', color: 'black', opacity: 0.14, bold: true, fontSize: 160 },
+        content: oldContent,
+        styles: {
+          header: { fontSize: 11.5, bold: true, alignment: 'center', margin: [0, 3, 0, 0] },
+          tableExample: { fontSize: 7.5, margin: [0, 4, 0, 8] },
+          retprd: { fontSize: 7.5, margin: [560, 4, 0, 6] },
+        },
+      };
+    }
+
+    // New GSTR-1 / IFF Format (newSumFlag === true)
     const tableBody = [
       [
-        { text: 'Description', style: 'tableHeader' },
-        { text: 'No. of Records', style: 'tableHeader' },
+        { text: 'Description', style: 'verticalCenter' },
+        { text: 'No. of records', style: 'tableHeader' },
         { text: 'Document Type', style: 'tableHeader' },
-        { text: 'Value (₹)', style: 'tableHeader' },
-        { text: 'Integrated Tax (₹)', style: 'tableHeader' },
-        { text: 'Central Tax (₹)', style: 'tableHeader' },
-        { text: 'State/UT Tax (₹)', style: 'tableHeader' },
-        { text: 'Cess (₹)', style: 'tableHeader' },
+        { text: 'Value (₹)', style: 'verticalCenter' },
+        { text: 'Integrated Tax (₹)', style: 'verticalCenter' },
+        { text: 'Central Tax (₹)', style: 'verticalCenter' },
+        { text: 'State/UT Tax (₹)', style: 'verticalCenter' },
+        { text: 'Cess (₹)', style: 'verticalCenter' },
       ],
     ];
 
-    for (const sec of secList) {
-      const code = String(sec.sec_nm || '').toUpperCase();
-      // Skip duplicate granular sub-codes if parent row exists, except HSN_B2B / HSN_B2C
-      if (code.includes('_') && code !== 'DOC_ISSUE' && code !== 'TTL_LIAB' && code !== 'HSN_B2B' && code !== 'HSN_B2C') {
-        continue;
-      }
-      const label = GSTR1_SECTION_LABELS[code] || (global.GSTPortalLabels && global.GSTPortalLabels[code]) || code;
-      const isTotal = code === 'TTL_LIAB';
-      const fill = isTotal ? '#fbe4d5' : undefined;
-
-      if (code === 'NIL') {
+    for (const row of GSTR1_NEW_ROWS) {
+      if (row.requires && parsed.items.get(row.requires) === undefined) continue;
+      if (row.rowType === 'sub-header') {
         tableBody.push([
-          { text: label, bold: true, fillColor: fill },
-          { text: String(sec.ttl_rec ?? 0), alignment: 'center', fillColor: fill },
-          { text: 'Nil / Exempt / Non-GST', alignment: 'center', fillColor: fill },
-          {
-            text: fmt2(num(sec.ttl_nilsup_amt) + num(sec.ttl_expt_amt) + num(sec.ttl_ngsup_amt)),
-            alignment: 'right',
-            fillColor: fill,
-          },
-          { text: '-', alignment: 'center', fillColor: fill },
-          { text: '-', alignment: 'center', fillColor: fill },
-          { text: '-', alignment: 'center', fillColor: fill },
-          { text: '-', alignment: 'center', fillColor: fill },
+          { text: row.subHeader, colSpan: 8, style: row.style || 'subheader' },
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
         ]);
-        continue;
-      }
-
-      if (code === 'DOC_ISSUE') {
-        tableBody.push([
-          { text: label, bold: true, fillColor: fill },
-          { text: String(sec.ttl_rec ?? 0), alignment: 'center', fillColor: fill },
+      } else if (row.rowType === 'record') {
+        const it = parsed.items.get(row.id);
+        const span = row.colSpan || 1;
+        const firstCell = {
+          text: row.title || 'Total',
+          style: row.style,
+          colSpan: span > 1 ? span : undefined,
+          fillColor: row.fillColor,
+          bold: row.id === 'TTL_LIAB',
+        };
+        const recordRow = [firstCell];
+        if (span === 3) {
+          recordRow.push({}, {});
+        } else {
+          recordRow.push(
+            {
+              text: row.noCount ? '' : optCnt(it && (it.docNetIssued !== undefined ? it.docNetIssued : it.recordCount)),
+              style: 'center',
+              fillColor: row.fillColor,
+            },
+            {
+              text: row.docType || '',
+              style: 'center',
+              fillColor: row.fillColor,
+            }
+          );
+        }
+        recordRow.push(
           {
-            text: `Issued: ${sec.ttl_doc_issued ?? 0} | Canc: ${sec.ttl_doc_cancelled ?? 0} | Net: ${sec.net_doc_issued ?? 0}`,
-            alignment: 'center',
-            fillColor: fill,
+            text: optAmt(it && (it.taxableValue !== undefined ? it.taxableValue : it.invoiceValue)),
+            style: 'right',
+            fillColor: row.fillColor,
+            bold: row.id === 'TTL_LIAB',
           },
-          { text: '-', alignment: 'center', fillColor: fill },
-          { text: '-', alignment: 'center', fillColor: fill },
-          { text: '-', alignment: 'center', fillColor: fill },
-          { text: '-', alignment: 'center', fillColor: fill },
-          { text: '-', alignment: 'center', fillColor: fill },
-        ]);
-        continue;
+          {
+            text: row.noIgst ? '' : optAmt(it && it.igst),
+            style: row.noIgst ? 'greycell' : 'right',
+            fillColor: row.noIgst ? '#949494' : row.fillColor,
+            bold: row.id === 'TTL_LIAB',
+          },
+          {
+            text: row.noCgst ? '' : optAmt(it && it.cgst),
+            style: row.noCgst ? 'greycell' : 'right',
+            fillColor: row.noCgst ? '#949494' : row.fillColor,
+            bold: row.id === 'TTL_LIAB',
+          },
+          {
+            text: row.noSgst ? '' : optAmt(it && it.sgst),
+            style: row.noSgst ? 'greycell' : 'right',
+            fillColor: row.noSgst ? '#949494' : row.fillColor,
+            bold: row.id === 'TTL_LIAB',
+          },
+          {
+            text: row.noCess ? '' : optAmt(it && it.cess),
+            style: row.noCess ? 'greycell' : 'right',
+            fillColor: row.noCess ? '#949494' : row.fillColor,
+            bold: row.id === 'TTL_LIAB',
+          }
+        );
+        tableBody.push(recordRow);
+      } else if (row.rowType === 'blank') {
+        tableBody.push([{ text: ' ', colSpan: 8 }, {}, {}, {}, {}, {}, {}, {}]);
       }
-
-      tableBody.push([
-        { text: label, bold: isTotal || num(sec.ttl_rec) > 0, fillColor: fill },
-        { text: String(sec.ttl_rec ?? 0), alignment: 'center', bold: isTotal, fillColor: fill },
-        { text: isTotal ? 'Total' : 'Invoice / Note', alignment: 'center', bold: isTotal, fillColor: fill },
-        { text: fmt2(sec.ttl_val), alignment: 'right', bold: isTotal, fillColor: fill },
-        { text: fmt2(sec.ttl_igst), alignment: 'right', bold: isTotal, fillColor: fill },
-        { text: fmt2(sec.ttl_cgst), alignment: 'right', bold: isTotal, fillColor: fill },
-        { text: fmt2(sec.ttl_sgst), alignment: 'right', bold: isTotal, fillColor: fill },
-        { text: fmt2(sec.ttl_cess), alignment: 'right', bold: isTotal, fillColor: fill },
-      ]);
     }
 
     const content = [
@@ -228,8 +798,8 @@
           widths: ['5%', '5%', '30%', '60%'],
           body: [
             [{ text: '1' }, { text: 'GSTIN', colSpan: 2, fillColor: '#fbe4d5' }, '', { text: fd.gstin || bundle.gstin || '' }],
-            [{ text: '2', rowSpan: 4 }, { text: '(a)', fillColor: '#fbe4d5' }, { text: 'Legal name of the registered person', fillColor: '#fbe4d5' }, fd.ln || fd.bn || ''],
-            ['', { text: '(b)', fillColor: '#fbe4d5' }, { text: 'Trade name if any', fillColor: '#fbe4d5' }, fd.tn || fd.bn || ''],
+            [{ text: '2', rowSpan: 4 }, { text: '(a)', fillColor: '#fbe4d5' }, { text: 'Legal name of the registered person', fillColor: '#fbe4d5' }, fd.ln || fd.bn || '-'],
+            ['', { text: '(b)', fillColor: '#fbe4d5' }, { text: 'Trade name if any', fillColor: '#fbe4d5' }, fd.tn || fd.bn || '-'],
             ['', { text: '(c)', fillColor: '#fbe4d5' }, { text: 'ARN', fillColor: '#fbe4d5' }, fd.arn || '-'],
             ['', { text: '(d)', fillColor: '#fbe4d5' }, { text: 'ARN date', fillColor: '#fbe4d5' }, arnDate || '-'],
           ],
@@ -245,38 +815,41 @@
         },
         layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
       },
+      { text: 'Verification:', alignment: 'left', margin: [0, 6, 0, 2], fontSize: 9, bold: true },
+      {
+        text: 'I hereby solemnly affirm and declare that the information given herein above is true and correct to the best of my knowledge and belief and nothing has been concealed therefrom and in case of any reduction in output tax liability the benefit thereof has been/ will be passed on to the recipient of supply.',
+        alignment: 'left',
+        fontSize: 8.5,
+      },
+      { text: `Date: ${arnDate}`, alignment: 'left', margin: [0, 8, 0, 0], fontSize: 8.5 },
+      { text: 'Signature', alignment: 'left', fontSize: 8.5 },
+      { text: `Name of Authorized Signatory: ${fd.auth_name || ''}`, alignment: 'left', fontSize: 8.5 },
+      { text: `Designation/Status: ${fd.auth_dg || ''}`, alignment: 'left', fontSize: 8.5 },
     ];
-
-    if (isFiled) {
-      content.push(
-        { text: 'Verification:', alignment: 'left', margin: [0, 6, 0, 2], fontSize: 9, bold: true },
-        {
-          text: 'I hereby solemnly affirm and declare that the information given herein above is true and correct to the best of my knowledge and belief and nothing has been concealed therefrom and in case of any reduction in output tax liability the benefit thereof has been/ will be passed on to the recipient of supply.',
-          alignment: 'left',
-          fontSize: 8.5,
-        },
-        { text: `Date: ${arnDate}`, alignment: 'left', margin: [0, 8, 0, 0], fontSize: 8.5 },
-        { text: 'Signature', alignment: 'left', fontSize: 8.5 },
-        { text: `Name of Authorized Signatory: ${fd.auth_name || ''}`, alignment: 'left', fontSize: 8.5 },
-        { text: `Designation/Status: ${fd.auth_dg || ''}`, alignment: 'left', fontSize: 8.5 }
-      );
-    }
 
     return {
       pageSize: 'A4',
       pageOrientation: 'landscape',
-      watermark: { text: watermarkText, color: 'black', opacity: 0.12, bold: true, fontSize: 24 },
+      watermark: { text: 'FINAL', color: 'black', opacity: 0.1, bold: true, fontSize: 180 },
       content,
       styles: {
         header: { fontSize: 11.5, bold: true, alignment: 'center', margin: [0, 3, 0, 0] },
-        tableExample: { fontSize: 7.5, margin: [0, 5, 0, 8] },
+        subheader: { fillColor: '#fbe4d5', color: '#002060', bold: true },
+        tableExample: { fontSize: 7.2, margin: [0, 5, 0, 8] },
         retprd: { fontSize: 7.5, margin: [560, 4, 0, 6] },
         tableHeader: { fontSize: 8, alignment: 'center', bold: true, fillColor: '#002060', color: '#ffffff' },
+        verticalCenter: { margin: [0, 4, 0, 0], fontSize: 8, alignment: 'center', bold: true, fillColor: '#002060', color: '#ffffff' },
+        greycell: { fillColor: '#949494' },
+        center: { alignment: 'center' },
+        right: { alignment: 'right' },
+        subsec: { margin: [12, 0, 0, 0] },
+        cdnsubsec: { color: '#002060', margin: [12, 0, 0, 0], bold: true },
+        subSubsec: { margin: [24, 0, 0, 0] },
       },
     };
   }
 
-  // -------------------- 2. FORM GSTR-3B PDF BUILDER (ALL VERSIONS) --------------------
+  // -------------------- 2. FORM GSTR-3B PDF BUILDER (3b.js VERIFIED SPEC) --------------------
   function buildGstr3bPdfDocDef(bundle) {
     const fd = bundle.formDetails || {};
     const payload = bundle.payload || {};
@@ -284,18 +857,22 @@
     const tpData = bundle.taxPayableData || {};
     const sysInt = bundle.sysInt || {};
 
-    const rtnPrd = String(bundle.rtnPrd || '');
+    const filStat = String(fd.status || '').toUpperCase();
+    if (filStat !== 'FIL') {
+      throw new Error('Only filed GSTR-3B returns (status FIL) can be exported as PDF.');
+    }
+
+    const rtnPrd = String(bundle.rtnPrd || r3b.ret_period || '');
     const mm = parseInt(rtnPrd.slice(0, 2), 10) || 4;
     const yyyy = parseInt(rtnPrd.slice(2, 6), 10) || 2026;
     const prdNum = yyyy * 100 + mm;
 
-    // Period era flags matching GSTN portal versions
     const isPortraitEra = prdNum >= 202008 || String(bundle.uPref || '').toUpperCase() === 'Q';
-    const isSettlementEra = prdNum >= 202208; // SETL_1_06_STRT_PRD = '082022'
-    const isNegLiabEra = prdNum >= 202301; // CR21773C 11-column Table 6.1
+    const isEcomEra = prdNum >= 202207; // gstr3BEcomApplicableTime = 2022-07-01
+    const isSettlementEra = prdNum >= 202208; // gstr3BItcHeadChangeTime = 2022-08-01 / SETL_1_06_STRT_PRD
+    const isNegLiabEra = prdNum >= 202301; // 11-column Table 6.1
 
-    const isFiled = String(fd.status || '').toUpperCase() === 'FIL' || Boolean(payload.arn);
-    const watermarkText = isFiled ? (isPortraitEra ? '  FILED  ' : '  FINAL  ') : '  DRAFT  ';
+    const watermarkText = isPortraitEra ? '  FILED  ' : '  FINAL  ';
 
     const finYr = fd.fy || formatFyFromRtnPrd(rtnPrd);
     const periodLabel = fd.fm || formatPeriodText(rtnPrd, bundle.uPref);
@@ -315,7 +892,6 @@
     const eco = (r3b.eco_dtls && r3b.eco_dtls.eco_sup) || {};
     const ecoReg = (r3b.eco_dtls && r3b.eco_dtls.eco_reg_sup) || {};
 
-    // Table 3.2 inter-state supplies
     const interSup = r3b.inter_sup || {};
     const sumArr = (arr, field) =>
       Array.isArray(arr) ? arr.reduce((acc, o) => acc + num(o && o[field]), 0) : 0;
@@ -326,7 +902,6 @@
     const uinTx = sumArr(interSup.uin_details, 'txval');
     const uinIgst = sumArr(interSup.uin_details, 'iamt');
 
-    // Table 4 Eligible ITC
     const itcElg = r3b.itc_elg || {};
     const findItcRow = (arr, ty) =>
       (Array.isArray(arr) ? arr.find((x) => String(x.ty || '').toUpperCase() === ty) : null) || {};
@@ -350,17 +925,14 @@
     const inelgRul = findItcRow(itcElg.itc_inelg, 'RUL');
     const inelgOth = findItcRow(itcElg.itc_inelg, 'OTH');
 
-    // Table 5 Exempt / Non-GST inward supplies
     const inwList = (r3b.inward_sup && r3b.inward_sup.isup_details) || [];
-    const inw0 = inwList[0] || {};
-    const inw1 = inwList[1] || {};
+    const inw0 = inwList.find((x) => String(x && x.ty).toUpperCase() === 'GST') || inwList[0] || {};
+    const inw1 = inwList.find((x) => String(x && x.ty).toUpperCase() === 'NONGST') || inwList[1] || {};
 
-    // Table 5.1 Interest & Late Fee
     const intr = (r3b.intr_ltfee && r3b.intr_ltfee.intr_details) || {};
     const ltfee = (r3b.intr_ltfee && r3b.intr_ltfee.ltfee_details) || {};
     const sysIntObj = (sysInt && sysInt.interest) || {};
 
-    // Table 6.1 Payment of Tax
     const dbCr = tpData.returnsDbCdredList || {};
     const taxPayList = Array.isArray(dbCr.tax_pay) ? dbCr.tax_pay : [];
     const payNonRev = taxPayList.find((x) => Number(x.trancd) === 30002) || taxPayList[0] || {};
@@ -371,7 +943,7 @@
     const cashNonRev = cashList.find((x) => Number(x.trancd) === 30002) || {};
     const cashRev = cashList.find((x) => Number(x.trancd) === 30003) || {};
 
-    const itcPaid = (Array.isArray(taxPaid.pd_by_itc) && taxPaid.pd_by_itc[0]) || {};
+    const itcPaid = (Array.isArray(taxPaid.pd_by_itc) && (taxPaid.pd_by_itc.find((x) => Number(x.trancd) === 30002) || taxPaid.pd_by_itc[0])) || {};
 
     const nlsList = Array.isArray(taxPaid.pd_by_nls) ? taxPaid.pd_by_nls : [];
     const nlsNonRev = nlsList.find((x) => Number(x.trancd) === 30002) || {};
@@ -391,7 +963,6 @@
     const revS = num(payRev.sgst && payRev.sgst.tx) || num(isupRev.samt);
     const revCs = num(payRev.cess && payRev.cess.tx) || num(isupRev.csamt);
 
-    // Build Table 6.1 (11-column CR21773C vs 9-column classic)
     const table61 = isNegLiabEra
       ? {
           style: 'tableExample',
@@ -400,14 +971,14 @@
             body: [
               [
                 { text: 'Description', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
-                { text: 'Total tax payable', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
-                { text: 'Adjustment of negative liability', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+                { text: 'Tax payable', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+                { text: 'Adjustment of negative liability of previous tax period', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
                 { text: 'Net Tax Payable', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
                 { text: 'Tax paid through ITC', colSpan: 4, alignment: 'center', bold: true, fillColor: '#F2F2F2' },
                 {},
                 {},
                 {},
-                { text: 'Tax/Cess paid in cash', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
+                { text: 'Tax paid in cash', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
                 { text: 'Interest paid in cash', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
                 { text: 'Late fee paid in cash', rowSpan: 2, bold: true, fillColor: '#F2F2F2' },
               ],
@@ -477,7 +1048,7 @@
                 { text: fmt2(cashNonRev.cess && cashNonRev.cess.intr), alignment: 'right' },
                 { text: '-', alignment: 'center' },
               ],
-              [{ text: '(B) Reverse charge', colSpan: 11, bold: true, fillColor: '#E2E8F0' }, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}],
+              [{ text: '(B) Reverse charge and supplies made u/s 9(5)', colSpan: 11, bold: true, fillColor: '#E2E8F0' }, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}],
               [
                 'Integrated Tax',
                 { text: fmt2(revI), alignment: 'right' },
@@ -686,7 +1257,12 @@
         layout: { hLineWidth: () => 0.4, vLineWidth: () => 0.4 },
       },
       { text: '(Amount in ₹ for all tables)', alignment: 'right', fontSize: 7.5, margin: [0, 4, 0, 2] },
-      { text: '3.1 Details of Outward Supplies and inward supplies liable to reverse charge', style: 'subheader' },
+      {
+        text: isEcomEra
+          ? '3.1 Details of Outward supplies and inward supplies liable to reverse charge (other than those covered by Table 3.1.1)'
+          : '3.1 Details of Outward supplies and inward supplies liable to reverse charge',
+        style: 'subheader',
+      },
       {
         style: 'tableExample',
         table: {
@@ -746,9 +1322,9 @@
       },
     ];
 
-    if (num(eco.txval) > 0 || num(ecoReg.txval) > 0) {
+    if (isEcomEra || num(eco.txval) > 0 || num(ecoReg.txval) > 0) {
       contents.push(
-        { text: '3.1.1 Details of supplies notified under section 9(5) of the CGST Act, 2017', style: 'subheader' },
+        { text: '3.1.1 Details of Supplies notified under section 9(5) of the CGST Act, 2017 and corresponding provisions in IGST/UTGST/SGST Acts', style: 'subheader' },
         {
           style: 'tableExample',
           table: {
@@ -763,7 +1339,7 @@
                 { text: 'Cess', bold: true, fillColor: '#F2F2F2' },
               ],
               [
-                '(i) Taxable supplies on which electronic commerce operator pays tax u/s 9(5)',
+                '(i) Taxable supplies on which electronic commerce operator pays tax u/s 9(5) [to be furnished by electronic commerce operator]',
                 { text: fmt2(eco.txval), alignment: 'right' },
                 { text: fmt2(eco.iamt), alignment: 'right' },
                 { text: fmt2(eco.camt), alignment: 'right' },
@@ -771,7 +1347,7 @@
                 { text: fmt2(eco.csamt), alignment: 'right' },
               ],
               [
-                '(ii) Taxable supplies made by registered person through electronic commerce operator',
+                '(ii) Taxable supplies made by registered person through electronic commerce operator, on which electronic commerce operator is required to pay tax u/s 9(5)',
                 { text: fmt2(ecoReg.txval), alignment: 'right' },
                 { text: '-', alignment: 'center' },
                 { text: '-', alignment: 'center' },
@@ -786,7 +1362,12 @@
     }
 
     contents.push(
-      { text: '3.2 Of the supplies shown in 3.1 (a) above, details of inter-State supplies made to unregistered persons, composition taxable persons and UIN holders', style: 'subheader' },
+      {
+        text: isEcomEra
+          ? '3.2 Out of supplies made in 3.1 (a) and 3.1.1 (i) above, details of inter-state supplies made'
+          : '3.2 Of the supplies shown in 3.1 (a) above, details of inter-State supplies made to unregistered persons, composition taxable persons and UIN holders',
+        style: 'subheader',
+      },
       {
         style: 'tableExample',
         table: {
@@ -943,17 +1524,25 @@
       table61
     );
 
+    const brkRows = [
+      [
+        { text: 'Period', bold: true, fillColor: '#F2F2F2' },
+        { text: 'Integrated Tax', bold: true, fillColor: '#F2F2F2' },
+        { text: 'Central Tax', bold: true, fillColor: '#F2F2F2' },
+        { text: 'State/UT Tax', bold: true, fillColor: '#F2F2F2' },
+        { text: 'Cess', bold: true, fillColor: '#F2F2F2' },
+      ],
+    ];
     if (Array.isArray(r3b.liab_breakup) && r3b.liab_breakup.length > 0) {
-      const brkRows = [
-        [
-          { text: 'Period', bold: true, fillColor: '#F2F2F2' },
-          { text: 'Integrated Tax', bold: true, fillColor: '#F2F2F2' },
-          { text: 'Central Tax', bold: true, fillColor: '#F2F2F2' },
-          { text: 'State/UT Tax', bold: true, fillColor: '#F2F2F2' },
-          { text: 'Cess', bold: true, fillColor: '#F2F2F2' },
-        ],
-      ];
-      for (const b of r3b.liab_breakup) {
+      const sortedBrk = [...r3b.liab_breakup].sort((a, b) => {
+        const ay = parseInt(String(a.ret_period || '').slice(2), 10) || 0;
+        const by = parseInt(String(b.ret_period || '').slice(2), 10) || 0;
+        if (ay !== by) return by - ay;
+        const am = parseInt(String(a.ret_period || '').slice(0, 2), 10) || 0;
+        const bm = parseInt(String(b.ret_period || '').slice(0, 2), 10) || 0;
+        return bm - am;
+      });
+      for (const b of sortedBrk) {
         const bp = String(b.ret_period || '');
         const bLabel = bp.length === 6 ? `${MONTH_NAMES[parseInt(bp.slice(0, 2), 10)] || bp.slice(0, 2)} ${bp.slice(2)}` : bp;
         const l = b.liability || {};
@@ -965,42 +1554,58 @@
           { text: fmt2(l.csamt), alignment: 'right' },
         ]);
       }
-      contents.push(
-        { text: 'Breakup of tax liability declared (for interest computation)', style: 'subheader' },
-        {
-          style: 'tableExample',
-          table: { widths: ['20%', '20%', '20%', '20%', '20%'], body: brkRows },
-          layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
-        }
-      );
+    } else {
+      let sumI = 0;
+      let sumC = 0;
+      let sumS = 0;
+      let sumCs = 0;
+      for (const row of taxPayList) {
+        sumI += num(row.igst && row.igst.tx);
+        sumC += num(row.cgst && row.cgst.tx);
+        sumS += num(row.sgst && row.sgst.tx);
+        sumCs += num(row.cess && row.cess.tx);
+      }
+      brkRows.push([
+        `${MONTH_NAMES[mm] || mm} ${yyyy}`,
+        { text: fmt2(sumI), alignment: 'right' },
+        { text: fmt2(sumC), alignment: 'right' },
+        { text: fmt2(sumS), alignment: 'right' },
+        { text: fmt2(sumCs), alignment: 'right' },
+      ]);
     }
+    contents.push(
+      { text: 'Breakup of tax liability declared (for interest computation)', style: 'subheader' },
+      {
+        style: 'tableExample',
+        table: { widths: ['20%', '20%', '20%', '20%', '20%'], body: brkRows },
+        layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+      }
+    );
 
-    if (isFiled) {
-      contents.push(
-        { text: 'Verification:', bold: true, fontSize: 9, margin: [0, 6, 0, 2] },
-        {
-          text: 'I hereby solemnly affirm and declare that the information given herein above is true and correct to the best of my knowledge and belief and nothing has been concealed therefrom.',
-          fontSize: 8.5,
-        },
-        {
-          marginTop: 8,
-          layout: 'noBorders',
-          table: {
-            widths: ['50%', '50%'],
-            body: [
-              [
-                { text: `Date: ${arnDt}`, fontSize: 8.5 },
-                {
-                  text: `Name of Authorized Signatory: ${authSig}
+    contents.push(
+      { text: 'Verification:', bold: true, fontSize: 9, margin: [0, 6, 0, 2] },
+      {
+        text: 'I hereby solemnly affirm and declare that the information given herein above is true and correct to the best of my knowledge and belief and nothing has been concealed therefrom.',
+        fontSize: 8.5,
+      },
+      {
+        marginTop: 8,
+        layout: 'noBorders',
+        table: {
+          widths: ['50%', '50%'],
+          body: [
+            [
+              { text: `Date: ${arnDt}`, fontSize: 8.5 },
+              {
+                text: `Name of Authorized Signatory: ${authSig}
 Designation / Status: ${desig}`,
-                  fontSize: 8.5,
-                },
-              ],
+                fontSize: 8.5,
+              },
             ],
-          },
-        }
-      );
-    }
+          ],
+        },
+      }
+    );
 
     return {
       pageSize: 'A4',
@@ -1017,7 +1622,7 @@ Designation / Status: ${desig}`,
     };
   }
 
-  // -------------------- 3. PMT-06 CHALLAN RECEIPT PDF BUILDER --------------------
+    // -------------------- 3. PMT-06 CHALLAN RECEIPT PDF BUILDER --------------------
   function reasonCodeToText(code) {
     const c = String(code || '').toUpperCase();
     if (c === 'AOP') return 'Any other payment';
@@ -1483,8 +2088,11 @@ Designation / Status: ${desig}`,
     const tp = bundle.taxpayer || {};
     const rtnPrd = String(data.ret_period || bundle.rtnPrd || fd.rtn_prd || '');
 
-    const isFiled = String(fd.status || '').toUpperCase() === 'FIL' || Boolean(data.arn);
-    const watermarkText = isFiled ? '  FINAL ' : '  DRAFT ';
+    const isFiled = String(fd.status || '').toUpperCase() === 'FIL';
+    if (!isFiled) {
+      throw new Error('Only filed CMP-08 statements (status FIL) can be exported as PDF.');
+    }
+    const watermarkText = '  FINAL ';
 
     const CMP08_NEW_ROWS_PRD = '102026';
     const enableOutEcomTaxHead = false; // _pdfOutEcoTaxHeadEnable = "N"
@@ -1755,8 +2363,11 @@ Designation / Status: ${desig}`,
     const rtnPrd = String(sum.fp || bundle.rtnPrd || fd.fp || '');
 
     const filStat = String(fd.status || '').toUpperCase();
-    const isFiled = filStat === 'FIL' || Boolean(sum.arn);
-    const watermarkText = isFiled ? '  FINAL  ' : '  DRAFT  ';
+    const isFiled = filStat === 'FIL';
+    if (!isFiled) {
+      throw new Error('Only filed GSTR-7 returns (status FIL) can be exported as PDF.');
+    }
+    const watermarkText = '  FINAL  ';
 
     const mm = rtnPrd.slice(0, 2);
     const yyyy = rtnPrd.slice(2, 6);
@@ -2056,6 +2667,97 @@ Designation / Status: ${desig}`,
     };
   }
 
+  // -------------------- 9. RCM LIABILITY / ITC STATEMENT PDF --------------------
+  function buildRcmLedgerStatementPdfDocDef(tp, stmtData, fyLabel) {
+    const rows = Array.isArray(stmtData && stmtData.tr) ? stmtData.tr : [];
+    const opn = (stmtData && stmtData.opnbal) || {};
+    const cls = (stmtData && stmtData.clsbal) || {};
+    const body = [
+      [
+        { text: 'Date', bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Ref / ARN', bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Period', bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Description', bold: true, fillColor: '#002060', color: '#fff' },
+        { text: '3.1(d) Liab (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: '4(A)(2)+(3) ITC (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: 'Closing IGST', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: 'Closing CGST', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: 'Closing SGST', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+      ],
+      [
+        { text: stmtData.frdt || '-', fillColor: '#F1F5F9' },
+        { text: '-', fillColor: '#F1F5F9' },
+        { text: '-', fillColor: '#F1F5F9' },
+        { text: 'Opening Balance', bold: true, fillColor: '#F1F5F9' },
+        { text: '-', alignment: 'center', fillColor: '#F1F5F9' },
+        { text: '-', alignment: 'center', fillColor: '#F1F5F9' },
+        { text: fmt2(opn.igst), alignment: 'right', bold: true, fillColor: '#F1F5F9' },
+        { text: fmt2(opn.cgst), alignment: 'right', bold: true, fillColor: '#F1F5F9' },
+        { text: fmt2(opn.sgst), alignment: 'right', bold: true, fillColor: '#F1F5F9' },
+      ],
+    ];
+
+    for (const r of rows) {
+      const d31 = r.inwardsup_3_1d || {};
+      const a42 = r.itc4a2 || {};
+      const a43 = r.itc4a3 || {};
+      const cb = r.clsbal || {};
+      const tot31 = num(d31.igst) + num(d31.cgst) + num(d31.sgst) + num(d31.cess);
+      const totItc = num(a42.igst) + num(a42.cess) + num(a43.igst) + num(a43.cgst) + num(a43.sgst) + num(a43.cess);
+      body.push([
+        r.trandt || '-',
+        r.refno || '-',
+        r.rtnprd || '-',
+        r.desc || '-',
+        { text: fmt2(tot31), alignment: 'right' },
+        { text: fmt2(totItc), alignment: 'right' },
+        { text: fmt2(cb.igst), alignment: 'right', bold: true },
+        { text: fmt2(cb.cgst), alignment: 'right', bold: true },
+        { text: fmt2(cb.sgst), alignment: 'right', bold: true },
+      ]);
+    }
+
+    body.push([
+      { text: stmtData.todt || '-', fillColor: '#F1F5F9' },
+      { text: '-', fillColor: '#F1F5F9' },
+      { text: '-', fillColor: '#F1F5F9' },
+      { text: 'Closing Balance', bold: true, fillColor: '#F1F5F9' },
+      { text: '-', alignment: 'center', fillColor: '#F1F5F9' },
+      { text: '-', alignment: 'center', fillColor: '#F1F5F9' },
+      { text: fmt2(cls.igst), alignment: 'right', bold: true, fillColor: '#F1F5F9' },
+      { text: fmt2(cls.cgst), alignment: 'right', bold: true, fillColor: '#F1F5F9' },
+      { text: fmt2(cls.sgst), alignment: 'right', bold: true, fillColor: '#F1F5F9' },
+    ]);
+
+    return {
+      pageSize: 'A4',
+      pageOrientation: 'landscape',
+      pageMargins: [24, 30, 24, 30],
+      content: [
+        { text: 'RCM LIABILITY / ITC STATEMENT', style: 'header' },
+        {
+          text: `GSTIN: ${tp.gstin}  |  Name: ${tp.legalName || tp.tradeName || '-'}  |  Period: ${stmtData.frdt || ''} to ${stmtData.todt || ''} (FY ${fyLabel})`,
+          alignment: 'center',
+          fontSize: 8.5,
+          margin: [0, 3, 0, 8],
+        },
+        {
+          style: 'tableExample',
+          table: {
+            headerRows: 1,
+            widths: ['9%', '14%', '7%', '22%', '10%', '11%', '9%', '9%', '9%'],
+            body,
+          },
+          layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
+        },
+      ],
+      styles: {
+        header: { fontSize: 12, bold: true, alignment: 'center' },
+        tableExample: { fontSize: 7.4 },
+      },
+    };
+  }
+
   global.GSTPremiumPdf = {
     ensurePdfMakeLoaded,
     renderDocDefToBase64,
@@ -2067,6 +2769,7 @@ Designation / Status: ${desig}`,
     buildCreditLedgerStatementPdfDocDef,
     buildCmp08PdfDocDef,
     buildGstr7PdfDocDef,
+    buildRcmLedgerStatementPdfDocDef,
   };
   global.GSTPremiumpdf = global.GSTPremiumPdf;
 })(window);

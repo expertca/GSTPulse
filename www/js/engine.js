@@ -147,25 +147,38 @@
     let requiredTypes = ['GSTR1', 'GSTR3B'];
     let prefBadge = 'Reg · M';
 
+    let effectiveGstType = taxpayer.gstType || 'REGULAR';
+
     if (taxpayer.gstType === 'TDS') {
       effectivePeriodKey = monthKey;
       requiredTypes = ['GSTR7'];
       prefBadge = 'TDS · M';
+      effectiveGstType = 'TDS';
     } else {
       const rawPref = prefsForClient && prefsForClient[qKey];
-      const hasCmpForQ = Boolean(findReturnRecord(retIndex, taxpayer.gstin, 'CMP08', qKey));
-      const hasRegForPeriod = Boolean(
-        findReturnRecord(retIndex, taxpayer.gstin, 'GSTR1', monthKey) ||
-        findReturnRecord(retIndex, taxpayer.gstin, 'GSTR3B', monthKey) ||
+      const qMonths = GSTConfig.MONTHS_FY.filter((m) => m.quarter === qKey).map((m) => m.key);
+      const hasCmpForQ = Boolean(
+        findReturnRecord(retIndex, taxpayer.gstin, 'CMP08', qKey) ||
+        qMonths.some((mk) => Boolean(findReturnRecord(retIndex, taxpayer.gstin, 'CMP08', mk)))
+      );
+      const hasRegForQ = Boolean(
         findReturnRecord(retIndex, taxpayer.gstin, 'GSTR1', qKey) ||
-        findReturnRecord(retIndex, taxpayer.gstin, 'GSTR3B', qKey)
+        findReturnRecord(retIndex, taxpayer.gstin, 'GSTR3B', qKey) ||
+        qMonths.some((mk) =>
+          Boolean(
+            findReturnRecord(retIndex, taxpayer.gstin, 'GSTR1', mk) ||
+            findReturnRecord(retIndex, taxpayer.gstin, 'GSTR3B', mk)
+          )
+        )
       );
 
       let effectiveScheme = rawPref;
-      if (!effectiveScheme) {
-        if (hasCmpForQ && !hasRegForPeriod) effectiveScheme = 'C';
-        else if (hasRegForPeriod && !hasCmpForQ) effectiveScheme = 'M';
-        else effectiveScheme = taxpayer.gstType === 'COMPOSITION' ? 'C' : 'M';
+      if (hasCmpForQ && !hasRegForQ) {
+        effectiveScheme = 'C';
+      } else if (hasRegForQ && !hasCmpForQ) {
+        effectiveScheme = rawPref === 'Q' ? 'Q' : 'M';
+      } else if (!effectiveScheme) {
+        effectiveScheme = taxpayer.gstType === 'COMPOSITION' ? 'C' : 'M';
       }
 
       if (effectiveScheme === 'C') {
@@ -173,15 +186,18 @@
         periodLabel = `${qKey} (${monthMeta.qRange})`;
         requiredTypes = ['CMP08'];
         prefBadge = 'Comp · Q';
+        effectiveGstType = 'COMPOSITION';
       } else if (effectiveScheme === 'Q') {
         effectivePeriodKey = qKey;
         periodLabel = `${qKey} (${monthMeta.qRange})`;
         requiredTypes = ['GSTR1', 'GSTR3B'];
         prefBadge = 'Reg · QRMP';
+        effectiveGstType = 'REGULAR';
       } else {
         effectivePeriodKey = monthKey;
         requiredTypes = ['GSTR1', 'GSTR3B'];
         prefBadge = 'REG · M';
+        effectiveGstType = 'REGULAR';
       }
     }
 
@@ -269,6 +285,7 @@
 
     return {
       taxpayer,
+      effectiveGstType,
       prefBadge,
       effectivePeriodKey,
       periodLabel,
@@ -289,7 +306,9 @@
     const items = [];
 
     for (const rType of types) {
-      const rec = findReturnRecord(retIndex, taxpayer.gstin, rType, 'ANNUAL');
+      const rec =
+        findReturnRecord(retIndex, taxpayer.gstin, rType, 'ANNUAL') ||
+        (rType === 'GSTR4' ? findReturnRecord(retIndex, taxpayer.gstin, 'GSTR4X', 'ANNUAL') : null);
       const isFiled = Boolean(rec && String(rec.status || '').toLowerCase() === 'filed');
       const notApplicableByReg = Boolean(taxpayer.activeFrom && taxpayer.activeFrom > fyEndIso);
 

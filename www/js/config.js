@@ -104,7 +104,7 @@
   };
 
   global.GSTConfig = {
-    APP_VERSION: '2.0.6',
+    APP_VERSION: '2.0.7',
     GITHUB_REPO: 'expertca/GSTPulse',
     ENDPOINTS: {
       WWW_BASE: 'https://www.gst.gov.in',
@@ -135,10 +135,41 @@
       PORTAL_CHANGE_PASS: 'https://www.gst.gov.in/',
     },
     PORTAL_CONSTANTS: {
+      // GSTN Portal Live Dates & Effective Thresholds
+      gstStartTime: '2017-07-01',
+      minImportInvoiceDate: '2016-04-01',
+      gstr1HsnChangeTime: '2021-05-01',
+      gstr3BEcomApplicableTime: '2022-07-01',
+      gstr3BItcHeadChangeTime: '2022-08-01',
+      SETL_1_06_STRT_PRD: '082022',
+      RTN_REV_RCLM_LIVEDT_MD: '2023-08-31|W|082023|2023-08-01',
+      reversalReclaimLedgerStartDate: '2023-08-31',
+      RTN_RCM_LIVEDT_MD: '2024-08-24|W|082024|2024-08-01',
+      b2clThresholdChange: '2024-08-01',
       GSTR7_SEQ_INFO_START_DATE: '102024',
       IMS_LIVE_DT: '102024',
+      imsStartTime: '2024-10-01',
       IMSDASH_LIVE_DT: '2024-10-15',
+      RTN_REV_RCLM_OB_DETL: '2024-10-31|2024-11-30|3',
+      RTN_RCM_OB_DETL: '2024-10-31|2024-11-30|15',
+      gstr8PosApplicableTime: '2025-04-01',
+      gstr1HsnChangeTimeRev3: '2025-05-01',
       ENBL_TDS_INV: '202509',
+      gstr7DocLevelApplicableTime: '2025-09-01',
+      CMP08_NEW_ROWS_PRD: '102026',
+      _pdfOutEcoTaxHeadEnable: 'N',
+      // Transaction Codes & Statutory Thresholds
+      FcmTransactionCode: 30002,
+      RcmTransactionCode: 30003,
+      b2clThresholdHigh: 250000,
+      b2clThresholdLow: 100000,
+      standardTdsRate: '2',
+      gstStandardTaxRates: ['0', '0.1', '0.25', '1', '1.5', '3', '5', '6', '7.5', '12', '18', '28', '40'],
+      gstStandardLevyRates: ['0', '1', '2', '5', '6'],
+    },
+    getConstant(key, fallback = '') {
+      const pc = (global.GSTConfig && global.GSTConfig.PORTAL_CONSTANTS) || {};
+      return Object.prototype.hasOwnProperty.call(pc, key) ? pc[key] : fallback;
     },
     MONTHS_FY,
     QUARTERS,
@@ -150,4 +181,5 @@
     getDefaultPeriod,
     getFYOptions,
   };
+  global.GSTConfig.SERVER_URLS = global.GSTConfig.PORTAL_CONSTANTS;
 })(window);

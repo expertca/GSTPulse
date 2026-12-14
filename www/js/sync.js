@@ -164,6 +164,14 @@
       } catch (err) {
         console.warn('Auth itcbalance skipped:', err.message);
       }
+      try {
+        if (typeof GSTPremiumApi.fetchRcmClosingBalance === 'function') {
+          const rcmBal = await GSTPremiumApi.fetchRcmClosingBalance(settings);
+          if (rcmBal) snapshotPatch.rcmBalance = rcmBal;
+        }
+      } catch (err) {
+        console.warn('Auth rcmbalance skipped:', err.message);
+      }
     }
 
     // 4. Aggregate Turnover

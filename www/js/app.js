@@ -61,21 +61,38 @@
 
     const retIndex = GSTEngine.indexReturns(returns);
     AppState.retIndex = retIndex;
-    AppState.evaluations = taxpayers.map((tp) =>
+    recomputeTrackerState();
+  }
+
+  function recomputeTrackerState() {
+    const taxpayers = AppState.taxpayers || [];
+    const prefsMap = AppState.prefsMap || {};
+    const retIndex = AppState.retIndex || {};
+    const activeFormFilter = AppState.typeFilter === 'REGULAR' ? AppState.formFilter : 'ALL';
+
+    const allPeriodEvals = taxpayers.map((tp) =>
       GSTEngine.evaluateTaxpayerPeriod(
         tp,
         AppState.fy,
         AppState.monthKey,
         prefsMap[tp.gstin],
         retIndex,
-        AppState.formFilter
+        activeFormFilter
       )
     );
+
+    AppState.evaluations = allPeriodEvals;
     AppState.annualEvaluations =
       typeof GSTEngine.evaluateAnnualReturnsForFY === 'function'
         ? taxpayers.map((tp) => GSTEngine.evaluateAnnualReturnsForFY(tp, AppState.fy, retIndex))
         : [];
-    AppState.kpis = GSTEngine.computeKPIs(AppState.evaluations);
+
+    const kpiScope =
+      AppState.typeFilter === 'REGULAR' || AppState.typeFilter === 'COMPOSITION' || AppState.typeFilter === 'TDS'
+        ? allPeriodEvals.filter((ev) => (ev.effectiveGstType || ev.taxpayer.gstType) === AppState.typeFilter)
+        : allPeriodEvals;
+
+    AppState.kpis = GSTEngine.computeKPIs(kpiScope);
   }
 
   function startSessionKeepAlive() {
@@ -1621,34 +1638,61 @@
       .join('');
   }
 
-  function buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel, hasCashStmt, hasCreditStmt, isProActive) {
+  function buildClientAnnualTurnoverCardHtml(authSnap, selectedFy, fyLabel) {
     const fyTurnover =
       (authSnap && authSnap.turnoverByFy && authSnap.turnoverByFy[selectedFy]) ||
       (authSnap && authSnap.turnover) ||
       null;
-
-    // 1. Annual / Aggregate Turnover (View Only — No PDF)
-    let turnoverSectionHtml = '';
-    if (fyTurnover && Array.isArray(fyTurnover.aggTurnoverInfoList) && fyTurnover.aggTurnoverInfoList[0]) {
-      const t = fyTurnover.aggTurnoverInfoList[0];
-      turnoverSectionHtml = `
-        <div class="auth-card">
-          <div style="font-weight:700; font-size:12.5px; margin-bottom:6px">Annual Turnover (${GSTUI.esc(fyTurnover.finYear || `FY ${fyLabel}`)})</div>
-          <div class="detail-kv" style="margin-bottom:0">
-            <div class="kv-card" style="background:#fff">
-              <div class="kv-label">GSTIN System TO</div>
-              <div class="kv-value tabular">${GSTUI.formatINR(t.gstinSysTo)}</div>
-            </div>
-            <div class="kv-card" style="background:#fff">
-              <div class="kv-label">PAN Final TO</div>
-              <div class="kv-value tabular">${GSTUI.formatINR(t.panFinalTo)}</div>
-            </div>
+    if (!fyTurnover || !Array.isArray(fyTurnover.aggTurnoverInfoList) || !fyTurnover.aggTurnoverInfoList[0]) {
+      return '';
+    }
+    const t = fyTurnover.aggTurnoverInfoList[0];
+    return `
+      <div class="auth-card" style="padding:10px 12px">
+        <div class="meta-cell-label" style="margin-bottom:6px">Annual Turnover (${GSTUI.esc(fyTurnover.finYear || `FY ${fyLabel}`)})</div>
+        <div class="detail-kv" style="margin-bottom:0">
+          <div class="kv-card" style="padding:7px 9px; background:var(--surface)">
+            <div class="kv-label">GSTIN System TO</div>
+            <div class="kv-value tabular" style="font-size:12.5px">${GSTUI.formatINR(t.gstinSysTo)}</div>
+          </div>
+          <div class="kv-card" style="padding:7px 9px; background:var(--surface)">
+            <div class="kv-label">PAN Final TO</div>
+            <div class="kv-value tabular" style="font-size:12.5px">${GSTUI.formatINR(t.panFinalTo)}</div>
           </div>
         </div>
-      `;
-    }
+      </div>
+    `;
+  }
 
-    // 2. Dashboard Multi-Row Ledger Overview (Cash, RCM, ITC from itcashldg)
+  function formatLedgerAsOnLabel(authSnap) {
+    const rawIso =
+      (authSnap && authSnap.ledgerSyncedAt) ||
+      (authSnap && authSnap.ledger && authSnap.ledger.syncedAt) ||
+      (authSnap && authSnap.updatedAt) ||
+      '';
+    if (!rawIso) return '';
+    const dt = new Date(rawIso);
+    if (Number.isNaN(dt.getTime())) return '';
+    return dt.toLocaleString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  }
+
+  function buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel, hasCashStmt, hasCreditStmt, isProActive) {
+    const asOnStr = formatLedgerAsOnLabel(authSnap);
+    const asOnBannerHtml = asOnStr
+      ? `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 10px; margin-bottom:10px; border-radius:9px; background:var(--surface-subtle); border:1px solid var(--border); font-size:11px; color:var(--text-secondary)">
+          <span>Ledger Balances</span>
+          <strong class="tabular" style="color:var(--text)">As on ${GSTUI.esc(asOnStr)}</strong>
+        </div>`
+      : '';
+
+    // 1. Dashboard Multi-Row Ledger Overview (Cash, RCM, ITC from itcashldg)
     const legacyL = (authSnap && authSnap.ledger) || null;
     const dashboardLedgerHtml = legacyL
       ? `
@@ -1666,20 +1710,11 @@
       `
       : '';
 
-    // 3. Electronic Cash Ledger (Balance FREE + FY Statement shown when Pro active)
+    // 2. Electronic Cash Ledger Balance (Clean — No inline statement button)
     const cashBal = (authSnap && authSnap.cashBalance) || null;
     const cashHtml = `
       <div class="auth-card">
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px">
-          <span style="font-weight:700; font-size:12.5px">Electronic Cash Ledger</span>
-          ${
-            isProActive
-              ? `<button type="button" class="btn btn-sm" id="cd-cash-stmt-btn" style="height:27px; padding:0 9px; font-size:11px">
-                  ${hasCashStmt ? 'View Statement' : 'Statement'}
-                </button>`
-              : ''
-          }
-        </div>
+        <div style="font-weight:700; font-size:12.5px; margin-bottom:6px">Electronic Cash Ledger</div>
         ${
           cashBal
             ? `<table class="ledger-table tabular">
@@ -1696,20 +1731,11 @@
       </div>
     `;
 
-    // 4. Electronic Credit (ITC) Ledger (Balance FREE + FY Statement shown when Pro active)
+    // 3. Electronic Credit (ITC) Ledger Balance (Clean — No inline statement button)
     const itcBal = (authSnap && authSnap.itcBalance) || null;
     const creditHtml = `
       <div class="auth-card">
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px">
-          <span style="font-weight:700; font-size:12.5px">Electronic Credit (ITC) Ledger</span>
-          ${
-            isProActive
-              ? `<button type="button" class="btn btn-sm" id="cd-credit-stmt-btn" style="height:27px; padding:0 9px; font-size:11px">
-                  ${hasCreditStmt ? 'View Statement' : 'Statement'}
-                </button>`
-              : ''
-          }
-        </div>
+        <div style="font-weight:700; font-size:12.5px; margin-bottom:6px">Electronic Credit (ITC) Ledger</div>
         <table class="ledger-table tabular">
           <thead><tr><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th><th>Total</th></tr></thead>
           <tbody>
@@ -1725,6 +1751,51 @@
       </div>
     `;
 
+    // 4. Dedicated Ledger Statements Section (Click card directly — FY & Custom Range inside)
+    const rcmCls = (authSnap && authSnap.rcmBalance && authSnap.rcmBalance.clsBal) || null;
+    const statementsSectionHtml = isProActive
+      ? `
+        <div class="auth-card">
+          <div class="meta-cell-label" style="margin-bottom:7px">Ledger Statements · FY ${GSTUI.esc(fyLabel)} &amp; Custom Range</div>
+          <div class="settings-stack" style="gap:7px">
+            <button type="button" class="stmt-link-card" id="cd-cash-stmt-card">
+              <div>
+                <div class="stmt-link-title">Electronic Cash Ledger Statement</div>
+                <div class="stmt-link-sub">${hasCashStmt ? 'Cached for FY ' + GSTUI.esc(fyLabel) + ' · ' : ''}Full FY or custom range &amp; PDF</div>
+              </div>
+              <span style="color:var(--text-muted)">${GSTUI.ICONS.chevRight}</span>
+            </button>
+
+            <button type="button" class="stmt-link-card" id="cd-credit-stmt-card">
+              <div>
+                <div class="stmt-link-title">Electronic Credit (ITC) Ledger Statement</div>
+                <div class="stmt-link-sub">${hasCreditStmt ? 'Cached for FY ' + GSTUI.esc(fyLabel) + ' · ' : ''}Full FY or custom range &amp; PDF</div>
+              </div>
+              <span style="color:var(--text-muted)">${GSTUI.ICONS.chevRight}</span>
+            </button>
+
+            ${
+              Number(selectedFy) >= 2024
+                ? `<button type="button" class="stmt-link-card" id="cd-rcm-stmt-card">
+                    <div>
+                      <div class="stmt-link-title">RCM Liability / ITC Statement</div>
+                      <div class="stmt-link-sub tabular">
+                        ${
+                          rcmCls
+                            ? `Closing: IGST ${GSTUI.formatINR(rcmCls.iamt || 0)} · CGST ${GSTUI.formatINR(rcmCls.camt || 0)} · SGST ${GSTUI.formatINR(rcmCls.samt || 0)}`
+                            : 'Table 3.1(d) vs 4(A)(2)+(3) · FY &amp; custom range'
+                        }
+                      </div>
+                    </div>
+                    <span style="color:var(--text-muted)">${GSTUI.ICONS.chevRight}</span>
+                  </button>`
+                : ''
+            }
+          </div>
+        </div>
+      `
+      : '';
+
     const devPreview = AppState.settings && AppState.settings.devUnlocked && authSnap && authSnap.devItcPreview;
     const devHtml = devPreview
       ? `
@@ -1738,13 +1809,13 @@
     const comingSoonHtml = `
       <div class="preview-box" style="margin-top:0">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px">
-          <span style="font-size:12px; font-weight:700; color:var(--text)">Liability Register &amp; Other Ledgers</span>
+          <span style="font-size:12px; font-weight:700; color:var(--text)">Electronic Liability Register (Part-I &amp; II)</span>
           <span class="type-badge type-regular">Coming Soon</span>
         </div>
       </div>
     `;
 
-    return `${turnoverSectionHtml}${dashboardLedgerHtml}${cashHtml}${creditHtml}${devHtml}${comingSoonHtml}`;
+    return `${asOnBannerHtml}${dashboardLedgerHtml}${cashHtml}${creditHtml}${statementsSectionHtml}${devHtml}${comingSoonHtml}`;
   }
 
   async function ensureClientSessionInteractive(tp) {
@@ -1826,16 +1897,22 @@
         GSTPremiumUI.openBatchReturnPdfSheet(tp, selectedFy, returns, prefs, ensureClientSessionInteractive, refreshAfterCache);
     }
 
-    const cashStmtBtn = document.getElementById('cd-cash-stmt-btn');
-    if (cashStmtBtn) {
-      cashStmtBtn.onclick = () =>
+    const cashStmtCard = document.getElementById('cd-cash-stmt-card');
+    if (cashStmtCard) {
+      cashStmtCard.onclick = () =>
         GSTPremiumUI.openLedgerStatementPro(tp, selectedFy, 'cash', ensureClientSessionInteractive, refreshAfterCache);
     }
 
-    const creditStmtBtn = document.getElementById('cd-credit-stmt-btn');
-    if (creditStmtBtn) {
-      creditStmtBtn.onclick = () =>
+    const creditStmtCard = document.getElementById('cd-credit-stmt-card');
+    if (creditStmtCard) {
+      creditStmtCard.onclick = () =>
         GSTPremiumUI.openLedgerStatementPro(tp, selectedFy, 'credit', ensureClientSessionInteractive, refreshAfterCache);
+    }
+
+    const rcmStmtCard = document.getElementById('cd-rcm-stmt-card');
+    if (rcmStmtCard) {
+      rcmStmtCard.onclick = () =>
+        GSTPremiumUI.openRcmLedgerPro(tp, selectedFy, ensureClientSessionInteractive);
     }
   }
 
@@ -1898,6 +1975,11 @@
     const tbody = document.getElementById('cd-returns-tbody');
     if (tbody) {
       tbody.innerHTML = buildClientReturnsRowsHtml(returns, selectedFy, fyLabel, cachedKeysSet, isProActive);
+    }
+
+    const profToWrap = document.getElementById('cd-profile-to-wrap');
+    if (profToWrap) {
+      profToWrap.innerHTML = buildClientAnnualTurnoverCardHtml(authSnap, selectedFy, fyLabel);
     }
 
     const ltBody = document.getElementById('cd-lt-body');
@@ -2289,6 +2371,8 @@
         </table>
       </div>
 
+      <div id="cd-profile-to-wrap">${buildClientAnnualTurnoverCardHtml(authSnap, selectedFy, fyLabel)}</div>
+
       <button type="button" class="btn btn-lg btn-danger btn-full" id="cd-delete" style="margin-top:12px">${GSTUI.ICONS.trash} Remove Taxpayer</button>
     `;
 
@@ -2342,19 +2426,53 @@
       <div id="cd-challans-body">${GSTPremiumUI.renderChallanCardsHtml(cachedChallans, fyLabel, isProActive)}</div>
     `;
 
+    const moreTabHtml = `
+      <div class="auth-card">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px">
+          <div class="meta-cell-label">Portal Data Pulling</div>
+          <span class="type-badge type-regular" style="font-size:10px">Coming Soon</span>
+        </div>
+        <div style="font-size:12px; color:var(--text-secondary); line-height:1.45; margin-bottom:10px">
+          Direct authenticated pulling and structured inspection for return sections and auto-drafted statements are scheduled for upcoming releases:
+        </div>
+        <div class="settings-stack" style="gap:7px">
+          ${[
+            ['GSTR-1 & IFF Outward Supplies', 'B2B, B2C, Exports, Credit/Debit Notes & HSN summaries'],
+            ['GSTR-3B Liability & ITC Breakup', 'Table 3.1 outward/RCM tax, Table 4 ITC & Table 6.1 tax offset'],
+            ['GSTR-2B Auto-Drafted ITC', 'Supplier-wise eligible/ineligible ITC & monthly reconciliation'],
+            ['GSTR-2A & IMS Inward Invoices', 'Live invoice management status (Accepted / Rejected / Pending)'],
+          ]
+            .map(
+              ([title, sub]) => `
+                <div class="stmt-link-card" style="cursor:default; opacity:0.88">
+                  <div>
+                    <div class="stmt-link-title">${GSTUI.esc(title)}</div>
+                    <div class="stmt-link-sub">${GSTUI.esc(sub)}</div>
+                  </div>
+                  <span class="type-badge type-regular" style="font-size:9.5px; flex-shrink:0">Soon</span>
+                </div>
+              `
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+
     const main = document.getElementById('main-view');
     if (!main) return;
     main.innerHTML = `
       <div class="client-detail-view">
-        <div class="client-tabs-3">
+        <div class="client-tabs-4">
           <button type="button" class="client-tab-btn ${activeTab === 'profile' ? 'active' : ''}" data-cd-tab="profile">Profile</button>
           <button type="button" class="client-tab-btn ${activeTab === 'returns' ? 'active' : ''}" data-cd-tab="returns">Returns</button>
           <button type="button" class="client-tab-btn ${activeTab === 'ledger' ? 'active' : ''}" data-cd-tab="ledger">Ledger</button>
+          <button type="button" class="client-tab-btn ${activeTab === 'more' ? 'active' : ''}" data-cd-tab="more">More</button>
         </div>
 
         <div id="cd-pane-profile" class="${activeTab === 'profile' ? '' : 'hidden'}">${profileTabHtml}</div>
         <div id="cd-pane-returns" class="${activeTab === 'returns' ? '' : 'hidden'}">${returnsTabHtml}</div>
         <div id="cd-pane-ledger" class="${activeTab === 'ledger' ? '' : 'hidden'}">${ledgerTabHtml}</div>
+        <div id="cd-pane-more" class="${activeTab === 'more' ? '' : 'hidden'}">${moreTabHtml}</div>
       </div>
     `;
 
@@ -2363,7 +2481,7 @@
       document.querySelectorAll('[data-cd-tab]').forEach((b) => {
         b.classList.toggle('active', b.dataset.cdTab === nextSub);
       });
-      ['profile', 'returns', 'ledger'].forEach((paneName) => {
+      ['profile', 'returns', 'ledger', 'more'].forEach((paneName) => {
         const p = document.getElementById(`cd-pane-${paneName}`);
         if (p) p.classList.toggle('hidden', paneName !== nextSub);
       });
@@ -2642,6 +2760,16 @@
           activeFrom: fresh.activeFrom || tp.activeFrom,
           cancelledOn: fresh.cancelledOn,
           einvoice: fresh.einvoice,
+          constitution: fresh.constitution || tp.constitution,
+          address: fresh.address || tp.address,
+          stj: fresh.stj || tp.stj,
+          ctj: fresh.ctj || tp.ctj,
+          nba: Array.isArray(fresh.nba) && fresh.nba.length > 0 ? fresh.nba : tp.nba,
+          ntcrbs: fresh.ntcrbs || tp.ntcrbs,
+          mbr: Array.isArray(tp.mbr) && tp.mbr.length > 0 ? tp.mbr : fresh.mbr,
+          adhrVFlag: fresh.adhrVFlag || tp.adhrVFlag,
+          ekycVFlag: fresh.ekycVFlag || tp.ekycVFlag,
+          isFieldVisitConducted: fresh.isFieldVisitConducted || tp.isFieldVisitConducted,
           lastSynced: new Date().toISOString(),
         });
         await loadData();
@@ -2661,8 +2789,11 @@
     loadRpCaptcha();
   }
 
-  function openEditClientSheet(tp) {
+  async function openEditClientSheet(tp) {
     let editGstType = tp.gstType || 'REGULAR';
+    const editFy = (AppState.clientDetail && AppState.clientDetail.fy) || AppState.fy;
+    const fyPrefsMap = await GSTDB.getFilingPrefsForFY(editFy);
+    const curQPrefs = Object.assign({}, fyPrefsMap[tp.gstin] || {});
 
     GSTUI.openSheet(
       `Edit ${tp.gstin}`,
@@ -2716,6 +2847,31 @@
             <input type="date" class="input" id="ed-cancel" value="${GSTUI.esc(tp.cancelledOn || '')}" />
           </div>
         </div>
+        ${
+          editGstType !== 'TDS'
+            ? `<div class="field" id="ed-qpref-wrap">
+                <label>Quarter Scheme Override (FY ${GSTUI.esc(editFy)}-${String(Number(editFy) + 1).slice(-2)})</label>
+                <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:6px">
+                  ${['Q1', 'Q2', 'Q3', 'Q4']
+                    .map((q) => {
+                      const val = curQPrefs[q] || '';
+                      return `
+                        <div>
+                          <div style="font-size:10px; font-weight:700; color:var(--text-muted); margin-bottom:2px">${q}</div>
+                          <select class="input" data-ed-qpref="${q}" style="height:34px; font-size:11px; padding:0 6px">
+                            <option value="" ${val === '' ? 'selected' : ''}>Auto</option>
+                            <option value="M" ${val === 'M' ? 'selected' : ''}>Reg (M)</option>
+                            <option value="Q" ${val === 'Q' ? 'selected' : ''}>QRMP (Q)</option>
+                            <option value="C" ${val === 'C' ? 'selected' : ''}>Comp (C)</option>
+                          </select>
+                        </div>
+                      `;
+                    })
+                    .join('')}
+                </div>
+              </div>`
+            : ''
+        }
         <button type="button" class="btn btn-primary btn-full" id="btn-save-edit" style="margin-top:8px">Save Changes</button>
       `
     );
@@ -2735,6 +2891,16 @@
       const emailMaster = document.getElementById('ed-email-master').value.trim();
       const activeFrom = document.getElementById('ed-active').value;
       const cancelledOn = document.getElementById('ed-cancel').value;
+
+      const nextQPrefs = {};
+      document.querySelectorAll('[data-ed-qpref]').forEach((sel) => {
+        const q = sel.dataset.edQpref;
+        const v = String(sel.value || '').trim();
+        if (q && v) nextQPrefs[q] = v;
+      });
+      if (editGstType !== 'TDS') {
+        await GSTDB.saveFilingPref(tp.gstin, editFy, nextQPrefs);
+      }
 
       await GSTDB.upsertTaxpayer({
         gstin: tp.gstin,
@@ -3090,6 +3256,29 @@
       minute: '2-digit',
       hour12: true,
     });
+  }
+
+  async function pruneStaleKeystoreCredentials() {
+    let activeCount = 0;
+    let cleaned = 0;
+    for (const tp of AppState.taxpayers) {
+      if (!tp.portalUsername) continue;
+      const pwd = await GSTVault.getPassword(tp.gstin);
+      if (pwd) {
+        activeCount++;
+      } else {
+        await GSTDB.upsertTaxpayer({
+          gstin: tp.gstin,
+          portalUsername: '',
+          credStatus: 'NONE',
+        });
+        cleaned++;
+      }
+    }
+    if (cleaned > 0) {
+      await loadData();
+    }
+    return { activeCount, cleaned };
   }
 
   async function performPhoneBackup(options = {}) {
@@ -3471,14 +3660,57 @@
     } else if (action === 'set-type-filter') {
       const nextType = target.dataset.val;
       AppState.typeFilter = nextType;
-      if (nextType !== 'ALL' && nextType !== 'REGULAR') {
+      if (nextType !== 'REGULAR') {
         AppState.formFilter = 'ALL';
       }
+      recomputeTrackerState();
       render();
     } else if (action === 'set-form-filter') {
       const nextForm = target.dataset.val;
       AppState.formFilter = AppState.formFilter === nextForm ? 'ALL' : nextForm;
+      recomputeTrackerState();
       render();
+    } else if (action === 'open-tracker-more-sheet') {
+      const isAnn = AppState.typeFilter === 'ANNUAL';
+      GSTUI.openSheet(
+        'More Return Views',
+        `
+          <div class="option-list">
+            <button type="button" class="option-row ${isAnn ? 'active' : ''}" id="btn-more-annual">
+              <span>
+                <strong>Annual Returns</strong>
+                <span style="display:block; font-size:11px; color:var(--text-muted); font-weight:500">GSTR-9, GSTR-9C &amp; GSTR-4 (FY ${GSTUI.esc(AppState.fy)}-${String(Number(AppState.fy) + 1).slice(-2)})</span>
+              </span>
+              <span>${isAnn ? '✓' : ''}</span>
+            </button>
+            ${
+              isAnn
+                ? `<button type="button" class="option-row" id="btn-more-back-all">
+                    <span>Back to Monthly / Quarterly Returns (All)</span>
+                    <span></span>
+                  </button>`
+                : ''
+            }
+          </div>
+        `
+      );
+      document.getElementById('btn-more-annual').onclick = () => {
+        AppState.typeFilter = 'ANNUAL';
+        AppState.formFilter = 'ALL';
+        GSTUI.closeSheet();
+        recomputeTrackerState();
+        render();
+      };
+      const backAllBtn = document.getElementById('btn-more-back-all');
+      if (backAllBtn) {
+        backAllBtn.onclick = () => {
+          AppState.typeFilter = 'ALL';
+          AppState.formFilter = 'ALL';
+          GSTUI.closeSheet();
+          recomputeTrackerState();
+          render();
+        };
+      }
     } else if (action === 'clear-tracker-search') {
       AppState.search = '';
       AppState.trackerControlsTucked = false;
@@ -3649,7 +3881,8 @@
         GSTPremiumLicense.openActivationSheet(AppState.fy, () => render());
       }
     } else if (action === 'configure-vault-pin') {
-      const savedCredClients = AppState.taxpayers.filter((t) => Boolean(t.portalUsername)).length;
+      const { activeCount: savedCredClients, cleaned: staleCleaned } = await pruneStaleKeystoreCredentials();
+      if (staleCleaned > 0) render();
       GSTUI.openSheet(
         'Backup Vault Passphrase',
         `
@@ -3763,6 +3996,7 @@
     } else if (action === 'restore-from-phone') {
       await handleRestoreFromPhone();
     } else if (action === 'export-backup') {
+      await pruneStaleKeystoreCredentials();
       const dump = await GSTDB.exportAllData();
       const stamp = new Date().toISOString().slice(0, 10);
       await GSTHttp.exportFile(`gstpulse-backup-${stamp}.json`, JSON.stringify(dump, null, 2), 'application/json');

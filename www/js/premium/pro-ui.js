@@ -143,9 +143,14 @@
       throw new Error(`${rtype} PDF export is coming soon.`);
     }
 
+    if (String(retRow.status || '').toLowerCase() !== 'filed') {
+      throw new Error('Only filed returns can be exported as PDF.');
+    }
+
     if (!options.forceRefresh && global.GSTDB && typeof GSTDB.getReturnPayload === 'function') {
       const cached = await GSTDB.getReturnPayload(tp.gstin, fy, rtype, retRow.periodKey);
-      if (cached) {
+      const cachedSt = String((cached && cached.formDetails && cached.formDetails.status) || '').toUpperCase();
+      if (cached && cachedSt === 'FIL') {
         return { bundle: cached, fromCache: true };
       }
     }
@@ -497,19 +502,21 @@
     if (!valid) return;
 
     const settings = getSettings();
-    GSTUI.toast('Refreshing Cash & Credit Ledger balances...', 'info', 1600);
+    GSTUI.toast('Refreshing Cash, Credit & RCM Ledger balances...', 'info', 1600);
 
     try {
-      const [dashLedger, cashBal, itcBal] = await Promise.all([
+      const [dashLedger, cashBal, itcBal, rcmBal] = await Promise.all([
         GSTApi.fetchItcCashLedger(settings).catch(() => null),
         GSTPremiumApi.fetchCashBalance(settings).catch(() => null),
         GSTPremiumApi.fetchCreditBalance(settings).catch(() => null),
+        GSTPremiumApi.fetchRcmClosingBalance(settings).catch(() => null),
       ]);
 
       const snapUpdate = {};
       if (dashLedger) snapUpdate.ledger = dashLedger;
       if (cashBal) snapUpdate.cashBalance = cashBal;
       if (itcBal) snapUpdate.itcBalance = itcBal;
+      if (rcmBal) snapUpdate.rcmBalance = rcmBal;
 
       if (settings.devUnlocked) {
         snapUpdate.devItcPreview = await GSTPremiumApi.fetchDevProvisionalAndBlockedItc(fy, settings);
@@ -524,6 +531,12 @@
     } catch (err) {
       GSTUI.toast(err.message || 'Failed to refresh ledger balances.', 'error', 4000);
     }
+  }
+
+  function isoToDDMMYYYY(isoStr) {
+    const m = String(isoStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return '';
+    return `${m[3]}/${m[2]}/${m[1]}`;
   }
 
   async function openLedgerStatementPro(tp, fy, ledgerType, ensureSessionFn, onCacheUpdated) {
@@ -550,43 +563,67 @@
         }
       }
 
+      const { fyStart, effectiveEnd } = GSTPremiumApi.getFyDateBounds(fy, tp.activeFrom || '');
+      const toIso = (d) =>
+        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const minAttr = tp.activeFrom ? `min="${GSTUI.esc(tp.activeFrom)}"` : '';
+      const defaultFromIso = toIso(fyStart);
+      const defaultToIso = toIso(effectiveEnd < fyStart ? fyStart : effectiveEnd);
+
+      const renderRowsHtml = (stObj) => {
+        const rows = Array.isArray(stObj && stObj.tr) ? stObj.tr : [];
+        if (rows.length === 0) {
+          return '<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:14px">No entries found for this range.</td></tr>';
+        }
+        return rows
+          .map((r) => {
+            const dt = isCash ? r.dpt_dt || '-' : r.dt || '-';
+            const ref = isCash ? r.refNo || r.ref_no || '' : r.ref_no || '';
+            return `
+              <tr style="${!r.tr_typ ? 'font-weight:700; background:var(--surface-subtle)' : ''}">
+                <td>
+                  <div>${GSTUI.esc(dt)}</div>
+                  ${ref && ref !== '-' ? `<div class="mono" style="font-size:9.5px; color:var(--text-muted)">${GSTUI.esc(ref)}</div>` : ''}
+                </td>
+                <td>
+                  <div>${GSTUI.esc(r.desc || '-')}</div>
+                  ${r.ret_period && r.ret_period !== '-' ? `<div style="font-size:9.5px; color:var(--text-muted)">Prd ${GSTUI.esc(r.ret_period)}</div>` : ''}
+                </td>
+                <td><strong>${GSTUI.esc(r.tr_typ || '-')}</strong></td>
+                <td style="text-align:right">${GSTUI.formatINR(r.tot_tr_amt || 0)}</td>
+                <td style="text-align:right; font-weight:700">${GSTUI.formatINR(r.tot_rng_bal || 0)}</td>
+              </tr>
+            `;
+          })
+          .join('');
+      };
+
       const title = isCash ? `Cash Ledger Statement · FY ${fyLabel}` : `Credit (ITC) Statement · FY ${fyLabel}`;
       GSTUI.openSheet(
         title,
         `
           <div class="preview-box" style="margin-top:0">
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px">
-              <div style="font-size:12px; font-weight:700">Return Period: ${GSTUI.esc(stmt.fr_dt || '')} – ${GSTUI.esc(stmt.to_dt || '')} · ${stmt.tr.length} entries</div>
-              <button type="button" class="copy-pill" id="btn-led-stmt-refresh" style="padding:2px 8px; font-size:10.5px">${GSTUI.ICONS.refresh} Refresh</button>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px">
+              <div id="led-stmt-meta" style="font-size:12px; font-weight:700">Period: ${GSTUI.esc(stmt.fr_dt || '')} – ${GSTUI.esc(stmt.to_dt || '')} · ${stmt.tr.length} entries</div>
+              <button type="button" class="copy-pill" id="btn-led-stmt-refresh" style="padding:2px 8px; font-size:10.5px">${GSTUI.ICONS.refresh} Full FY</button>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr auto; gap:6px; align-items:end">
+              <div>
+                <label for="led-stmt-from" style="display:block; font-size:10px; font-weight:700; color:var(--text-muted); margin-bottom:2px">From</label>
+                <input type="date" class="input" id="led-stmt-from" ${minAttr} value="${defaultFromIso}" style="height:34px; font-size:11.5px; padding:0 7px" />
+              </div>
+              <div>
+                <label for="led-stmt-to" style="display:block; font-size:10px; font-weight:700; color:var(--text-muted); margin-bottom:2px">To</label>
+                <input type="date" class="input" id="led-stmt-to" ${minAttr} value="${defaultToIso}" style="height:34px; font-size:11.5px; padding:0 7px" />
+              </div>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-led-stmt-range" style="height:34px; padding:0 10px">Fetch</button>
             </div>
           </div>
 
-          <div style="max-height:280px; overflow-y:auto; margin-bottom:12px">
+          <div style="max-height:260px; overflow-y:auto; margin-bottom:12px">
             <table class="hist-table tabular">
               <thead><tr><th>Date / Ref</th><th>Particulars</th><th>Dr/Cr</th><th style="text-align:right">Amount</th><th style="text-align:right">Bal</th></tr></thead>
-              <tbody>
-                ${stmt.tr
-                  .map((r) => {
-                    const dt = isCash ? r.dpt_dt || '-' : r.dt || '-';
-                    const ref = isCash ? r.refNo || r.ref_no || '' : r.ref_no || '';
-                    return `
-                      <tr style="${!r.tr_typ ? 'font-weight:700; background:var(--surface-subtle)' : ''}">
-                        <td>
-                          <div>${GSTUI.esc(dt)}</div>
-                          ${ref && ref !== '-' ? `<div class="mono" style="font-size:9.5px; color:var(--text-muted)">${GSTUI.esc(ref)}</div>` : ''}
-                        </td>
-                        <td>
-                          <div>${GSTUI.esc(r.desc || '-')}</div>
-                          ${r.ret_period && r.ret_period !== '-' ? `<div style="font-size:9.5px; color:var(--text-muted)">Prd ${GSTUI.esc(r.ret_period)}</div>` : ''}
-                        </td>
-                        <td><strong>${GSTUI.esc(r.tr_typ || '-')}</strong></td>
-                        <td style="text-align:right">${GSTUI.formatINR(r.tot_tr_amt || 0)}</td>
-                        <td style="text-align:right; font-weight:700">${GSTUI.formatINR(r.tot_rng_bal || 0)}</td>
-                      </tr>
-                    `;
-                  })
-                  .join('')}
-              </tbody>
+              <tbody id="led-stmt-tbody">${renderRowsHtml(stmt)}</tbody>
             </table>
           </div>
 
@@ -597,28 +634,62 @@
         `
       );
 
+      let activeStmt = stmt;
+
       document.getElementById('btn-led-stmt-refresh').onclick = async () => {
         const valid = await ensureSessionFn(tp);
         if (!valid) return;
         try {
-          GSTUI.toast('Refreshing statement...', 'info', 1400);
+          GSTUI.toast('Refreshing full FY statement...', 'info', 1400);
           const fresh = isCash
             ? await GSTPremiumApi.fetchCashLedgerStatement(fy, getSettings(), null, tp.activeFrom || '')
             : await GSTPremiumApi.fetchCreditLedgerStatement(fy, getSettings(), null, tp.activeFrom || '');
           await GSTDB.saveLedgerStatement(tp.gstin, fy, ledgerType, fresh);
           if (typeof onCacheUpdated === 'function') onCacheUpdated();
-          GSTUI.closeSheet();
-          openLedgerStatementPro(tp, fy, ledgerType, ensureSessionFn, onCacheUpdated);
+          activeStmt = fresh;
+          document.getElementById('led-stmt-meta').textContent = `Period: ${fresh.fr_dt || ''} – ${fresh.to_dt || ''} · ${fresh.tr.length} entries`;
+          document.getElementById('led-stmt-tbody').innerHTML = renderRowsHtml(fresh);
         } catch (err) {
           GSTUI.toast(err.message || 'Refresh failed.', 'error');
+        }
+      };
+
+      document.getElementById('btn-led-stmt-range').onclick = async () => {
+        const fIso = document.getElementById('led-stmt-from').value;
+        const tIso = document.getElementById('led-stmt-to').value;
+        if (!fIso || !tIso) {
+          GSTUI.toast('Select both From and To dates.', 'warning');
+          return;
+        }
+        if (tp.activeFrom && fIso < tp.activeFrom) {
+          GSTUI.toast(`From Date cannot precede registration (${GSTEngine.formatShortDate(tp.activeFrom)}).`, 'warning');
+          return;
+        }
+        if (tIso < fIso) {
+          GSTUI.toast('To Date must be after From Date.', 'warning');
+          return;
+        }
+        const valid = await ensureSessionFn(tp);
+        if (!valid) return;
+        try {
+          const customRange = { fdate: isoToDDMMYYYY(fIso), tdate: isoToDDMMYYYY(tIso) };
+          GSTUI.toast(`Fetching ${customRange.fdate} – ${customRange.tdate}...`, 'info', 1400);
+          const customStmt = isCash
+            ? await GSTPremiumApi.fetchCashLedgerStatement(fy, getSettings(), customRange, tp.activeFrom || '')
+            : await GSTPremiumApi.fetchCreditLedgerStatement(fy, getSettings(), customRange, tp.activeFrom || '');
+          activeStmt = customStmt;
+          document.getElementById('led-stmt-meta').textContent = `Period: ${customRange.fdate} – ${customRange.tdate} · ${(customStmt.tr || []).length} entries`;
+          document.getElementById('led-stmt-tbody').innerHTML = renderRowsHtml(customStmt);
+        } catch (err) {
+          GSTUI.toast(err.message || 'Custom range fetch failed.', 'error');
         }
       };
 
       const exportStmtPdf = async (share) => {
         try {
           const docDef = isCash
-            ? GSTPremiumPdf.buildCashLedgerStatementPdfDocDef(tp, stmt, fyLabel)
-            : GSTPremiumPdf.buildCreditLedgerStatementPdfDocDef(tp, stmt, fyLabel);
+            ? GSTPremiumPdf.buildCashLedgerStatementPdfDocDef(tp, activeStmt, fyLabel)
+            : GSTPremiumPdf.buildCreditLedgerStatementPdfDocDef(tp, activeStmt, fyLabel);
           const base64 = await GSTPremiumPdf.renderDocDefToBase64(docDef);
           const fileName = `${isCash ? 'CashLedger' : 'CreditLedger'}_${tp.gstin}_FY${fyLabel}.pdf`;
           await dispatchBase64File({
@@ -809,7 +880,15 @@
   }
 
   async function openRcmLedgerPro(tp, fy, ensureSessionFn) {
-    const fyLabel = `${fy}-${String(Number(fy) + 1).slice(-2)}`;
+    const fyNum = parseInt(String(fy), 10);
+    if (fyNum < 2024) {
+      GSTUI.toast('RCM Liability/ITC Statement is live from August 2024 (FY 2024-25 onward).', 'info', 3000);
+      return;
+    }
+    const fyLabel = `${fyNum}-${String(fyNum + 1).slice(-2)}`;
+    const rcmMinIso = '2024-08-01';
+    const minEffectiveIso = tp.activeFrom && tp.activeFrom > rcmMinIso ? tp.activeFrom : rcmMinIso;
+
     GSTPremiumLicense.ensureProForFy(fy, async () => {
       const valid = await ensureSessionFn(tp);
       if (!valid) return;
@@ -821,56 +900,150 @@
           GSTPremiumApi.fetchRcmLedgerStatement(fy, getSettings(), tp.activeFrom || ''),
         ]);
         const cls = (detRes && detRes.clsbal) || (clsRes && clsRes.clsBal) || {};
-        const tr = Array.isArray(detRes && detRes.tr) ? detRes.tr : [];
+
+        const { fyStart, effectiveEnd } = GSTPremiumApi.getFyDateBounds(fyNum, minEffectiveIso);
+        const toIso = (d) =>
+          `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const defaultFromIso = toIso(fyStart);
+        const defaultToIso = toIso(effectiveEnd < fyStart ? fyStart : effectiveEnd);
+
+        const renderRcmRowsHtml = (dObj) => {
+          const rows = Array.isArray(dObj && dObj.tr) ? dObj.tr : [];
+          if (rows.length === 0) {
+            return '<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:14px">No RCM ledger entries in this period.</td></tr>';
+          }
+          return rows
+            .map((r) => {
+              const d31 = r.inwardsup_3_1d || {};
+              const a42 = r.itc4a2 || {};
+              const a43 = r.itc4a3 || {};
+              const cb = r.clsbal || {};
+              const sum31 = Number(d31.igst || 0) + Number(d31.cgst || 0) + Number(d31.sgst || 0) + Number(d31.cess || 0);
+              const sumItc = Number(a42.igst || 0) + Number(a42.cess || 0) + Number(a43.igst || 0) + Number(a43.cgst || 0) + Number(a43.sgst || 0) + Number(a43.cess || 0);
+              const sumCb = Number(cb.igst || 0) + Number(cb.cgst || 0) + Number(cb.sgst || 0) + Number(cb.cess || 0);
+              return `
+                <tr>
+                  <td>
+                    <div>${GSTUI.esc(r.trandt || '-')}</div>
+                    ${r.refno ? `<div class="mono" style="font-size:9.5px; color:var(--text-muted)">${GSTUI.esc(r.refno)}</div>` : ''}
+                  </td>
+                  <td>
+                    <div>${GSTUI.esc(r.desc || '-')}</div>
+                    ${r.rtnprd ? `<div style="font-size:9.5px; color:var(--text-muted)">Prd ${GSTUI.esc(r.rtnprd)}</div>` : ''}
+                  </td>
+                  <td style="text-align:right">${GSTUI.formatINR(sum31)}</td>
+                  <td style="text-align:right">${GSTUI.formatINR(sumItc)}</td>
+                  <td style="text-align:right; font-weight:700">${GSTUI.formatINR(sumCb)}</td>
+                </tr>
+              `;
+            })
+            .join('');
+        };
+
+        let activeRcm = detRes;
 
         GSTUI.openSheet(
-          `RCM Ledger · FY ${fyLabel}`,
+          `RCM Liability / ITC · FY ${fyLabel}`,
           `
             <div class="preview-box" style="margin-top:0">
-              <div style="font-size:12px; font-weight:700">Period: ${GSTUI.esc((detRes && detRes.frdt) || '')} – ${GSTUI.esc((detRes && detRes.todt) || '')} · ${tr.length} entries</div>
-              <div style="font-size:11px; color:var(--text-secondary); margin-top:3px" class="tabular">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px">
+                <div id="rcm-stmt-meta" style="font-size:12px; font-weight:700">Period: ${GSTUI.esc((detRes && detRes.frdt) || '')} – ${GSTUI.esc((detRes && detRes.todt) || '')} · ${(detRes.tr || []).length} entries</div>
+                <button type="button" class="copy-pill" id="btn-rcm-stmt-fy" style="padding:2px 8px; font-size:10.5px">${GSTUI.ICONS.refresh} Full FY</button>
+              </div>
+              <div style="font-size:11px; color:var(--text-secondary); margin-bottom:8px" class="tabular">
                 Closing Bal — IGST: ${GSTUI.formatINR(cls.igst ?? cls.iamt ?? 0)} · CGST: ${GSTUI.formatINR(cls.cgst ?? cls.camt ?? 0)} · SGST: ${GSTUI.formatINR(cls.sgst ?? cls.samt ?? 0)} · Cess: ${GSTUI.formatINR(cls.cess ?? cls.csamt ?? 0)}
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1fr auto; gap:6px; align-items:end">
+                <div>
+                  <label for="rcm-stmt-from" style="display:block; font-size:10px; font-weight:700; color:var(--text-muted); margin-bottom:2px">From</label>
+                  <input type="date" class="input" id="rcm-stmt-from" min="${minEffectiveIso}" value="${defaultFromIso}" style="height:34px; font-size:11.5px; padding:0 7px" />
+                </div>
+                <div>
+                  <label for="rcm-stmt-to" style="display:block; font-size:10px; font-weight:700; color:var(--text-muted); margin-bottom:2px">To</label>
+                  <input type="date" class="input" id="rcm-stmt-to" min="${minEffectiveIso}" value="${defaultToIso}" style="height:34px; font-size:11.5px; padding:0 7px" />
+                </div>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-rcm-stmt-range" style="height:34px; padding:0 10px">Fetch</button>
               </div>
             </div>
 
-            <div style="max-height:280px; overflow-y:auto">
+            <div style="max-height:250px; overflow-y:auto; margin-bottom:12px">
               <table class="hist-table tabular">
-                <thead><tr><th>Date / Ref</th><th>Particulars</th><th style="text-align:right">3.1(d)</th><th style="text-align:right">4(A)3</th><th style="text-align:right">Closing</th></tr></thead>
-                <tbody>
-                  ${
-                    tr.length === 0
-                      ? '<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:14px">No RCM ledger entries in this period.</td></tr>'
-                      : tr
-                          .map((r) => {
-                            const d31 = r.inwardsup_3_1d || {};
-                            const a43 = r.itc4a3 || {};
-                            const cb = r.clsbal || {};
-                            const sum31 = Number(d31.igst || 0) + Number(d31.cgst || 0) + Number(d31.sgst || 0) + Number(d31.cess || 0);
-                            const sum43 = Number(a43.igst || 0) + Number(a43.cgst || 0) + Number(a43.sgst || 0) + Number(a43.cess || 0);
-                            const sumCb = Number(cb.igst || 0) + Number(cb.cgst || 0) + Number(cb.sgst || 0) + Number(cb.cess || 0);
-                            return `
-                              <tr>
-                                <td>
-                                  <div>${GSTUI.esc(r.trandt || '-')}</div>
-                                  ${r.refno ? `<div class="mono" style="font-size:9.5px; color:var(--text-muted)">${GSTUI.esc(r.refno)}</div>` : ''}
-                                </td>
-                                <td>
-                                  <div>${GSTUI.esc(r.desc || '-')}</div>
-                                  ${r.rtnprd ? `<div style="font-size:9.5px; color:var(--text-muted)">Prd ${GSTUI.esc(r.rtnprd)}</div>` : ''}
-                                </td>
-                                <td style="text-align:right">${GSTUI.formatINR(sum31)}</td>
-                                <td style="text-align:right">${GSTUI.formatINR(sum43)}</td>
-                                <td style="text-align:right; font-weight:700">${GSTUI.formatINR(sumCb)}</td>
-                              </tr>
-                            `;
-                          })
-                          .join('')
-                  }
-                </tbody>
+                <thead><tr><th>Date / Ref</th><th>Particulars</th><th style="text-align:right">3.1(d)</th><th style="text-align:right">4(A)2+3</th><th style="text-align:right">Closing</th></tr></thead>
+                <tbody id="rcm-stmt-tbody">${renderRcmRowsHtml(detRes)}</tbody>
               </table>
+            </div>
+
+            <div class="btn-grid">
+              <button type="button" class="btn btn-primary" id="btn-rcm-stmt-pdf">${GSTUI.ICONS.download} Open PDF</button>
+              <button type="button" class="btn" id="btn-rcm-stmt-share">${GSTUI.ICONS.upload} Share PDF</button>
             </div>
           `
         );
+
+        document.getElementById('btn-rcm-stmt-fy').onclick = async () => {
+          const ok = await ensureSessionFn(tp);
+          if (!ok) return;
+          try {
+            GSTUI.toast(`Refreshing FY ${fyLabel} RCM statement...`, 'info', 1400);
+            const fresh = await GSTPremiumApi.fetchRcmLedgerStatement(fy, getSettings(), tp.activeFrom || '');
+            activeRcm = fresh;
+            document.getElementById('rcm-stmt-meta').textContent = `Period: ${fresh.frdt || ''} – ${fresh.todt || ''} · ${(fresh.tr || []).length} entries`;
+            document.getElementById('rcm-stmt-tbody').innerHTML = renderRcmRowsHtml(fresh);
+          } catch (err) {
+            GSTUI.toast(err.message || 'Refresh failed.', 'error');
+          }
+        };
+
+        document.getElementById('btn-rcm-stmt-range').onclick = async () => {
+          const fIso = document.getElementById('rcm-stmt-from').value;
+          const tIso = document.getElementById('rcm-stmt-to').value;
+          if (!fIso || !tIso) {
+            GSTUI.toast('Select both From and To dates.', 'warning');
+            return;
+          }
+          if (fIso < minEffectiveIso) {
+            GSTUI.toast(`From Date cannot precede ${GSTEngine.formatShortDate(minEffectiveIso)}.`, 'warning');
+            return;
+          }
+          if (tIso < fIso) {
+            GSTUI.toast('To Date must be after From Date.', 'warning');
+            return;
+          }
+          const ok = await ensureSessionFn(tp);
+          if (!ok) return;
+          try {
+            const customRange = { fdate: isoToDDMMYYYY(fIso), tdate: isoToDDMMYYYY(tIso) };
+            GSTUI.toast(`Fetching RCM ${customRange.fdate} – ${customRange.tdate}...`, 'info', 1400);
+            const customRes = await GSTPremiumApi.fetchRcmLedgerStatement(fy, getSettings(), tp.activeFrom || '', customRange);
+            activeRcm = customRes;
+            document.getElementById('rcm-stmt-meta').textContent = `Period: ${customRange.fdate} – ${customRange.tdate} · ${(customRes.tr || []).length} entries`;
+            document.getElementById('rcm-stmt-tbody').innerHTML = renderRcmRowsHtml(customRes);
+          } catch (err) {
+            GSTUI.toast(err.message || 'Custom range fetch failed.', 'error');
+          }
+        };
+
+        const exportRcmPdf = async (share) => {
+          try {
+            const docDef = GSTPremiumPdf.buildRcmLedgerStatementPdfDocDef(tp, activeRcm, fyLabel);
+            const base64 = await GSTPremiumPdf.renderDocDefToBase64(docDef);
+            const fileName = `RCMLedger_${tp.gstin}_FY${fyLabel}.pdf`;
+            await dispatchBase64File({
+              base64,
+              fileName,
+              mimeType: 'application/pdf',
+              share,
+              saveToDownloads: false,
+              title: `${tp.alias || tp.tradeName} · RCM Ledger FY ${fyLabel}`,
+            });
+            if (share) GSTUI.toast(`Sharing ${fileName}...`, 'success');
+          } catch (err) {
+            GSTUI.toast(err.message || 'RCM Ledger PDF failed.', 'error');
+          }
+        };
+
+        document.getElementById('btn-rcm-stmt-pdf').onclick = () => exportRcmPdf(false);
+        document.getElementById('btn-rcm-stmt-share').onclick = () => exportRcmPdf(true);
       } catch (err) {
         GSTUI.toast(err.message || 'Failed to load RCM Ledger.', 'error', 4000);
       }
