@@ -222,10 +222,23 @@
       settings,
     });
 
+    if (res.data && !Array.isArray(res.data) && res.data.errorCode) {
+      const errCd = String(res.data.errorCode).trim().toUpperCase();
+      const err = new Error(
+        errCd === 'SWEB_10001'
+          ? 'Invalid ARN or no record found on GST Portal (SWEB_10001).'
+          : res.data.message || `GST Portal error (${errCd}).`
+      );
+      err.code = errCd;
+      throw err;
+    }
+
     const arr = Array.isArray(res.data) ? res.data : res.data ? [res.data] : [];
     const item = arr[0];
     if (!item || !item.arn) {
-      throw new Error('ARN not found on GST Portal.');
+      const err = new Error('Invalid ARN or no record found on GST Portal (SWEB_10001).');
+      err.code = 'SWEB_10001';
+      throw err;
     }
 
     const allottedGstin = item.gstin && item.gstin !== 'NA' ? String(item.gstin).trim().toUpperCase() : '';

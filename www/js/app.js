@@ -32,6 +32,7 @@
     sessionBubbleMinimized: false,
     clientDetail: null, // { gstin, activeTab, fy, prevTab, prevScrollTop }
     returnView: null, // { gstin, retRow, fy, uPref }
+    ledgerView: null, // { gstin, ledgerType, fy }
     settingsTab: 'general', // 'general' | 'backup' | 'pro'
   };
 
@@ -226,6 +227,33 @@
     const brandWrap = document.querySelector('.topbar .brand');
     const actions = document.getElementById('topbar-actions');
 
+    if (AppState.tab === 'ledger_view' && AppState.ledgerView) {
+      const lv = AppState.ledgerView;
+      const tp = AppState.taxpayers.find((t) => t.gstin === lv.gstin);
+      const clientTitle = (tp && (tp.alias || tp.tradeName)) || lv.gstin;
+      const stmtTitle =
+        lv.ledgerType === 'cash'
+          ? 'Cash Ledger Statement'
+          : lv.ledgerType === 'credit'
+          ? 'Credit (ITC) Statement'
+          : 'RCM Liability / ITC Statement';
+      if (brandWrap) {
+        brandWrap.innerHTML = `
+          <button type="button" class="hdr-back-btn" id="btn-ledger-view-back" aria-label="Back to Ledger">
+            ${GSTUI.ICONS.arrowLeft}
+          </button>
+          <div style="min-width:0">
+            <div class="brand-title" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(stmtTitle)}</div>
+            <div class="brand-sub mono" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(clientTitle)} · ${GSTUI.esc(lv.gstin)}</div>
+          </div>
+        `;
+        const backBtn = document.getElementById('btn-ledger-view-back');
+        if (backBtn) backBtn.onclick = () => closeLedgerStatementView();
+      }
+      actions.innerHTML = '';
+      return;
+    }
+
     if (AppState.tab === 'client' && AppState.clientDetail) {
       const cd = AppState.clientDetail;
       const tp = AppState.taxpayers.find((t) => t.gstin === cd.gstin);
@@ -370,7 +398,7 @@
 
   function renderNav() {
     const activeNavTab =
-      AppState.tab === 'client'
+      AppState.tab === 'client' || AppState.tab === 'ledger_view'
         ? ((AppState.clientDetail && AppState.clientDetail.prevTab) || 'tracker')
         : AppState.tab;
     document.querySelectorAll('.nav-item').forEach((btn) => {
@@ -393,6 +421,7 @@
     const slideDir = AppState.tab === 'client' ? 'left' : (nextIdx >= prevIdx ? 'right' : 'left');
 
     AppState.clientDetail = null;
+    AppState.ledgerView = null;
     AppState.tab = nextTab;
     AppState.trackerControlsTucked = false;
     AppState.selectMode = false;
@@ -432,7 +461,9 @@
       }
     }
 
-    if (AppState.tab === 'client' && AppState.clientDetail) {
+    if (AppState.tab === 'ledger_view' && AppState.ledgerView) {
+      renderLedgerStatementWorkspace();
+    } else if (AppState.tab === 'client' && AppState.clientDetail) {
       renderClientDetailSection();
     } else if (AppState.tab === 'tracker') {
       AppState.trackerControlsTucked = false;
@@ -1710,11 +1741,18 @@
       `
       : '';
 
-    // 2. Electronic Cash Ledger Balance (Clean — No inline statement button)
+    // 2. Electronic Cash Ledger Balance + inline `Open` button on top-right
     const cashBal = (authSnap && authSnap.cashBalance) || null;
     const cashHtml = `
       <div class="auth-card">
-        <div style="font-weight:700; font-size:12.5px; margin-bottom:6px">Electronic Cash Ledger</div>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px">
+          <div style="font-weight:700; font-size:12.5px">Electronic Cash Ledger</div>
+          ${
+            isProActive
+              ? `<button type="button" class="copy-pill" id="cd-open-cash-stmt" style="color:var(--primary); border-color:var(--primary-border)">${hasCashStmt ? 'Open (Cached)' : 'Open'}</button>`
+              : ''
+          }
+        </div>
         ${
           cashBal
             ? `<table class="ledger-table tabular">
@@ -1731,11 +1769,18 @@
       </div>
     `;
 
-    // 3. Electronic Credit (ITC) Ledger Balance (Clean — No inline statement button)
+    // 3. Electronic Credit (ITC) Ledger Balance + inline `Open` button on top-right
     const itcBal = (authSnap && authSnap.itcBalance) || null;
     const creditHtml = `
       <div class="auth-card">
-        <div style="font-weight:700; font-size:12.5px; margin-bottom:6px">Electronic Credit (ITC) Ledger</div>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px">
+          <div style="font-weight:700; font-size:12.5px">Electronic Credit (ITC) Ledger</div>
+          ${
+            isProActive
+              ? `<button type="button" class="copy-pill" id="cd-open-credit-stmt" style="color:var(--primary); border-color:var(--primary-border)">${hasCreditStmt ? 'Open (Cached)' : 'Open'}</button>`
+              : ''
+          }
+        </div>
         <table class="ledger-table tabular">
           <thead><tr><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th><th>Total</th></tr></thead>
           <tbody>
@@ -1751,50 +1796,34 @@
       </div>
     `;
 
-    // 4. Dedicated Ledger Statements Section (Click card directly — FY & Custom Range inside)
+    // 4. RCM Liability / ITC Ledger + inline `Open` button on top-right (FY 2024-25+)
     const rcmCls = (authSnap && authSnap.rcmBalance && authSnap.rcmBalance.clsBal) || null;
-    const statementsSectionHtml = isProActive
-      ? `
-        <div class="auth-card">
-          <div class="meta-cell-label" style="margin-bottom:7px">Ledger Statements · FY ${GSTUI.esc(fyLabel)} &amp; Custom Range</div>
-          <div class="settings-stack" style="gap:7px">
-            <button type="button" class="stmt-link-card" id="cd-cash-stmt-card">
-              <div>
-                <div class="stmt-link-title">Electronic Cash Ledger Statement</div>
-                <div class="stmt-link-sub">${hasCashStmt ? 'Cached for FY ' + GSTUI.esc(fyLabel) + ' · ' : ''}Full FY or custom range &amp; PDF</div>
-              </div>
-              <span style="color:var(--text-muted)">${GSTUI.ICONS.chevRight}</span>
-            </button>
-
-            <button type="button" class="stmt-link-card" id="cd-credit-stmt-card">
-              <div>
-                <div class="stmt-link-title">Electronic Credit (ITC) Ledger Statement</div>
-                <div class="stmt-link-sub">${hasCreditStmt ? 'Cached for FY ' + GSTUI.esc(fyLabel) + ' · ' : ''}Full FY or custom range &amp; PDF</div>
-              </div>
-              <span style="color:var(--text-muted)">${GSTUI.ICONS.chevRight}</span>
-            </button>
-
-            ${
-              Number(selectedFy) >= 2024
-                ? `<button type="button" class="stmt-link-card" id="cd-rcm-stmt-card">
-                    <div>
-                      <div class="stmt-link-title">RCM Liability / ITC Statement</div>
-                      <div class="stmt-link-sub tabular">
-                        ${
-                          rcmCls
-                            ? `Closing: IGST ${GSTUI.formatINR(rcmCls.iamt || 0)} · CGST ${GSTUI.formatINR(rcmCls.camt || 0)} · SGST ${GSTUI.formatINR(rcmCls.samt || 0)}`
-                            : 'Table 3.1(d) vs 4(A)(2)+(3) · FY &amp; custom range'
-                        }
-                      </div>
-                    </div>
-                    <span style="color:var(--text-muted)">${GSTUI.ICONS.chevRight}</span>
-                  </button>`
-                : ''
-            }
+    const rcmHtml =
+      Number(selectedFy) >= 2024
+        ? `
+          <div class="auth-card">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px">
+              <div style="font-weight:700; font-size:12.5px">RCM Liability / ITC Ledger</div>
+              ${
+                isProActive
+                  ? `<button type="button" class="copy-pill" id="cd-open-rcm-stmt" style="color:var(--primary); border-color:var(--primary-border)">Open</button>`
+                  : ''
+              }
+            </div>
+            <table class="ledger-table tabular">
+              <thead><tr><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td>${GSTUI.formatINR(rcmCls ? rcmCls.iamt : (legacyL && legacyL.igst_rcm_bal) || 0)}</td>
+                  <td>${GSTUI.formatINR(rcmCls ? rcmCls.camt : (legacyL && legacyL.cgst_rcm_bal) || 0)}</td>
+                  <td>${GSTUI.formatINR(rcmCls ? rcmCls.samt : (legacyL && legacyL.sgst_rcm_bal) || 0)}</td>
+                  <td>${GSTUI.formatINR(rcmCls ? rcmCls.csamt : (legacyL && legacyL.cess_rcm_bal) || 0)}</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
-        </div>
-      `
-      : '';
+        `
+        : '';
 
     const devPreview = AppState.settings && AppState.settings.devUnlocked && authSnap && authSnap.devItcPreview;
     const devHtml = devPreview
@@ -1815,7 +1844,7 @@
       </div>
     `;
 
-    return `${asOnBannerHtml}${dashboardLedgerHtml}${cashHtml}${creditHtml}${statementsSectionHtml}${devHtml}${comingSoonHtml}`;
+    return `${asOnBannerHtml}${dashboardLedgerHtml}${cashHtml}${creditHtml}${rcmHtml}${devHtml}${comingSoonHtml}`;
   }
 
   async function ensureClientSessionInteractive(tp) {
@@ -1859,6 +1888,330 @@
     }
   }
 
+  function openLedgerStatementWorkspace(tp, ledgerType, fy) {
+    const fyNum = parseInt(String(fy || AppState.fy), 10);
+    if (ledgerType === 'rcm' && fyNum < 2024) {
+      GSTUI.toast('RCM Liability/ITC Statement is live from August 2024 (FY 2024-25 onward).', 'info', 3000);
+      return;
+    }
+    GSTPremiumLicense.ensureProForFy(String(fyNum), () => {
+      const main = document.getElementById('main-view');
+      AppState.ledgerView = {
+        gstin: tp.gstin,
+        ledgerType,
+        fy: String(fyNum),
+      };
+      AppState.tab = 'ledger_view';
+      render('right');
+      if (main) main.scrollTop = 0;
+    });
+  }
+
+  function closeLedgerStatementView() {
+    const lv = AppState.ledgerView;
+    AppState.ledgerView = null;
+    if (lv && lv.gstin) {
+      openClientDetailSheet(lv.gstin, 'ledger', lv.fy);
+    } else {
+      switchTab('tracker');
+    }
+  }
+
+  async function renderLedgerStatementWorkspace() {
+    const lv = AppState.ledgerView;
+    if (!lv) return;
+    const tp = await GSTDB.db.taxpayers.get(lv.gstin);
+    if (!tp) {
+      closeLedgerStatementView();
+      return;
+    }
+
+    const ledgerType = lv.ledgerType || 'cash';
+    const isCash = ledgerType === 'cash';
+    const isRcm = ledgerType === 'rcm';
+    let selectedFy = String(lv.fy || AppState.fy);
+    if (isRcm && Number(selectedFy) < 2024) selectedFy = '2024';
+    lv.fy = selectedFy;
+
+    const fyNum = parseInt(selectedFy, 10);
+    const fyLabel = `${fyNum}-${String(fyNum + 1).slice(-2)}`;
+    const rcmMinIso = '2024-08-01';
+    const minEffectiveIso = isRcm
+      ? (tp.activeFrom && tp.activeFrom > rcmMinIso ? tp.activeFrom : rcmMinIso)
+      : (tp.activeFrom || '');
+
+    const { fyStart, effectiveEnd } = GSTPremiumApi.getFyDateBounds(fyNum, minEffectiveIso);
+    const toIso = (d) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const defaultFromIso = toIso(fyStart);
+    const defaultToIso = toIso(effectiveEnd < fyStart ? fyStart : effectiveEnd);
+    const minAttr = minEffectiveIso ? `min="${GSTUI.esc(minEffectiveIso)}"` : '';
+
+    const cachedStmt = !isRcm ? await GSTDB.getLedgerStatement(tp.gstin, selectedFy, ledgerType) : null;
+    const authSnap = await GSTDB.getAuthSnapshot(tp.gstin);
+    const rcmCls = (authSnap && authSnap.rcmBalance && authSnap.rcmBalance.clsBal) || {};
+
+    const renderRows = (stObj) => {
+      const rows = Array.isArray(stObj && stObj.tr) ? stObj.tr : [];
+      if (rows.length === 0) {
+        return `<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:18px">No entries loaded yet for FY ${GSTUI.esc(fyLabel)}. Tap <strong>Full FY</strong> or <strong>Fetch</strong> above.</td></tr>`;
+      }
+      if (isRcm) {
+        return rows
+          .map((r) => {
+            const d31 = r.inwardsup_3_1d || {};
+            const a42 = r.itc4a2 || {};
+            const a43 = r.itc4a3 || {};
+            const cb = r.clsbal || {};
+            const sum31 = Number(d31.igst || 0) + Number(d31.cgst || 0) + Number(d31.sgst || 0) + Number(d31.cess || 0);
+            const sumItc = Number(a42.igst || 0) + Number(a42.cess || 0) + Number(a43.igst || 0) + Number(a43.cgst || 0) + Number(a43.sgst || 0) + Number(a43.cess || 0);
+            const sumCb = Number(cb.igst || 0) + Number(cb.cgst || 0) + Number(cb.sgst || 0) + Number(cb.cess || 0);
+            return `
+              <tr>
+                <td>
+                  <div>${GSTUI.esc(r.trandt || '-')}</div>
+                  ${r.refno ? `<div class="mono" style="font-size:9.5px; color:var(--text-muted)">${GSTUI.esc(r.refno)}</div>` : ''}
+                </td>
+                <td>
+                  <div>${GSTUI.esc(r.desc || '-')}</div>
+                  ${r.rtnprd ? `<div style="font-size:9.5px; color:var(--text-muted)">Prd ${GSTUI.esc(r.rtnprd)}</div>` : ''}
+                </td>
+                <td style="text-align:right">${GSTUI.formatINR(sum31)}</td>
+                <td style="text-align:right">${GSTUI.formatINR(sumItc)}</td>
+                <td style="text-align:right; font-weight:700">${GSTUI.formatINR(sumCb)}</td>
+              </tr>
+            `;
+          })
+          .join('');
+      }
+      return rows
+        .map((r) => {
+          const dt = isCash ? r.dpt_dt || '-' : r.dt || '-';
+          const ref = isCash ? r.refNo || r.ref_no || '' : r.ref_no || '';
+          return `
+            <tr style="${!r.tr_typ ? 'font-weight:700; background:var(--surface-subtle)' : ''}">
+              <td>
+                <div>${GSTUI.esc(dt)}</div>
+                ${ref && ref !== '-' ? `<div class="mono" style="font-size:9.5px; color:var(--text-muted)">${GSTUI.esc(ref)}</div>` : ''}
+              </td>
+              <td>
+                <div>${GSTUI.esc(r.desc || '-')}</div>
+                ${r.ret_period && r.ret_period !== '-' ? `<div style="font-size:9.5px; color:var(--text-muted)">Prd ${GSTUI.esc(r.ret_period)}</div>` : ''}
+              </td>
+              <td><strong>${GSTUI.esc(r.tr_typ || '-')}</strong></td>
+              <td style="text-align:right">${GSTUI.formatINR(r.tot_tr_amt || 0)}</td>
+              <td style="text-align:right; font-weight:700">${GSTUI.formatINR(r.tot_rng_bal || 0)}</td>
+            </tr>
+          `;
+        })
+        .join('');
+    };
+
+    const initialPeriodText = cachedStmt
+      ? `Period: ${cachedStmt.fr_dt || ''} – ${cachedStmt.to_dt || ''} · ${(cachedStmt.tr || []).length} entries`
+      : `Period: ${defaultFromIso.split('-').reverse().join('/')} – ${defaultToIso.split('-').reverse().join('/')} · 0 entries`;
+
+    const main = document.getElementById('main-view');
+    if (!main) return;
+    main.innerHTML = `
+      <div class="client-detail-view">
+        <div class="section-bar" style="margin-top:0">
+          <button type="button" class="picker-btn compact" id="lv-fy-btn">
+            <span>FY ${GSTUI.esc(fyLabel)}</span>
+            ${GSTUI.ICONS.chevDown}
+          </button>
+          <button type="button" class="btn btn-sm btn-primary" id="lv-full-fy-btn">
+            ${GSTUI.ICONS.refresh} Full FY
+          </button>
+        </div>
+
+        <div class="auth-card" style="padding:10px 12px">
+          <div id="lv-meta-line" style="font-size:11.5px; font-weight:700; color:var(--text); margin-bottom:4px">${GSTUI.esc(initialPeriodText)}</div>
+          ${
+            isRcm
+              ? `<div id="lv-rcm-cls-line" style="font-size:10.5px; color:var(--text-secondary); margin-bottom:8px" class="tabular">
+                  Closing Bal — IGST: ${GSTUI.formatINR(rcmCls.iamt || 0)} · CGST: ${GSTUI.formatINR(rcmCls.camt || 0)} · SGST: ${GSTUI.formatINR(rcmCls.samt || 0)} · Cess: ${GSTUI.formatINR(rcmCls.csamt || 0)}
+                </div>`
+              : ''
+          }
+          <div style="display:grid; grid-template-columns:1fr 1fr auto; gap:6px; align-items:end">
+            <div>
+              <label for="lv-from-dt" style="display:block; font-size:10px; font-weight:700; color:var(--text-muted); margin-bottom:2px">From</label>
+              <input type="date" class="input" id="lv-from-dt" ${minAttr} value="${defaultFromIso}" style="height:34px; font-size:11.5px; padding:0 7px" />
+            </div>
+            <div>
+              <label for="lv-to-dt" style="display:block; font-size:10px; font-weight:700; color:var(--text-muted); margin-bottom:2px">To</label>
+              <input type="date" class="input" id="lv-to-dt" ${minAttr} value="${defaultToIso}" style="height:34px; font-size:11.5px; padding:0 7px" />
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" id="lv-range-btn" style="height:34px; padding:0 11px">Fetch</button>
+          </div>
+        </div>
+
+        <div class="auth-card" style="padding:0; overflow:hidden">
+          <div style="max-height:52vh; overflow-y:auto">
+            <table class="hist-table tabular" style="margin:0">
+              <thead>
+                ${
+                  isRcm
+                    ? '<tr><th>Date / Ref</th><th>Particulars</th><th style="text-align:right">3.1(d)</th><th style="text-align:right">4(A)2+3</th><th style="text-align:right">Closing</th></tr>'
+                    : '<tr><th>Date / Ref</th><th>Particulars</th><th>Dr/Cr</th><th style="text-align:right">Amount</th><th style="text-align:right">Bal</th></tr>'
+                }
+              </thead>
+              <tbody id="lv-tbody">${renderRows(cachedStmt)}</tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="btn-grid" style="margin-top:8px">
+          <button type="button" class="btn btn-primary" id="lv-pdf-btn">${GSTUI.ICONS.download} Open PDF</button>
+          <button type="button" class="btn" id="lv-share-btn">${GSTUI.ICONS.upload} Share PDF</button>
+        </div>
+      </div>
+    `;
+
+    let activeStmt = cachedStmt || {
+      fr_dt: defaultFromIso.split('-').reverse().join('/'),
+      to_dt: defaultToIso.split('-').reverse().join('/'),
+      frdt: defaultFromIso.split('-').reverse().join('/'),
+      todt: defaultToIso.split('-').reverse().join('/'),
+      tr: [],
+    };
+
+    const isoToDDMM = (isoStr) => {
+      const m = String(isoStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+    };
+
+    const fetchFullFyStmt = async () => {
+      const valid = await ensureClientSessionInteractive(tp);
+      if (!valid) return;
+      try {
+        GSTUI.toast(`Fetching FY ${fyLabel} statement...`, 'info', 1600);
+        if (isRcm) {
+          const [clsRes, detRes] = await Promise.all([
+            GSTPremiumApi.fetchRcmClosingBalance(AppState.settings).catch(() => null),
+            GSTPremiumApi.fetchRcmLedgerStatement(selectedFy, AppState.settings, tp.activeFrom || ''),
+          ]);
+          activeStmt = detRes;
+          const cls = (detRes && detRes.clsbal) || (clsRes && clsRes.clsBal) || {};
+          const clsEl = document.getElementById('lv-rcm-cls-line');
+          if (clsEl) {
+            clsEl.textContent = `Closing Bal — IGST: ${GSTUI.formatINR(cls.iamt ?? cls.igst ?? 0)} · CGST: ${GSTUI.formatINR(cls.camt ?? cls.cgst ?? 0)} · SGST: ${GSTUI.formatINR(cls.samt ?? cls.sgst ?? 0)} · Cess: ${GSTUI.formatINR(cls.csamt ?? cls.cess ?? 0)}`;
+          }
+          document.getElementById('lv-meta-line').textContent = `Period: ${detRes.frdt || ''} – ${detRes.todt || ''} · ${(detRes.tr || []).length} entries`;
+          document.getElementById('lv-tbody').innerHTML = renderRows(detRes);
+        } else {
+          const fresh = isCash
+            ? await GSTPremiumApi.fetchCashLedgerStatement(selectedFy, AppState.settings, null, tp.activeFrom || '')
+            : await GSTPremiumApi.fetchCreditLedgerStatement(selectedFy, AppState.settings, null, tp.activeFrom || '');
+          await GSTDB.saveLedgerStatement(tp.gstin, selectedFy, ledgerType, fresh);
+          activeStmt = fresh;
+          document.getElementById('lv-meta-line').textContent = `Period: ${fresh.fr_dt || ''} – ${fresh.to_dt || ''} · ${(fresh.tr || []).length} entries`;
+          document.getElementById('lv-tbody').innerHTML = renderRows(fresh);
+        }
+      } catch (err) {
+        GSTUI.toast(err.message || 'Failed to fetch statement.', 'error', 4000);
+      }
+    };
+
+    // Auto-fetch if nothing cached yet for this FY
+    if (!cachedStmt || !Array.isArray(cachedStmt.tr) || cachedStmt.tr.length === 0) {
+      fetchFullFyStmt();
+    }
+
+    document.getElementById('lv-fy-btn').onclick = () => {
+      const baseFys = Array.isArray(tp.availableFys) && tp.availableFys.length > 0 ? tp.availableFys : GSTConfig.getFYOptions(6);
+      const validFys = isRcm ? baseFys.filter((f) => Number(f) >= 2024) : baseFys;
+      GSTUI.openSheet(
+        'Select Financial Year',
+        `
+          <div class="option-list">
+            ${validFys
+              .map((f) => {
+                const lbl = `FY ${f}-${String(Number(f) + 1).slice(-2)}`;
+                const sel = String(f) === selectedFy;
+                return `<button type="button" class="option-row ${sel ? 'active' : ''}" data-lv-fy="${f}"><span>${lbl}</span><span>${sel ? '✓' : ''}</span></button>`;
+              })
+              .join('')}
+          </div>
+        `
+      );
+      document.querySelectorAll('[data-lv-fy]').forEach((btn) => {
+        btn.onclick = () => {
+          const nextFy = btn.dataset.lvFy;
+          GSTUI.closeSheet();
+          openLedgerStatementWorkspace(tp, ledgerType, nextFy);
+        };
+      });
+    };
+
+    document.getElementById('lv-full-fy-btn').onclick = fetchFullFyStmt;
+
+    document.getElementById('lv-range-btn').onclick = async () => {
+      const fIso = document.getElementById('lv-from-dt').value;
+      const tIso = document.getElementById('lv-to-dt').value;
+      if (!fIso || !tIso) {
+        GSTUI.toast('Select both From and To dates.', 'warning');
+        return;
+      }
+      if (minEffectiveIso && fIso < minEffectiveIso) {
+        GSTUI.toast(`From Date cannot precede ${GSTEngine.formatShortDate(minEffectiveIso)}.`, 'warning');
+        return;
+      }
+      if (tIso < fIso) {
+        GSTUI.toast('To Date must be after From Date.', 'warning');
+        return;
+      }
+      const valid = await ensureClientSessionInteractive(tp);
+      if (!valid) return;
+      try {
+        const customRange = { fdate: isoToDDMM(fIso), tdate: isoToDDMM(tIso) };
+        GSTUI.toast(`Fetching ${customRange.fdate} – ${customRange.tdate}...`, 'info', 1400);
+        if (isRcm) {
+          const customRes = await GSTPremiumApi.fetchRcmLedgerStatement(selectedFy, AppState.settings, tp.activeFrom || '', customRange);
+          activeStmt = customRes;
+          document.getElementById('lv-meta-line').textContent = `Period: ${customRange.fdate} – ${customRange.tdate} · ${(customRes.tr || []).length} entries`;
+          document.getElementById('lv-tbody').innerHTML = renderRows(customRes);
+        } else {
+          const customStmt = isCash
+            ? await GSTPremiumApi.fetchCashLedgerStatement(selectedFy, AppState.settings, customRange, tp.activeFrom || '')
+            : await GSTPremiumApi.fetchCreditLedgerStatement(selectedFy, AppState.settings, customRange, tp.activeFrom || '');
+          activeStmt = customStmt;
+          document.getElementById('lv-meta-line').textContent = `Period: ${customRange.fdate} – ${customRange.tdate} · ${(customStmt.tr || []).length} entries`;
+          document.getElementById('lv-tbody').innerHTML = renderRows(customStmt);
+        }
+      } catch (err) {
+        GSTUI.toast(err.message || 'Custom range fetch failed.', 'error');
+      }
+    };
+
+    const exportPdf = async (share) => {
+      try {
+        const docDef = isRcm
+          ? GSTPremiumPdf.buildRcmLedgerStatementPdfDocDef(tp, activeStmt, fyLabel)
+          : isCash
+          ? GSTPremiumPdf.buildCashLedgerStatementPdfDocDef(tp, activeStmt, fyLabel)
+          : GSTPremiumPdf.buildCreditLedgerStatementPdfDocDef(tp, activeStmt, fyLabel);
+        const base64 = await GSTPremiumPdf.renderDocDefToBase64(docDef);
+        const fileName = `${isRcm ? 'RCMLedger' : isCash ? 'CashLedger' : 'CreditLedger'}_${tp.gstin}_FY${fyLabel}.pdf`;
+        await GSTPremiumUI.dispatchBase64File({
+          base64,
+          fileName,
+          mimeType: 'application/pdf',
+          share,
+          saveToDownloads: false,
+          title: `${tp.alias || tp.tradeName} · ${isRcm ? 'RCM' : isCash ? 'Cash' : 'Credit'} Ledger FY ${fyLabel}`,
+        });
+        if (share) GSTUI.toast(`Sharing ${fileName}...`, 'success');
+      } catch (err) {
+        GSTUI.toast(err.message || 'Ledger PDF failed.', 'error');
+      }
+    };
+
+    document.getElementById('lv-pdf-btn').onclick = () => exportPdf(false);
+    document.getElementById('lv-share-btn').onclick = () => exportPdf(true);
+  }
+
   function bindClientReturnRowHandlers(tp, returns, selectedFy, prefs) {
     const refreshAfterCache = () => updateClientDetailFyInPlace(tp.gstin, selectedFy);
 
@@ -1897,22 +2250,28 @@
         GSTPremiumUI.openBatchReturnPdfSheet(tp, selectedFy, returns, prefs, ensureClientSessionInteractive, refreshAfterCache);
     }
 
-    const cashStmtCard = document.getElementById('cd-cash-stmt-card');
-    if (cashStmtCard) {
-      cashStmtCard.onclick = () =>
-        GSTPremiumUI.openLedgerStatementPro(tp, selectedFy, 'cash', ensureClientSessionInteractive, refreshAfterCache);
+    const openCashBtn = document.getElementById('cd-open-cash-stmt');
+    if (openCashBtn) {
+      openCashBtn.onclick = () => {
+        const curFy = (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy;
+        openLedgerStatementWorkspace(tp, 'cash', curFy);
+      };
     }
 
-    const creditStmtCard = document.getElementById('cd-credit-stmt-card');
-    if (creditStmtCard) {
-      creditStmtCard.onclick = () =>
-        GSTPremiumUI.openLedgerStatementPro(tp, selectedFy, 'credit', ensureClientSessionInteractive, refreshAfterCache);
+    const openCreditBtn = document.getElementById('cd-open-credit-stmt');
+    if (openCreditBtn) {
+      openCreditBtn.onclick = () => {
+        const curFy = (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy;
+        openLedgerStatementWorkspace(tp, 'credit', curFy);
+      };
     }
 
-    const rcmStmtCard = document.getElementById('cd-rcm-stmt-card');
-    if (rcmStmtCard) {
-      rcmStmtCard.onclick = () =>
-        GSTPremiumUI.openRcmLedgerPro(tp, selectedFy, ensureClientSessionInteractive);
+    const openRcmBtn = document.getElementById('cd-open-rcm-stmt');
+    if (openRcmBtn) {
+      openRcmBtn.onclick = () => {
+        const curFy = (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy;
+        openLedgerStatementWorkspace(tp, 'rcm', curFy);
+      };
     }
   }
 
@@ -3670,47 +4029,7 @@
       AppState.formFilter = AppState.formFilter === nextForm ? 'ALL' : nextForm;
       recomputeTrackerState();
       render();
-    } else if (action === 'open-tracker-more-sheet') {
-      const isAnn = AppState.typeFilter === 'ANNUAL';
-      GSTUI.openSheet(
-        'More Return Views',
-        `
-          <div class="option-list">
-            <button type="button" class="option-row ${isAnn ? 'active' : ''}" id="btn-more-annual">
-              <span>
-                <strong>Annual Returns</strong>
-                <span style="display:block; font-size:11px; color:var(--text-muted); font-weight:500">GSTR-9, GSTR-9C &amp; GSTR-4 (FY ${GSTUI.esc(AppState.fy)}-${String(Number(AppState.fy) + 1).slice(-2)})</span>
-              </span>
-              <span>${isAnn ? '✓' : ''}</span>
-            </button>
-            ${
-              isAnn
-                ? `<button type="button" class="option-row" id="btn-more-back-all">
-                    <span>Back to Monthly / Quarterly Returns (All)</span>
-                    <span></span>
-                  </button>`
-                : ''
-            }
-          </div>
-        `
-      );
-      document.getElementById('btn-more-annual').onclick = () => {
-        AppState.typeFilter = 'ANNUAL';
-        AppState.formFilter = 'ALL';
-        GSTUI.closeSheet();
-        recomputeTrackerState();
-        render();
-      };
-      const backAllBtn = document.getElementById('btn-more-back-all');
-      if (backAllBtn) {
-        backAllBtn.onclick = () => {
-          AppState.typeFilter = 'ALL';
-          AppState.formFilter = 'ALL';
-          GSTUI.closeSheet();
-          recomputeTrackerState();
-          render();
-        };
-      }
+
     } else if (action === 'clear-tracker-search') {
       AppState.search = '';
       AppState.trackerControlsTucked = false;
@@ -4112,6 +4431,14 @@
           AppState.selectedGstins.clear();
           AppState.selectedArns.clear();
           render();
+          return;
+        }
+        if (AppState.tab === 'ledger_view') {
+          closeLedgerStatementView();
+          return;
+        }
+        if (AppState.tab === 'return_view') {
+          closeReturnWorkspace();
           return;
         }
         if (AppState.tab === 'client') {

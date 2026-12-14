@@ -20,11 +20,17 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Base64;
 import android.util.TypedValue;
+import android.graphics.drawable.GradientDrawable;
+import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -472,6 +478,164 @@ public class GSTPremiumPlugin extends Plugin {
         ));
     }
 
+    private GradientDrawable makePillBg(int fillColor, int strokeColor, int strokePx, float radiusPx) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setShape(GradientDrawable.RECTANGLE);
+        gd.setColor(fillColor);
+        gd.setCornerRadius(radiusPx);
+        if (strokePx > 0) {
+            gd.setStroke(strokePx, strokeColor);
+        }
+        return gd;
+    }
+
+    private static class ZoomablePdfScrollView extends ScrollView {
+        interface ZoomChangeListener {
+            void onZoomChanged(float scale);
+        }
+
+        private float scaleFactor = 1.0f;
+        private float minScale = 1.0f;
+        private float maxScale = 4.0f;
+        private float translateX = 0f;
+        private float lastTouchX = 0f;
+        private float lastTouchY = 0f;
+        private boolean isDragging = false;
+        private ScaleGestureDetector scaleDetector;
+        private GestureDetector gestureDetector;
+        private ZoomChangeListener zoomListener;
+
+        ZoomablePdfScrollView(Context context) {
+            super(context);
+            scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                @Override
+                public boolean onScale(ScaleGestureDetector detector) {
+                    float next = scaleFactor * detector.getScaleFactor();
+                    setZoomScale(next, detector.getFocusX(), detector.getFocusY());
+                    return true;
+                }
+            });
+            gestureDetector = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
+                @Override
+                public boolean onDoubleTap(MotionEvent e) {
+                    float target = scaleFactor > 1.25f ? 1.0f : 2.2f;
+                    setZoomScale(target, e.getX(), e.getY());
+                    return true;
+                }
+            });
+        }
+
+        void setZoomChangeListener(ZoomChangeListener listener) {
+            this.zoomListener = listener;
+        }
+
+        float getZoomScale() {
+            return scaleFactor;
+        }
+
+        void setZoomScale(float targetScale, float focusX, float focusY) {
+            float clamped = Math.max(minScale, Math.min(maxScale, targetScale));
+            if (Math.abs(clamped - scaleFactor) < 0.005f) return;
+            float prevScale = scaleFactor;
+            scaleFactor = clamped;
+
+            View child = getChildCount() > 0 ? getChildAt(0) : null;
+            if (child != null) {
+                child.setPivotX(0f);
+                child.setPivotY(0f);
+                child.setScaleX(scaleFactor);
+                child.setScaleY(scaleFactor);
+
+                if (scaleFactor <= 1.01f) {
+                    scaleFactor = 1.0f;
+                    child.setScaleX(1.0f);
+                    child.setScaleY(1.0f);
+                    translateX = 0f;
+                    child.setTranslationX(0f);
+                } else {
+                    float ratio = scaleFactor / prevScale;
+                    translateX = focusX - (focusX - translateX) * ratio;
+                    clampHorizontalTranslation(child);
+                }
+            }
+            if (zoomListener != null) {
+                zoomListener.onZoomChanged(scaleFactor);
+            }
+        }
+
+        private void clampHorizontalTranslation(View child) {
+            float scaledW = child.getWidth() * scaleFactor;
+            float viewW = getWidth();
+            if (scaledW <= viewW) {
+                translateX = (viewW - scaledW) * 0.5f;
+            } else {
+                float minX = viewW - scaledW;
+                if (translateX < minX) translateX = minX;
+                if (translateX > 0f) translateX = 0f;
+            }
+            child.setTranslationX(translateX);
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            scaleDetector.onTouchEvent(ev);
+            gestureDetector.onTouchEvent(ev);
+            if (ev.getPointerCount() > 1 || scaleFactor > 1.01f) {
+                return true;
+            }
+            return super.onInterceptTouchEvent(ev);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            scaleDetector.onTouchEvent(ev);
+            gestureDetector.onTouchEvent(ev);
+
+            View child = getChildCount() > 0 ? getChildAt(0) : null;
+            int action = ev.getActionMasked();
+
+            if (scaleFactor <= 1.01f && ev.getPointerCount() == 1) {
+                isDragging = false;
+                return super.onTouchEvent(ev);
+            }
+
+            switch (action) {
+                case MotionEvent.ACTION_DOWN:
+                    lastTouchX = ev.getX();
+                    lastTouchY = ev.getY();
+                    isDragging = true;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (!scaleDetector.isInProgress() && isDragging && ev.getPointerCount() == 1 && child != null) {
+                        float dx = ev.getX() - lastTouchX;
+                        float dy = ev.getY() - lastTouchY;
+                        lastTouchX = ev.getX();
+                        lastTouchY = ev.getY();
+
+                        translateX += dx;
+                        clampHorizontalTranslation(child);
+
+                        int maxScrollY = Math.max(0, Math.round(child.getHeight() * scaleFactor) - getHeight());
+                        int nextScrollY = Math.max(0, Math.min(maxScrollY, getScrollY() - Math.round(dy)));
+                        scrollTo(0, nextScrollY);
+                    }
+                    break;
+                case MotionEvent.ACTION_POINTER_UP:
+                    if (ev.getPointerCount() > 1) {
+                        int newIdx = ev.getActionIndex() == 0 ? 1 : 0;
+                        lastTouchX = ev.getX(newIdx);
+                        lastTouchY = ev.getY(newIdx);
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    isDragging = false;
+                    break;
+            }
+            return true;
+        }
+    }
+
     @PluginMethod
     public void openPdfViewer(PluginCall call) {
         String base64 = call.getString("base64", "");
@@ -524,12 +688,12 @@ public class GSTPremiumPlugin extends Plugin {
                     dlgWindow.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
                     dlgWindow.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
                     dlgWindow.setStatusBarColor(Color.parseColor("#0F172A"));
-                    dlgWindow.setNavigationBarColor(Color.parseColor("#F1F5F9"));
+                    dlgWindow.setNavigationBarColor(Color.parseColor("#0F172A"));
                     WindowCompat.setDecorFitsSystemWindows(dlgWindow, false);
                     WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(dlgWindow, dlgWindow.getDecorView());
                     if (controller != null) {
                         controller.setAppearanceLightStatusBars(false);
-                        controller.setAppearanceLightNavigationBars(true);
+                        controller.setAppearanceLightNavigationBars(false);
                     }
                 }
 
@@ -537,28 +701,30 @@ public class GSTPremiumPlugin extends Plugin {
                 root.setOrientation(LinearLayout.VERTICAL);
                 root.setBackgroundColor(Color.parseColor("#0F172A"));
 
-                // Top Toolbar
+                // Redefined Top Control Bar
                 LinearLayout header = new LinearLayout(activity);
                 header.setOrientation(LinearLayout.HORIZONTAL);
                 header.setGravity(Gravity.CENTER_VERTICAL);
                 header.setBackgroundColor(Color.parseColor("#0F172A"));
-                header.setPadding(dp(activity, 10), dp(activity, 10), dp(activity, 10), dp(activity, 10));
+                header.setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8));
 
                 Button closeBtn = new Button(activity);
-                closeBtn.setText("✕");
+                closeBtn.setText("←");
+                closeBtn.setAllCaps(false);
                 closeBtn.setTextColor(Color.WHITE);
-                closeBtn.setTextSize(15);
-                closeBtn.setBackgroundColor(Color.parseColor("#1E293B"));
-                closeBtn.setPadding(dp(activity, 10), dp(activity, 4), dp(activity, 10), dp(activity, 4));
-                LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(activity, 38), dp(activity, 36));
-                closeLp.rightMargin = dp(activity, 8);
+                closeBtn.setTextSize(17f);
+                closeBtn.setTypeface(null, Typeface.BOLD);
+                closeBtn.setBackground(makePillBg(Color.parseColor("#1E293B"), Color.parseColor("#334155"), dp(activity, 1), dp(activity, 10)));
+                closeBtn.setPadding(0, 0, 0, 0);
+                LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(activity, 36), dp(activity, 36));
+                closeLp.rightMargin = dp(activity, 10);
                 closeBtn.setLayoutParams(closeLp);
                 closeBtn.setOnClickListener(v -> dialog.dismiss());
 
                 LinearLayout titleCol = new LinearLayout(activity);
                 titleCol.setOrientation(LinearLayout.VERTICAL);
                 LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                titleLp.rightMargin = dp(activity, 6);
+                titleLp.rightMargin = dp(activity, 8);
                 titleCol.setLayoutParams(titleLp);
 
                 TextView titleTv = new TextView(activity);
@@ -570,7 +736,7 @@ public class GSTPremiumPlugin extends Plugin {
                 titleTv.setEllipsize(TextUtils.TruncateAt.END);
 
                 TextView subTv = new TextView(activity);
-                subTv.setText(safeName);
+                subTv.setText(safeName + " · 100%");
                 subTv.setTextColor(Color.parseColor("#94A3B8"));
                 subTv.setTextSize(10.5f);
                 subTv.setSingleLine(true);
@@ -580,16 +746,16 @@ public class GSTPremiumPlugin extends Plugin {
                 titleCol.addView(subTv);
 
                 Button dlBtn = new Button(activity);
-                dlBtn.setText("Download");
+                dlBtn.setText("Save");
                 dlBtn.setAllCaps(false);
                 dlBtn.setTextColor(Color.WHITE);
-                dlBtn.setTextSize(12f);
+                dlBtn.setTextSize(11.5f);
                 dlBtn.setTypeface(null, Typeface.BOLD);
-                dlBtn.setBackgroundColor(Color.parseColor("#1D4ED8"));
-                dlBtn.setPadding(dp(activity, 10), dp(activity, 4), dp(activity, 10), dp(activity, 4));
+                dlBtn.setBackground(makePillBg(Color.parseColor("#2563EB"), 0, 0, dp(activity, 18)));
+                dlBtn.setPadding(dp(activity, 12), 0, dp(activity, 12), 0);
                 LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(activity, 36)
+                    dp(activity, 32)
                 );
                 dlLp.rightMargin = dp(activity, 6);
                 dlBtn.setLayoutParams(dlLp);
@@ -602,13 +768,13 @@ public class GSTPremiumPlugin extends Plugin {
                 shareBtn.setText("Share");
                 shareBtn.setAllCaps(false);
                 shareBtn.setTextColor(Color.WHITE);
-                shareBtn.setTextSize(12f);
+                shareBtn.setTextSize(11.5f);
                 shareBtn.setTypeface(null, Typeface.BOLD);
-                shareBtn.setBackgroundColor(Color.parseColor("#047857"));
-                shareBtn.setPadding(dp(activity, 10), dp(activity, 4), dp(activity, 10), dp(activity, 4));
+                shareBtn.setBackground(makePillBg(Color.parseColor("#059669"), 0, 0, dp(activity, 18)));
+                shareBtn.setPadding(dp(activity, 12), 0, dp(activity, 12), 0);
                 LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(activity, 36)
+                    dp(activity, 32)
                 );
                 shareBtn.setLayoutParams(shLp);
                 shareBtn.setOnClickListener(v -> {
@@ -636,19 +802,78 @@ public class GSTPremiumPlugin extends Plugin {
                 header.addView(dlBtn);
                 header.addView(shareBtn);
 
-                // Scrollable PDF Pages Container
-                ScrollView scrollView = new ScrollView(activity);
-                scrollView.setBackgroundColor(Color.parseColor("#CBD5E1"));
-                scrollView.setLayoutParams(new LinearLayout.LayoutParams(
+                // Viewer Canvas + Floating Zoom Control Pill
+                FrameLayout canvasWrap = new FrameLayout(activity);
+                canvasWrap.setBackgroundColor(Color.parseColor("#CBD5E1"));
+                canvasWrap.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     0,
                     1f
                 ));
 
+                ZoomablePdfScrollView scrollView = new ZoomablePdfScrollView(activity);
+                scrollView.setBackgroundColor(Color.parseColor("#CBD5E1"));
+                scrollView.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                ));
+
                 LinearLayout pagesContainer = new LinearLayout(activity);
                 pagesContainer.setOrientation(LinearLayout.VERTICAL);
-                pagesContainer.setPadding(dp(activity, 10), dp(activity, 12), dp(activity, 10), dp(activity, 20));
+                pagesContainer.setPadding(dp(activity, 10), dp(activity, 12), dp(activity, 10), dp(activity, 64));
                 scrollView.addView(pagesContainer);
+
+                // Floating Zoom Pill (- | 100% | +)
+                LinearLayout zoomPill = new LinearLayout(activity);
+                zoomPill.setOrientation(LinearLayout.HORIZONTAL);
+                zoomPill.setGravity(Gravity.CENTER_VERTICAL);
+                zoomPill.setBackground(makePillBg(Color.parseColor("#E60F172A"), Color.parseColor("#334155"), dp(activity, 1), dp(activity, 22)));
+                zoomPill.setPadding(dp(activity, 6), dp(activity, 4), dp(activity, 6), dp(activity, 4));
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    zoomPill.setElevation(dp(activity, 6));
+                }
+                FrameLayout.LayoutParams zpLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                zpLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                zpLp.bottomMargin = dp(activity, 14);
+                zoomPill.setLayoutParams(zpLp);
+
+                Button zoomOutBtn = new Button(activity);
+                zoomOutBtn.setText("−");
+                zoomOutBtn.setAllCaps(false);
+                zoomOutBtn.setTextColor(Color.WHITE);
+                zoomOutBtn.setTextSize(15f);
+                zoomOutBtn.setTypeface(null, Typeface.BOLD);
+                zoomOutBtn.setBackground(makePillBg(Color.parseColor("#1E293B"), 0, 0, dp(activity, 16)));
+                zoomOutBtn.setPadding(0, 0, 0, 0);
+                zoomOutBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(activity, 32), dp(activity, 30)));
+
+                TextView zoomLabelTv = new TextView(activity);
+                zoomLabelTv.setText("100%");
+                zoomLabelTv.setTextColor(Color.WHITE);
+                zoomLabelTv.setTextSize(11.5f);
+                zoomLabelTv.setTypeface(null, Typeface.BOLD);
+                zoomLabelTv.setGravity(Gravity.CENTER);
+                zoomLabelTv.setPadding(dp(activity, 10), 0, dp(activity, 10), 0);
+
+                Button zoomInBtn = new Button(activity);
+                zoomInBtn.setText("+");
+                zoomInBtn.setAllCaps(false);
+                zoomInBtn.setTextColor(Color.WHITE);
+                zoomInBtn.setTextSize(15f);
+                zoomInBtn.setTypeface(null, Typeface.BOLD);
+                zoomInBtn.setBackground(makePillBg(Color.parseColor("#1E293B"), 0, 0, dp(activity, 16)));
+                zoomInBtn.setPadding(0, 0, 0, 0);
+                zoomInBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(activity, 32), dp(activity, 30)));
+
+                zoomPill.addView(zoomOutBtn);
+                zoomPill.addView(zoomLabelTv);
+                zoomPill.addView(zoomInBtn);
+
+                canvasWrap.addView(scrollView);
+                canvasWrap.addView(zoomPill);
 
                 ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
                     Insets sysBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
@@ -657,18 +882,39 @@ public class GSTPremiumPlugin extends Plugin {
                 });
 
                 root.addView(header);
-                root.addView(scrollView);
+                root.addView(canvasWrap);
                 dialog.setContentView(root);
                 dialog.show();
 
-                // Render PDF pages via Android PdfRenderer
+                // Render crisp high-DPI PDF pages via Android PdfRenderer
                 int screenW = activity.getResources().getDisplayMetrics().widthPixels - dp(activity, 20);
-                int targetWidth = Math.max(900, Math.min(2200, screenW * 2));
+                int targetWidth = Math.max(1200, Math.min(2600, Math.round(screenW * 2.5f)));
 
                 ParcelFileDescriptor pfd = ParcelFileDescriptor.open(cacheFile, ParcelFileDescriptor.MODE_READ_ONLY);
                 PdfRenderer renderer = new PdfRenderer(pfd);
-                int pageCount = renderer.getPageCount();
-                subTv.setText(safeName + " · " + pageCount + (pageCount == 1 ? " page" : " pages"));
+                final int pageCount = renderer.getPageCount();
+                final String baseSub = pageCount + (pageCount == 1 ? " page" : " pages");
+                subTv.setText(baseSub + " · 100%");
+
+                scrollView.setZoomChangeListener(scale -> {
+                    int pct = Math.round(scale * 100f);
+                    zoomLabelTv.setText(pct + "%");
+                    subTv.setText(baseSub + " · " + pct + "%");
+                });
+
+                zoomOutBtn.setOnClickListener(v -> {
+                    float cx = scrollView.getWidth() * 0.5f;
+                    float cy = scrollView.getHeight() * 0.5f;
+                    scrollView.setZoomScale(scrollView.getZoomScale() - 0.35f, cx, cy);
+                });
+                zoomInBtn.setOnClickListener(v -> {
+                    float cx = scrollView.getWidth() * 0.5f;
+                    float cy = scrollView.getHeight() * 0.5f;
+                    scrollView.setZoomScale(scrollView.getZoomScale() + 0.35f, cx, cy);
+                });
+                zoomLabelTv.setOnClickListener(v -> {
+                    scrollView.setZoomScale(1.0f, 0f, 0f);
+                });
 
                 for (int i = 0; i < pageCount; i++) {
                     PdfRenderer.Page page = renderer.openPage(i);

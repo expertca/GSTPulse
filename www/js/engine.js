@@ -427,6 +427,7 @@
   }
 
   function isArnTerminal(arnRec) {
+    if (arnRec && arnRec.invalidArn) return true;
     const cat = classifyArnStatus(arnRec);
     return cat === 'APPROVED' || cat === 'REJECTED';
   }

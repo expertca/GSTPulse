@@ -75,9 +75,9 @@ jobs:
           tag_name: v${{ steps.meta.outputs.version }}
           name: GSTPulse v${{ steps.meta.outputs.version }}
           body: |
-            - Tracker filter chips: All, Reg (expands R1 & 3B), Cmp, TDS & More (Annual GSTR-9, 9C, GSTR-4) with dynamic KPI updates
-            - Quarter-level scheme detection & override for mid-FY Composition <-> Regular transitions
-            - Ledger "As on" timestamp, compact Annual Turnover in Profile, dedicated Ledger Statements section (Cash, Credit & RCM) & 4-tab Client View with More tab
-            - Full GSTR-1 / IFF & GSTR-3B PDF builders, merged GSTN constants, strict Filed-only (FIL) PDF gate, full public profile refresh & stale Keystore cleanup
+            - Justified full-width Tracker chips (All, Reg, R1, 3B, Cmp, TDS, Annual) with no extra modal
+            - Inline Open buttons on Electronic Cash, Credit (ITC) & RCM Ledger cards opening a dedicated full-screen Ledger Statement view with FY selector and custom date range
+            - In-app PDF Viewer upgraded with pinch-to-zoom, double-tap zoom, 2D panning & redefined control UI
+            - Explicit SWEB_10001 ("No record found") invalid ARN detection and skip-on-batch-sync handling
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

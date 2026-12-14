@@ -192,12 +192,18 @@
   async function syncSingleArn(arnRecord, settings) {
     try {
       const fresh = await GSTApi.fetchArnStatus(arnRecord.arn, settings);
-      await GSTDB.upsertArn(fresh);
+      await GSTDB.upsertArn(Object.assign({}, fresh, { invalidArn: false }));
       return fresh;
     } catch (err) {
+      const isInvalid = err.code === 'SWEB_10001' || String(err.message || '').includes('SWEB_10001');
       await GSTDB.upsertArn({
         arn: arnRecord.arn,
-        syncError: err.isTimeout ? 'Portal timeout — tap retry' : (err.message || 'Sync failed'),
+        invalidArn: isInvalid,
+        syncError: err.isTimeout
+          ? 'Portal timeout — tap retry'
+          : isInvalid
+          ? 'Invalid ARN — No record found (SWEB_10001)'
+          : (err.message || 'Sync failed'),
       });
       throw err;
     }

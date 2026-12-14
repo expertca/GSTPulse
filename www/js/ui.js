@@ -437,9 +437,7 @@
           }
           <button type="button" class="chip ${typeFilter === 'COMPOSITION' ? 'active' : ''}" data-action="set-type-filter" data-val="COMPOSITION">Cmp</button>
           <button type="button" class="chip ${typeFilter === 'TDS' ? 'active' : ''}" data-action="set-type-filter" data-val="TDS">TDS</button>
-          <button type="button" class="chip ${isAnnualMode ? 'active' : ''}" data-action="open-tracker-more-sheet">
-            ${isAnnualMode ? 'More · Annual' : 'More'} ${ICONS.chevDown}
-          </button>
+          <button type="button" class="chip ${isAnnualMode ? 'active' : ''}" data-action="set-type-filter" data-val="ANNUAL">Annual</button>
         </div>
 
         <div class="kpi-grid slim">
@@ -495,10 +493,10 @@
               const cat = GSTEngine.classifyArnStatus(a);
               const isSel = selectedArns.has(a.arn);
               const pillCls =
-                cat === 'APPROVED'
-                  ? 'arn-approved'
-                  : cat === 'REJECTED'
+                a.invalidArn || cat === 'REJECTED'
                   ? 'arn-rejected'
+                  : cat === 'APPROVED'
+                  ? 'arn-approved'
                   : cat === 'CLARIFICATION'
                   ? 'arn-clarification'
                   : 'arn-pending';

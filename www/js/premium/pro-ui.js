@@ -1051,6 +1051,7 @@
   }
 
   global.GSTPremiumUI = {
+    dispatchBase64File,
     isFyPdfEligible,
     isSupportedPdfReturn,
     handleSingleReturnPdfAction,
