@@ -26,6 +26,65 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - name: Setup Gradle & Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure Maven Central GCS Mirror (Avoid 429 Rate Limits)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/gradle.properties
+          org.gradle.internal.http.maxConnections=4
+          org.gradle.internal.http.connectionTimeout=60000
+          org.gradle.internal.http.socketTimeout=60000
+          EOF
+          cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          def gcsMirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+
+          def prependMirror = { RepositoryHandler repos ->
+              if (repos.findByName("GoogleMavenCentralMirror") == null) {
+                  def mirror = repos.maven {
+                      name = "GoogleMavenCentralMirror"
+                      url = uri(gcsMirrorUrl)
+                      mavenContent {
+                          releasesOnly()
+                      }
+                  }
+                  repos.remove(mirror)
+                  repos.add(0, mirror)
+              }
+          }
+
+          gradle.beforeSettings { settings ->
+              prependMirror(settings.pluginManagement.repositories)
+              prependMirror(settings.dependencyResolutionManagement.repositories)
+              settings.pluginManagement.repositories.all { repo ->
+                  if (repo.name != "GoogleMavenCentralMirror") {
+                      prependMirror(settings.pluginManagement.repositories)
+                  }
+              }
+              settings.dependencyResolutionManagement.repositories.all { repo ->
+                  if (repo.name != "GoogleMavenCentralMirror") {
+                      prependMirror(settings.dependencyResolutionManagement.repositories)
+                  }
+              }
+          }
+
+          gradle.lifecycle.beforeProject { proj ->
+              prependMirror(proj.buildscript.repositories)
+              prependMirror(proj.repositories)
+              proj.buildscript.repositories.all { repo ->
+                  if (repo.name != "GoogleMavenCentralMirror") {
+                      prependMirror(proj.buildscript.repositories)
+                  }
+              }
+              proj.repositories.all { repo ->
+                  if (repo.name != "GoogleMavenCentralMirror") {
+                      prependMirror(proj.repositories)
+                  }
+              }
+          }
+          EOF
+
       - name: Read app version from package.json
         id: meta
         run: |
@@ -55,7 +114,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
 
       - name: Prepare Release APK Asset
         run: |
@@ -80,5 +139,6 @@ jobs:
             - Added Session Active live pill badge in Client View header & Portal Access card when logged in
             - Added dedicated Clients main tab with sticky search, filter chips (All, Reg, Cmp, TDS, Active), GSTIN, reg type & reg date
             - Fixed WebView gzip CompressionStream deadlock on Backup Now, Export .GSTPulse & Vault Passphrase save plus post-reinstall backup matching
+            - Configured Maven Central GCS mirror & Gradle caching in CI to prevent HTTP 429 rate-limit build failures
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

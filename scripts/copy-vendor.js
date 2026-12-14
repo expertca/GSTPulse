@@ -53,6 +53,21 @@ if (fs.existsSync(buildGradlePath)) {
   console.log(`[sync-meta] Updated Android versionName="${versionName}", versionCode=${versionCode}, archivesName="${archiveBase}"`);
 }
 
+// 2b. Prepend Google's Maven Central GCS mirror ahead of mavenCentral() in android/build.gradle & settings.gradle
+const gcsMirrorLine = '        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }';
+for (const relGradle of ['build.gradle', 'settings.gradle']) {
+  const gPath = path.join(rootDir, 'android', relGradle);
+  if (fs.existsSync(gPath)) {
+    let content = fs.readFileSync(gPath, 'utf8');
+    if (!content.includes('maven-central.storage-download.googleapis.com') && content.includes('mavenCentral()')) {
+      content = content.replace(/^[ \t]*mavenCentral\(\)/gm, `${gcsMirrorLine}
+        mavenCentral()`);
+      fs.writeFileSync(gPath, content, 'utf8');
+      console.log(`[sync-meta] Added Maven Central GCS mirror to android/${relGradle}`);
+    }
+  }
+}
+
 // 3. Copy custom GSTPulse launcher & adaptive icons into android/app/src/main/res/
 const resSrc = path.join(rootDir, 'resources', 'android-res');
 const resDest = path.join(rootDir, 'android', 'app', 'src', 'main', 'res');
