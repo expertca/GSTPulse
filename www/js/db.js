@@ -456,14 +456,11 @@
 
   async function encodeCompressedBackup(dumpObj) {
     const jsonText = JSON.stringify(dumpObj);
-    if (typeof CompressionStream === 'function' && typeof TextEncoder === 'function') {
+    if (typeof CompressionStream === 'function' && typeof Blob === 'function' && typeof Response === 'function') {
       try {
-        const rawBytes = new TextEncoder().encode(jsonText);
-        const cs = new CompressionStream('gzip');
-        const writer = cs.writable.getWriter();
-        await writer.write(rawBytes);
-        await writer.close();
-        const gzBuf = await new Response(cs.readable).arrayBuffer();
+        const rawStream = new Blob([jsonText], { type: 'application/json' }).stream();
+        const compressedStream = rawStream.pipeThrough(new CompressionStream('gzip'));
+        const gzBuf = await new Response(compressedStream).arrayBuffer();
         const gzBytes = new Uint8Array(gzBuf);
         return `${GZ_BACKUP_PREFIX}${uint8ToBase64(gzBytes)}`;
       } catch (err) {
@@ -479,15 +476,12 @@
       throw new Error('Backup file is empty.');
     }
     if (trimmed.startsWith(GZ_BACKUP_PREFIX)) {
-      if (typeof DecompressionStream !== 'function') {
+      if (typeof DecompressionStream !== 'function' || typeof Blob !== 'function' || typeof Response !== 'function') {
         throw new Error('This device does not support gzip backup decompression.');
       }
       const gzBytes = base64ToUint8(trimmed.slice(GZ_BACKUP_PREFIX.length));
-      const ds = new DecompressionStream('gzip');
-      const writer = ds.writable.getWriter();
-      await writer.write(gzBytes);
-      await writer.close();
-      const plainText = await new Response(ds.readable).text();
+      const decompressedStream = new Blob([gzBytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+      const plainText = await new Response(decompressedStream).text();
       return JSON.parse(plainText);
     }
     return JSON.parse(trimmed);

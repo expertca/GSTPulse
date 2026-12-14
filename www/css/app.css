@@ -966,8 +966,8 @@ button:disabled {
   border-top: 1px solid var(--border);
   padding: 6px 10px calc(6px + var(--safe-bottom));
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
 }
 
 .nav-item {
@@ -3142,4 +3142,21 @@ button:disabled {
   font-size: 10.5px;
   color: var(--text-muted);
   margin-top: 1px;
+}
+
+/* ==========================================================================
+   v2.0.10: Session Active Pill in Client View & 5-Tab Bottom Navigation
+   ========================================================================== */
+.session-active-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--emerald);
+  background: var(--emerald-soft);
+  border: 1px solid rgba(5, 150, 105, 0.28);
+  white-space: nowrap;
 }

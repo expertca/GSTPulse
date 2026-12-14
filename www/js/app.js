@@ -13,6 +13,8 @@
     search: '',
     sortBy: 'az', // 'az' | 'urgent' | 'recent'
     trackerControlsTucked: false,
+    clientsFilter: 'ALL',
+    clientsSearch: '',
     arnFilter: 'ALL',
     arnSearch: '',
     matrixReturnType: 'GSTR1',
@@ -258,6 +260,10 @@
       const cd = AppState.clientDetail;
       const tp = AppState.taxpayers.find((t) => t.gstin === cd.gstin);
       const clientTitle = (tp && (tp.alias || tp.tradeName)) || cd.gstin;
+      const isLoggedThis = Boolean(
+        AppState.activeSession &&
+          String(AppState.activeSession.gstin || '').toUpperCase() === String(cd.gstin || '').toUpperCase()
+      );
       if (brandWrap) {
         brandWrap.innerHTML = `
           <button type="button" class="hdr-back-btn" id="btn-client-back" aria-label="Back">
@@ -271,7 +277,9 @@
         const backBtn = document.getElementById('btn-client-back');
         if (backBtn) backBtn.onclick = () => closeClientDetail();
       }
-      actions.innerHTML = '';
+      actions.innerHTML = isLoggedThis
+        ? `<span class="session-active-pill"><span class="mode-dot live"></span>Session Active</span>`
+        : '';
       return;
     }
 
@@ -383,7 +391,7 @@
     }
 
     batchBar.classList.add('hidden');
-    if (AppState.tab === 'tracker') {
+    if (AppState.tab === 'tracker' || AppState.tab === 'clients') {
       fab.classList.remove('hidden');
       fab.innerHTML = `${GSTUI.ICONS.plus} Add GSTIN`;
       fab.onclick = () => openAddGstinSheet();
@@ -406,7 +414,7 @@
     });
   }
 
-  const TAB_ORDER = ['tracker', 'arn', 'matrix', 'settings'];
+  const TAB_ORDER = ['tracker', 'clients', 'arn', 'matrix', 'settings'];
 
   function switchTab(nextTab) {
     if (!nextTab) return;
@@ -469,6 +477,9 @@
       AppState.trackerControlsTucked = false;
       main.innerHTML = GSTUI.renderTrackerView(AppState);
       bindTrackerInputs();
+    } else if (AppState.tab === 'clients') {
+      main.innerHTML = GSTUI.renderClientsView(AppState);
+      bindClientsInputs();
     } else if (AppState.tab === 'arn') {
       main.innerHTML = GSTUI.renderArnView(AppState);
       bindArnInputs();
@@ -503,6 +514,22 @@
         const pos = e.target.selectionStart;
         render();
         const el = document.getElementById('tracker-search');
+        if (el) {
+          el.focus();
+          el.setSelectionRange(pos, pos);
+        }
+      };
+    }
+  }
+
+  function bindClientsInputs() {
+    const search = document.getElementById('clients-search');
+    if (search) {
+      search.oninput = (e) => {
+        AppState.clientsSearch = e.target.value;
+        const pos = e.target.selectionStart;
+        render();
+        const el = document.getElementById('clients-search');
         if (el) {
           el.focus();
           el.setSelectionRange(pos, pos);
@@ -1501,6 +1528,7 @@
               await GSTSync.syncAuthenticatedClientData(tp, targetFy, AppState.settings);
               await loadData();
               if (AppState.tab === 'client' && AppState.clientDetail && AppState.clientDetail.gstin === tp.gstin) {
+                renderHeader();
                 await updateClientDetailFyInPlace(tp.gstin, AppState.clientDetail.fy || targetFy);
                 renderFloatingControls();
               } else if (AppState.tab === 'ledger_view' && AppState.ledgerView && AppState.ledgerView.gstin === tp.gstin) {
@@ -1962,6 +1990,188 @@
     }
   }
 
+  async function exportLedgerStatementExcel(tp, ledgerType, fyLabel, activeStmt) {
+    const isCash = ledgerType === 'cash';
+    const isRcm = ledgerType === 'rcm';
+    const rows = Array.isArray(activeStmt && activeStmt.tr) ? activeStmt.tr : [];
+    const sheetTitle = isRcm
+      ? 'RCM Liability ITC'
+      : isCash
+      ? 'Cash Ledger'
+      : 'Credit ITC Ledger';
+
+    let headers = [];
+    let bodyRowsXml = '';
+
+    if (isRcm) {
+      headers = [
+        'Date',
+        'Ref / ARN',
+        'Return Period',
+        'Description',
+        '3.1(d) IGST',
+        '3.1(d) CGST',
+        '3.1(d) SGST',
+        '3.1(d) Cess',
+        '3.1(d) Total',
+        '4(A)(2)+(3) IGST',
+        '4(A)(2)+(3) CGST',
+        '4(A)(2)+(3) SGST',
+        '4(A)(2)+(3) Cess',
+        '4(A)(2)+(3) Total',
+        'Closing IGST',
+        'Closing CGST',
+        'Closing SGST',
+        'Closing Cess',
+        'Closing Total',
+      ];
+
+      const opn = (activeStmt && activeStmt.opnbal) || {};
+      const cls = (activeStmt && activeStmt.clsbal) || {};
+      const opnTot = Number(opn.igst || 0) + Number(opn.cgst || 0) + Number(opn.sgst || 0) + Number(opn.cess || 0);
+      const clsTot = Number(cls.igst || 0) + Number(cls.cgst || 0) + Number(cls.sgst || 0) + Number(cls.cess || 0);
+
+      const makeRcmBalRow = (dtLabel, descLabel, balObj, totVal) =>
+        '<Row>' +
+        `<Cell ss:StyleID="sub"><Data ss:Type="String">${xmlEsc(dtLabel)}</Data></Cell>` +
+        `<Cell ss:StyleID="sub"><Data ss:Type="String">-</Data></Cell>` +
+        `<Cell ss:StyleID="sub"><Data ss:Type="String">-</Data></Cell>` +
+        `<Cell ss:StyleID="sub"><Data ss:Type="String">${xmlEsc(descLabel)}</Data></Cell>` +
+        Array(10).fill('<Cell ss:StyleID="sub"><Data ss:Type="Number">0</Data></Cell>').join('') +
+        `<Cell ss:StyleID="subNum"><Data ss:Type="Number">${Number(balObj.igst || 0).toFixed(2)}</Data></Cell>` +
+        `<Cell ss:StyleID="subNum"><Data ss:Type="Number">${Number(balObj.cgst || 0).toFixed(2)}</Data></Cell>` +
+        `<Cell ss:StyleID="subNum"><Data ss:Type="Number">${Number(balObj.sgst || 0).toFixed(2)}</Data></Cell>` +
+        `<Cell ss:StyleID="subNum"><Data ss:Type="Number">${Number(balObj.cess || 0).toFixed(2)}</Data></Cell>` +
+        `<Cell ss:StyleID="subNum"><Data ss:Type="Number">${totVal.toFixed(2)}</Data></Cell>` +
+        '</Row>';
+
+      const txRowsXml = rows
+        .map((r) => {
+          const d31 = r.inwardsup_3_1d || {};
+          const a42 = r.itc4a2 || {};
+          const a43 = r.itc4a3 || {};
+          const cb = r.clsbal || {};
+          const i31 = Number(d31.igst || 0);
+          const c31 = Number(d31.cgst || 0);
+          const s31 = Number(d31.sgst || 0);
+          const cs31 = Number(d31.cess || 0);
+          const tot31 = i31 + c31 + s31 + cs31;
+
+          const iItc = Number(a42.igst || 0) + Number(a43.igst || 0);
+          const cItc = Number(a43.cgst || 0);
+          const sItc = Number(a43.sgst || 0);
+          const csItc = Number(a42.cess || 0) + Number(a43.cess || 0);
+          const totItc = iItc + cItc + sItc + csItc;
+
+          const iCb = Number(cb.igst || 0);
+          const cCb = Number(cb.cgst || 0);
+          const sCb = Number(cb.sgst || 0);
+          const csCb = Number(cb.cess || 0);
+          const totCb = iCb + cCb + sCb + csCb;
+
+          return (
+            '<Row>' +
+            `<Cell><Data ss:Type="String">${xmlEsc(r.trandt || '-')}</Data></Cell>` +
+            `<Cell><Data ss:Type="String">${xmlEsc(r.refno || '-')}</Data></Cell>` +
+            `<Cell><Data ss:Type="String">${xmlEsc(r.rtnprd || '-')}</Data></Cell>` +
+            `<Cell><Data ss:Type="String">${xmlEsc(r.desc || '-')}</Data></Cell>` +
+            [i31, c31, s31, cs31, tot31, iItc, cItc, sItc, csItc, totItc, iCb, cCb, sCb, csCb, totCb]
+              .map((v) => `<Cell ss:StyleID="num"><Data ss:Type="Number">${v.toFixed(2)}</Data></Cell>`)
+              .join('') +
+            '</Row>'
+          );
+        })
+        .join('');
+
+      bodyRowsXml =
+        makeRcmBalRow(activeStmt.frdt || '-', 'Opening Balance', opn, opnTot) +
+        txRowsXml +
+        makeRcmBalRow(activeStmt.todt || '-', 'Closing Balance', cls, clsTot);
+    } else {
+      headers = [
+        isCash ? 'Date / Time' : 'Date',
+        isCash ? 'Ref / CPIN' : 'Ref / ARN',
+        'Return Period',
+        'Description',
+        'Dr/Cr',
+        'IGST',
+        'CGST',
+        'SGST',
+        'Cess',
+        'Total Amount',
+        'Running Balance',
+      ];
+
+      bodyRowsXml =
+        rows.length === 0
+          ? `<Row><Cell><Data ss:Type="String">No entries in selected range</Data></Cell></Row>`
+          : rows
+              .map((r) => {
+                const isBalRow = !r.tr_typ;
+                const stTxt = isBalRow ? ' ss:StyleID="sub"' : '';
+                const stNum = isBalRow ? ' ss:StyleID="subNum"' : ' ss:StyleID="num"';
+                const dt = isCash
+                  ? `${r.dpt_dt || '-'}${r.dpt_time ? ' ' + r.dpt_time : ''}`
+                  : r.dt || '-';
+                const ref = isCash ? r.refNo || r.ref_no || '-' : r.ref_no || '-';
+                const igstV = isCash ? Number((r.igst && r.igst.tot) || 0) : Number(r.igstTaxAmt || 0);
+                const cgstV = isCash ? Number((r.cgst && r.cgst.tot) || 0) : Number(r.cgstTaxAmt || 0);
+                const sgstV = isCash ? Number((r.sgst && r.sgst.tot) || 0) : Number(r.sgstTaxAmt || 0);
+                const cessV = isCash ? Number((r.cess && r.cess.tot) || 0) : Number(r.cessTaxAmt || 0);
+                const totV = Number(r.tot_tr_amt || 0);
+                const balV = Number(r.tot_rng_bal || 0);
+
+                return (
+                  '<Row>' +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(dt)}</Data></Cell>` +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(ref)}</Data></Cell>` +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.ret_period || '-')}</Data></Cell>` +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.desc || '-')}</Data></Cell>` +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.tr_typ || '-')}</Data></Cell>` +
+                  [igstV, cgstV, sgstV, cessV, totV, balV]
+                    .map((v) => `<Cell${stNum}><Data ss:Type="Number">${v.toFixed(2)}</Data></Cell>`)
+                    .join('') +
+                  '</Row>'
+                );
+              })
+              .join('');
+    }
+
+    const titleRowXml =
+      `<Row ss:Height="22"><Cell ss:StyleID="title"><Data ss:Type="String">${xmlEsc(sheetTitle)} · ${xmlEsc(tp.legalName || tp.tradeName || tp.gstin)} (${xmlEsc(tp.gstin)}) · FY ${xmlEsc(fyLabel)}</Data></Cell></Row>`;
+    const headerRowXml =
+      '<Row ss:Height="22">' +
+      headers.map((h) => `<Cell ss:StyleID="hdr"><Data ss:Type="String">${xmlEsc(h)}</Data></Cell>`).join('') +
+      '</Row>';
+
+    const workbookXml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:o="urn:schemas-microsoft-com:office:office"
+ xmlns:x="urn:schemas-microsoft-com:office:excel"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Styles>
+  <Style ss:ID="title"><Font ss:Bold="1" ss:Size="11" ss:Color="#0F172A"/></Style>
+  <Style ss:ID="hdr"><Font ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#002060" ss:Pattern="Solid"/></Style>
+  <Style ss:ID="num"><NumberFormat ss:Format="#,##0.00"/></Style>
+  <Style ss:ID="sub"><Font ss:Bold="1"/><Interior ss:Color="#F1F5F9" ss:Pattern="Solid"/></Style>
+  <Style ss:ID="subNum"><Font ss:Bold="1"/><Interior ss:Color="#F1F5F9" ss:Pattern="Solid"/><NumberFormat ss:Format="#,##0.00"/></Style>
+ </Styles>
+ <Worksheet ss:Name="${xmlEsc(sheetTitle)}">
+  <Table>
+   ${titleRowXml}
+   ${headerRowXml}
+   ${bodyRowsXml}
+  </Table>
+ </Worksheet>
+</Workbook>`;
+
+    const filePrefix = isRcm ? 'RCMLedger' : isCash ? 'CashLedger' : 'CreditLedger';
+    const fileName = `${filePrefix}_${tp.gstin}_FY${fyLabel}.xls`;
+    await GSTHttp.exportFile(fileName, workbookXml, 'application/vnd.ms-excel');
+    GSTUI.toast(`Exported ${fileName}.`, 'success');
+  }
+
   async function renderLedgerStatementWorkspace() {
     const lv = AppState.ledgerView;
     if (!lv) return;
@@ -1992,9 +2202,12 @@
     const defaultToIso = toIso(effectiveEnd < fyStart ? fyStart : effectiveEnd);
     const minAttr = minEffectiveIso ? `min="${GSTUI.esc(minEffectiveIso)}"` : '';
 
-    const cachedStmt = !isRcm ? await GSTDB.getLedgerStatement(tp.gstin, selectedFy, ledgerType) : null;
+    const cachedStmt = await GSTDB.getLedgerStatement(tp.gstin, selectedFy, ledgerType);
     const authSnap = await GSTDB.getAuthSnapshot(tp.gstin);
-    const rcmCls = (authSnap && authSnap.rcmBalance && authSnap.rcmBalance.clsBal) || {};
+    const rcmCls =
+      (cachedStmt && cachedStmt.clsbal) ||
+      (authSnap && authSnap.rcmBalance && authSnap.rcmBalance.clsBal) ||
+      {};
 
     const renderRows = (stObj) => {
       const rows = Array.isArray(stObj && stObj.tr) ? stObj.tr : [];
@@ -2052,9 +2265,9 @@
         .join('');
     };
 
-    const initialPeriodText = cachedStmt
-      ? `Period: ${cachedStmt.fr_dt || ''} – ${cachedStmt.to_dt || ''} · ${(cachedStmt.tr || []).length} entries`
-      : `Period: ${defaultFromIso.split('-').reverse().join('/')} – ${defaultToIso.split('-').reverse().join('/')} · 0 entries`;
+    const initialFromStr = (cachedStmt && (cachedStmt.fr_dt || cachedStmt.frdt)) || defaultFromIso.split('-').reverse().join('/');
+    const initialToStr = (cachedStmt && (cachedStmt.to_dt || cachedStmt.todt)) || defaultToIso.split('-').reverse().join('/');
+    const initialPeriodText = `Period: ${initialFromStr} – ${initialToStr} · ${((cachedStmt && cachedStmt.tr) || []).length} entries`;
 
     const main = document.getElementById('main-view');
     if (!main) return;
@@ -2075,7 +2288,7 @@
           ${
             isRcm
               ? `<div id="lv-rcm-cls-line" style="font-size:10.5px; color:var(--text-secondary); margin-bottom:8px" class="tabular">
-                  Closing Bal — IGST: ${GSTUI.formatINR(rcmCls.iamt || 0)} · CGST: ${GSTUI.formatINR(rcmCls.camt || 0)} · SGST: ${GSTUI.formatINR(rcmCls.samt || 0)} · Cess: ${GSTUI.formatINR(rcmCls.csamt || 0)}
+                  Closing Bal — IGST: ${GSTUI.formatINR(rcmCls.iamt ?? rcmCls.igst ?? 0)} · CGST: ${GSTUI.formatINR(rcmCls.camt ?? rcmCls.cgst ?? 0)} · SGST: ${GSTUI.formatINR(rcmCls.samt ?? rcmCls.sgst ?? 0)} · Cess: ${GSTUI.formatINR(rcmCls.csamt ?? rcmCls.cess ?? 0)}
                 </div>`
               : ''
           }
@@ -2093,7 +2306,7 @@
         </div>
 
         <div class="auth-card" style="padding:0; overflow:hidden">
-          <div style="max-height:52vh; overflow-y:auto">
+          <div style="max-height:50vh; overflow-y:auto">
             <table class="hist-table tabular" style="margin:0">
               <thead>
                 ${
@@ -2107,9 +2320,10 @@
           </div>
         </div>
 
-        <div class="btn-grid" style="margin-top:8px">
-          <button type="button" class="btn btn-primary" id="lv-pdf-btn">${GSTUI.ICONS.download} Open PDF</button>
-          <button type="button" class="btn" id="lv-share-btn">${GSTUI.ICONS.upload} Share PDF</button>
+        <div class="seg-tabs-3" style="margin-top:8px; background:transparent; border:none; padding:0; gap:6px">
+          <button type="button" class="btn btn-primary" id="lv-pdf-btn" style="height:40px; font-size:12px">${GSTUI.ICONS.download} Open PDF</button>
+          <button type="button" class="btn" id="lv-share-btn" style="height:40px; font-size:12px">${GSTUI.ICONS.upload} Share PDF</button>
+          <button type="button" class="btn" id="lv-excel-btn" style="height:40px; font-size:12px">${GSTUI.ICONS.download} Export Excel</button>
         </div>
       </div>
     `;
@@ -2130,6 +2344,11 @@
     const fetchFullFyStmt = async () => {
       const valid = await ensureClientSessionInteractive(tp);
       if (!valid) return;
+      const fullBtn = document.getElementById('lv-full-fy-btn');
+      if (fullBtn) {
+        fullBtn.disabled = true;
+        fullBtn.textContent = 'Fetching...';
+      }
       try {
         GSTUI.toast(`Fetching FY ${fyLabel} statement...`, 'info', 1600);
         if (isRcm) {
@@ -2137,25 +2356,35 @@
             GSTPremiumApi.fetchRcmClosingBalance(AppState.settings).catch(() => null),
             GSTPremiumApi.fetchRcmLedgerStatement(selectedFy, AppState.settings, tp.activeFrom || ''),
           ]);
+          await GSTDB.saveLedgerStatement(tp.gstin, selectedFy, 'rcm', detRes);
           activeStmt = detRes;
           const cls = (detRes && detRes.clsbal) || (clsRes && clsRes.clsBal) || {};
           const clsEl = document.getElementById('lv-rcm-cls-line');
           if (clsEl) {
             clsEl.textContent = `Closing Bal — IGST: ${GSTUI.formatINR(cls.iamt ?? cls.igst ?? 0)} · CGST: ${GSTUI.formatINR(cls.camt ?? cls.cgst ?? 0)} · SGST: ${GSTUI.formatINR(cls.samt ?? cls.sgst ?? 0)} · Cess: ${GSTUI.formatINR(cls.csamt ?? cls.cess ?? 0)}`;
           }
-          document.getElementById('lv-meta-line').textContent = `Period: ${detRes.frdt || ''} – ${detRes.todt || ''} · ${(detRes.tr || []).length} entries`;
-          document.getElementById('lv-tbody').innerHTML = renderRows(detRes);
+          const metaEl = document.getElementById('lv-meta-line');
+          if (metaEl) metaEl.textContent = `Period: ${detRes.frdt || ''} – ${detRes.todt || ''} · ${(detRes.tr || []).length} entries`;
+          const tbodyEl = document.getElementById('lv-tbody');
+          if (tbodyEl) tbodyEl.innerHTML = renderRows(detRes);
         } else {
           const fresh = isCash
             ? await GSTPremiumApi.fetchCashLedgerStatement(selectedFy, AppState.settings, null, tp.activeFrom || '')
             : await GSTPremiumApi.fetchCreditLedgerStatement(selectedFy, AppState.settings, null, tp.activeFrom || '');
           await GSTDB.saveLedgerStatement(tp.gstin, selectedFy, ledgerType, fresh);
           activeStmt = fresh;
-          document.getElementById('lv-meta-line').textContent = `Period: ${fresh.fr_dt || ''} – ${fresh.to_dt || ''} · ${(fresh.tr || []).length} entries`;
-          document.getElementById('lv-tbody').innerHTML = renderRows(fresh);
+          const metaEl = document.getElementById('lv-meta-line');
+          if (metaEl) metaEl.textContent = `Period: ${fresh.fr_dt || ''} – ${fresh.to_dt || ''} · ${(fresh.tr || []).length} entries`;
+          const tbodyEl = document.getElementById('lv-tbody');
+          if (tbodyEl) tbodyEl.innerHTML = renderRows(fresh);
         }
       } catch (err) {
         GSTUI.toast(err.message || 'Failed to fetch statement.', 'error', 4000);
+      } finally {
+        if (fullBtn) {
+          fullBtn.disabled = false;
+          fullBtn.innerHTML = `${GSTUI.ICONS.refresh} Full FY`;
+        }
       }
     };
 
@@ -2254,6 +2483,8 @@
 
     document.getElementById('lv-pdf-btn').onclick = () => exportPdf(false);
     document.getElementById('lv-share-btn').onclick = () => exportPdf(true);
+    document.getElementById('lv-excel-btn').onclick = () =>
+      exportLedgerStatementExcel(tp, ledgerType, fyLabel, activeStmt);
   }
 
   function bindClientReturnRowHandlers(tp, returns, selectedFy, prefs) {
@@ -2567,7 +2798,10 @@
       <div class="auth-card">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px">
           <div style="min-width:0">
-            <div class="meta-cell-label">GST Portal Access</div>
+            <div style="display:flex; align-items:center; gap:6px">
+              <span class="meta-cell-label">GST Portal Access</span>
+              ${isLoggedThis ? `<span class="session-active-pill" style="padding:1px 7px; font-size:9.5px"><span class="mode-dot live"></span>Session Active</span>` : ''}
+            </div>
             <div style="font-size:13px; font-weight:700; margin-top:1px; overflow:hidden; text-overflow:ellipsis">${credStatusLabel}</div>
           </div>
           <div style="display:flex; align-items:center; gap:7px; flex-shrink:0">
@@ -4147,6 +4381,12 @@
       AppState.settings.themeMode = mode;
       await GSTHttp.applyThemeChrome(mode);
       render();
+    } else if (action === 'set-clients-filter') {
+      AppState.clientsFilter = target.dataset.val;
+      render();
+    } else if (action === 'clear-clients-search') {
+      AppState.clientsSearch = '';
+      render();
     } else if (action === 'set-arn-filter') {
       AppState.arnFilter = target.dataset.val;
       render();
@@ -4332,7 +4572,6 @@
           AppState.settings.vaultPinConfigured = true;
           const vRes = await GSTVault.exportEncryptedVaultBlob(AppState.taxpayers.map((t) => t.gstin));
           const pwdCount = Number((vRes && vRes.count) || 0);
-          await performPhoneBackup({ silent: true });
           GSTUI.closeSheet();
           render();
           GSTUI.toast(
@@ -4342,6 +4581,7 @@
             'success',
             3600
           );
+          performPhoneBackup({ silent: true, promptFolderIfMissing: false });
         } catch (err) {
           GSTUI.toast(err.message || 'Could not save Vault Passphrase.', 'error', 4000);
         } finally {

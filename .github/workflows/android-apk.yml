@@ -75,10 +75,10 @@ jobs:
           tag_name: v${{ steps.meta.outputs.version }}
           name: GSTPulse v${{ steps.meta.outputs.version }}
           body: |
-            - Fixed Ledger Statement Financial Year selector (normalized FY objects for Cash, Credit & RCM statements)
-            - Gzip-compressed .GSTPulse backup format with backward-compatible .GSTPulse / .json restore and cache cleanup control
-            - Standardized CMP-08 PDF quarter filenames (13/14/15/16) and centralized GSTConfig constants
-            - Instant portal login modal close with parallel silent background sync and streamlined Portal Login fields
-            - Fixed ARN Delete action on terminal/invalid ARNs, blocked saving invalid ARNs (SWEB_10001), fixed return row inspect sheet, and removed ~702KB redundant dictionary
+            - Fixed RCM Liability/ITC Statement FY selector and Full FY loading (supports quarterly period codes, April filing capture & local caching)
+            - Added Export Excel (.xls) option across Cash, Credit (ITC), and RCM Ledger Statements
+            - Added Session Active live pill badge in Client View header & Portal Access card when logged in
+            - Added dedicated Clients main tab with sticky search, filter chips (All, Reg, Cmp, TDS, Active), GSTIN, reg type & reg date
+            - Fixed WebView gzip CompressionStream deadlock on Backup Now, Export .GSTPulse & Vault Passphrase save plus post-reinstall backup matching
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

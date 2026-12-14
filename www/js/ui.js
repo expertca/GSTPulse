@@ -1062,6 +1062,7 @@
     closeTopModal,
     renderSyncBanner,
     renderTrackerView,
+    renderClientsView,
     renderArnView,
     renderMatrixView,
     renderSettingsView,

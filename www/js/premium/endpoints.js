@@ -309,7 +309,26 @@
     const yyyy = parseInt(clean.slice(2, 6), 10);
     if (mm >= 4 && mm <= 12) return yyyy === fyNum;
     if (mm >= 1 && mm <= 3) return yyyy === fyNum + 1;
+    if (mm >= 13 && mm <= 15) return yyyy === fyNum;
+    if (mm === 16) return yyyy === fyNum || yyyy === fyNum + 1;
     return false;
+  }
+
+  function isRcmEntryInFy(row, fyNum) {
+    if (!row || typeof row !== 'object') return false;
+    const rawPrd = String(row.rtnprd || '').trim();
+    const digits = rawPrd.replace(/[^0-9]/g, '');
+    if (digits.length >= 6) {
+      return isRetPeriodInFy(digits, fyNum);
+    }
+    const dtMatch = String(row.trandt || '').trim().match(/^(\d{2})[\/-](\d{2})[\/-](\d{4})$/);
+    if (dtMatch) {
+      const m = parseInt(dtMatch[2], 10);
+      const y = parseInt(dtMatch[3], 10);
+      if (m >= 4 && m <= 12) return y === fyNum;
+      if (m >= 1 && m <= 3) return y === fyNum + 1;
+    }
+    return true;
   }
 
   function buildFyLedgerWindows(fy, activeFromIso = '') {
@@ -669,34 +688,60 @@
         settings,
       });
       if (!res.ok || !res.data || typeof res.data !== 'object') {
-        throw new Error('Failed to fetch RCM Ledger statement.');
+        throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch RCM Ledger statement.');
       }
       return Object.assign({}, res.data, {
+        frdt: res.data.frdt || customRange.fdate,
+        todt: res.data.todt || customRange.tdate,
         fyLabel,
         tr: Array.isArray(res.data.tr) ? res.data.tr : [],
       });
     }
 
-    const { fyStart, effectiveEnd } = getFyDateBounds(fyNum, activeFromIso);
-    const clampedStart = fyStart < rcmMin ? rcmMin : fyStart;
-    if (effectiveEnd < clampedStart) {
+    const rcmMinIso = '2024-08-01';
+    const effectiveActiveIso = activeFromIso && activeFromIso > rcmMinIso ? activeFromIso : rcmMinIso;
+    const windows = buildFyLedgerWindows(fyNum, effectiveActiveIso);
+    if (windows.length === 0) {
+      const { fyStart, effectiveEnd } = getFyDateBounds(fyNum, effectiveActiveIso);
+      const clampedStart = fyStart < rcmMin ? rcmMin : fyStart;
       return { frdt: formatDDMMYYYY(clampedStart), todt: formatDDMMYYYY(effectiveEnd), fyLabel, tr: [] };
     }
-    const fdate = formatDDMMYYYY(clampedStart);
-    const tdate = formatDDMMYYYY(effectiveEnd);
-    const res = await GSTHttp.requestJson({
-      hostType: 'return',
-      path: `${GSTConfig.ENDPOINTS.RCM_DETAILS}?fdate=${encodeURIComponent(fdate)}&tdate=${encodeURIComponent(tdate)}`,
-      method: 'GET',
-      settings,
-    });
-    if (!res.ok || !res.data || typeof res.data !== 'object') {
-      throw new Error('Failed to fetch RCM Ledger statement.');
+
+    const combinedRows = [];
+    const seen = new Set();
+    let firstMeta = null;
+    let lastMeta = null;
+
+    for (const w of windows) {
+      const res = await GSTHttp.requestJson({
+        hostType: 'return',
+        path: `${GSTConfig.ENDPOINTS.RCM_DETAILS}?fdate=${encodeURIComponent(w.fdate)}&tdate=${encodeURIComponent(w.tdate)}`,
+        method: 'GET',
+        settings,
+      });
+      if (!res.ok || !res.data || typeof res.data !== 'object') {
+        throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch RCM Ledger statement.');
+      }
+      if (!firstMeta) firstMeta = res.data;
+      lastMeta = res.data;
+      const trList = Array.isArray(res.data.tr) ? res.data.tr : [];
+      for (const r of trList) {
+        if (!isRcmEntryInFy(r, fyNum)) continue;
+        const key = `${r.trandt || ''}_${r.refno || ''}_${r.rtnprd || ''}_${r.desc || ''}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        combinedRows.push(r);
+      }
     }
-    const rows = Array.isArray(res.data.tr)
-      ? res.data.tr.filter((r) => r && isRetPeriodInFy(r.rtnprd, fyNum))
-      : [];
-    return Object.assign({}, res.data, { fyLabel, tr: rows });
+
+    return Object.assign({}, lastMeta || firstMeta || {}, {
+      opnbal: (firstMeta && firstMeta.opnbal) || (lastMeta && lastMeta.opnbal) || {},
+      clsbal: (lastMeta && lastMeta.clsbal) || (firstMeta && firstMeta.clsbal) || {},
+      frdt: (firstMeta && firstMeta.frdt) || windows[0].fdate,
+      todt: (lastMeta && lastMeta.todt) || windows[windows.length - 1].tdate,
+      fyLabel,
+      tr: combinedRows,
+    });
   }
 
   async function fetchGstr7PdfBundle(tp, rtnPrd, settings) {

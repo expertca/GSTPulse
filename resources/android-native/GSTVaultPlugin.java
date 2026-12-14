@@ -1002,8 +1002,15 @@ public class GSTVaultPlugin extends Plugin {
                 MediaStore.Downloads.DATE_MODIFIED,
                 MediaStore.Downloads.SIZE
             };
-            String selection = MediaStore.Downloads.DISPLAY_NAME + "=? AND " + MediaStore.Downloads.RELATIVE_PATH + " LIKE ?";
-            String[] selectionArgs = new String[]{fileName, "%Download/GSTPulse%"};
+            boolean isDefaultGstPulse = DEFAULT_BACKUP_FILENAME.equals(fileName);
+            String selection = (isDefaultGstPulse
+                ? MediaStore.Downloads.DISPLAY_NAME + " LIKE ? AND "
+                : MediaStore.Downloads.DISPLAY_NAME + "=? AND ")
+                + MediaStore.Downloads.RELATIVE_PATH + " LIKE ?";
+            String[] selectionArgs = new String[]{
+                isDefaultGstPulse ? "gstpulse-auto-backup%.GSTPulse" : fileName,
+                "%Download/GSTPulse%"
+            };
             try (Cursor cursor = resolver.query(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                 projection,
