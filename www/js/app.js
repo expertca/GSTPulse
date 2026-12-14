@@ -469,35 +469,43 @@
       }
     }
 
-    if (AppState.tab === 'ledger_view' && AppState.ledgerView) {
-      renderLedgerStatementWorkspace();
-    } else if (AppState.tab === 'client' && AppState.clientDetail) {
-      renderClientDetailSection();
-    } else if (AppState.tab === 'tracker') {
-      AppState.trackerControlsTucked = false;
-      main.innerHTML = GSTUI.renderTrackerView(AppState);
-      bindTrackerInputs();
-    } else if (AppState.tab === 'clients') {
-      main.innerHTML = GSTUI.renderClientsView(AppState);
-      bindClientsInputs();
-    } else if (AppState.tab === 'arn') {
-      main.innerHTML = GSTUI.renderArnView(AppState);
-      bindArnInputs();
-    } else if (AppState.tab === 'matrix') {
-      main.innerHTML = GSTUI.renderMatrixView(AppState);
-    } else {
-      main.innerHTML = GSTUI.renderSettingsView({
-        settings: AppState.settings,
-        settingsTab: AppState.settingsTab || 'general',
-        proLicense: global.GSTPremiumLicense ? GSTPremiumLicense.getStatus() : { active: false },
-        activeSession: AppState.activeSession,
-        stats: {
-          clients: AppState.taxpayers.length,
-          arns: AppState.arns.length,
-          returns: AppState.returns.length,
-        },
-      });
-      bindSettingsInputs();
+    try {
+      if (AppState.tab === 'ledger_view' && AppState.ledgerView) {
+        renderLedgerStatementWorkspace();
+      } else if (AppState.tab === 'client' && AppState.clientDetail) {
+        renderClientDetailSection();
+      } else if (AppState.tab === 'tracker') {
+        AppState.trackerControlsTucked = false;
+        main.innerHTML = GSTUI.renderTrackerView(AppState);
+        bindTrackerInputs();
+      } else if (AppState.tab === 'clients') {
+        main.innerHTML = GSTUI.renderClientsView(AppState);
+        bindClientsInputs();
+      } else if (AppState.tab === 'arn') {
+        main.innerHTML = GSTUI.renderArnView(AppState);
+        bindArnInputs();
+      } else if (AppState.tab === 'matrix') {
+        main.innerHTML = GSTUI.renderMatrixView(AppState);
+      } else {
+        main.innerHTML = GSTUI.renderSettingsView({
+          settings: AppState.settings,
+          settingsTab: AppState.settingsTab || 'general',
+          proLicense: global.GSTPremiumLicense ? GSTPremiumLicense.getStatus() : { active: false },
+          activeSession: AppState.activeSession,
+          stats: {
+            clients: AppState.taxpayers.length,
+            arns: AppState.arns.length,
+            returns: AppState.returns.length,
+          },
+        });
+        bindSettingsInputs();
+      }
+    } catch (renderErr) {
+      console.error('Render error:', renderErr);
+      if (main) {
+        main.innerHTML = GSTUI.renderTrackerView(AppState);
+        bindTrackerInputs();
+      }
     }
   }
 

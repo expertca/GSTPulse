@@ -96,22 +96,31 @@
         `js/premium/pro-ui.js?v=${v}`,
         `js/app.js?v=${v}`,
       ];
+      let launchedAppScripts = false;
+      function startAppScriptsOnce() {
+        if (launchedAppScripts) return;
+        launchedAppScripts = true;
+        loadSequential(appScripts, 0);
+      }
       function loadSequential(list, idx) {
         if (idx >= list.length) return;
         const s = document.createElement('script');
         s.src = list[idx];
         s.onload = () => loadSequential(list, idx + 1);
+        s.onerror = () => loadSequential(list, idx + 1);
         document.body.appendChild(s);
       }
       const dexieLocal = document.createElement('script');
       dexieLocal.src = 'vendor/dexie.min.js';
-      dexieLocal.onload = () => loadSequential(appScripts, 0);
+      dexieLocal.onload = startAppScriptsOnce;
       dexieLocal.onerror = () => {
         const dexieCdn = document.createElement('script');
         dexieCdn.src = 'https://cdn.jsdelivr.net/npm/dexie@4.4.7/dist/dexie.min.js';
-        dexieCdn.onload = () => loadSequential(appScripts, 0);
+        dexieCdn.onload = startAppScriptsOnce;
+        dexieCdn.onerror = startAppScriptsOnce;
         document.body.appendChild(dexieCdn);
       };
+      setTimeout(startAppScriptsOnce, 1500);
       document.body.appendChild(dexieLocal);
     })();
   </script>
