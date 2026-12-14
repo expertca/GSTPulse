@@ -38,14 +38,14 @@ jobs:
           org.gradle.internal.http.socketTimeout=60000
           EOF
           cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
-          def gcsMirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+          def gcsMirrorUri = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
 
           def prependMirror = { RepositoryHandler repos ->
-              if (repos.findByName("GoogleMavenCentralMirror") == null) {
-                  def mirror = repos.maven {
-                      name = "GoogleMavenCentralMirror"
-                      url = uri(gcsMirrorUrl)
-                      mavenContent {
+              if (repos != null && repos.findByName("GoogleMavenCentralMirror") == null) {
+                  def mirror = repos.maven { repo ->
+                      repo.name = "GoogleMavenCentralMirror"
+                      repo.url = gcsMirrorUri
+                      repo.mavenContent {
                           releasesOnly()
                       }
                   }
