@@ -75,9 +75,10 @@ jobs:
           tag_name: v${{ steps.meta.outputs.version }}
           name: GSTPulse v${{ steps.meta.outputs.version }}
           body: |
-            - Justified full-width Tracker chips (All, Reg, R1, 3B, Cmp, TDS, Annual) with no extra modal
-            - Inline Open buttons on Electronic Cash, Credit (ITC) & RCM Ledger cards opening a dedicated full-screen Ledger Statement view with FY selector and custom date range
-            - In-app PDF Viewer upgraded with pinch-to-zoom, double-tap zoom, 2D panning & redefined control UI
-            - Explicit SWEB_10001 ("No record found") invalid ARN detection and skip-on-batch-sync handling
+            - Fixed Ledger Statement Financial Year selector (normalized FY objects for Cash, Credit & RCM statements)
+            - Gzip-compressed .GSTPulse backup format with backward-compatible .GSTPulse / .json restore and cache cleanup control
+            - Standardized CMP-08 PDF quarter filenames (13/14/15/16) and centralized GSTConfig constants
+            - Instant portal login modal close with parallel silent background sync and streamlined Portal Login fields
+            - Fixed ARN Delete action on terminal/invalid ARNs, blocked saving invalid ARNs (SWEB_10001), fixed return row inspect sheet, and removed ~702KB redundant dictionary
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

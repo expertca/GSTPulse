@@ -789,7 +789,7 @@
             ${
               Number(settings.lastAutoBackupAt || 0) > 0
                 ? `Last saved: ${esc(new Date(Number(settings.lastAutoBackupAt)).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true }))}`
-                : 'File: Download/GSTPulse/gstpulse-auto-backup.json'
+                : 'File: Download/GSTPulse/gstpulse-auto-backup.GSTPulse'
             }
           </div>
         </div>
@@ -797,8 +797,8 @@
         <div class="btn-grid" style="margin-bottom:8px">
           <button type="button" class="btn btn-primary" data-action="backup-phone-now">${ICONS.download} Backup Now</button>
           <button type="button" class="btn" data-action="restore-from-phone">${ICONS.upload} Restore Phone</button>
-          <button type="button" class="btn" data-action="export-backup">${ICONS.download} Export JSON</button>
-          <button type="button" class="btn" data-action="trigger-import">${ICONS.upload} Restore JSON</button>
+          <button type="button" class="btn" data-action="export-backup">${ICONS.download} Export .GSTPulse</button>
+          <button type="button" class="btn" data-action="trigger-import">${ICONS.upload} Restore File</button>
         </div>
 
         <div class="settings-stack">
@@ -808,7 +808,20 @@
               <span>
                 <strong>Backup Vault Passphrase</strong>
                 <span style="display:block; font-size:11px; color:var(--text-muted); font-weight:500">
-                  ${settings.vaultPinConfigured ? 'Active · Encrypts portal passwords in backups' : 'Encrypt portal passwords inside JSON backups'}
+                  ${settings.vaultPinConfigured ? 'Active · Encrypts portal passwords in .GSTPulse backups' : 'Encrypt portal passwords inside .GSTPulse backups'}
+                </span>
+              </span>
+            </span>
+            <span style="color:var(--text-muted)">${ICONS.chevRight}</span>
+          </button>
+
+          <button type="button" class="option-row" data-action="clear-payload-cache" style="cursor:pointer">
+            <span style="display:flex; align-items:center; gap:7px">
+              ${ICONS.trash}
+              <span>
+                <strong>Clear Cached Return &amp; Ledger Payloads</strong>
+                <span style="display:block; font-size:11px; color:var(--text-muted); font-weight:500">
+                  Frees offline JSON cache without deleting clients or return statuses
                 </span>
               </span>
             </span>
@@ -817,7 +830,7 @@
 
           <button type="button" class="btn btn-danger btn-full" data-action="clear-all">${ICONS.trash} Clear All Local Data</button>
         </div>
-        <input type="file" id="import-json-input" accept="application/json,.json" class="hidden" />
+        <input type="file" id="import-json-input" accept=".GSTPulse,.gstpulse,.json,application/json,application/octet-stream" class="hidden" />
       </section>
     `;
 

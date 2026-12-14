@@ -434,6 +434,93 @@
     };
   }
 
+  const GZ_BACKUP_PREFIX = 'GSTPULSE_GZ1:';
+
+  function uint8ToBase64(bytes) {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  function base64ToUint8(b64) {
+    const bin = atob(String(b64 || '').trim());
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+
+  async function encodeCompressedBackup(dumpObj) {
+    const jsonText = JSON.stringify(dumpObj);
+    if (typeof CompressionStream === 'function' && typeof TextEncoder === 'function') {
+      try {
+        const rawBytes = new TextEncoder().encode(jsonText);
+        const cs = new CompressionStream('gzip');
+        const writer = cs.writable.getWriter();
+        await writer.write(rawBytes);
+        await writer.close();
+        const gzBuf = await new Response(cs.readable).arrayBuffer();
+        const gzBytes = new Uint8Array(gzBuf);
+        return `${GZ_BACKUP_PREFIX}${uint8ToBase64(gzBytes)}`;
+      } catch (err) {
+        console.warn('Gzip backup compression fallback to JSON:', err);
+      }
+    }
+    return jsonText;
+  }
+
+  async function decodeBackupPayload(rawText) {
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) {
+      throw new Error('Backup file is empty.');
+    }
+    if (trimmed.startsWith(GZ_BACKUP_PREFIX)) {
+      if (typeof DecompressionStream !== 'function') {
+        throw new Error('This device does not support gzip backup decompression.');
+      }
+      const gzBytes = base64ToUint8(trimmed.slice(GZ_BACKUP_PREFIX.length));
+      const ds = new DecompressionStream('gzip');
+      const writer = ds.writable.getWriter();
+      await writer.write(gzBytes);
+      await writer.close();
+      const plainText = await new Response(ds.readable).text();
+      return JSON.parse(plainText);
+    }
+    return JSON.parse(trimmed);
+  }
+
+  async function getPayloadCacheStats() {
+    const [payloads, statements, challans] = await Promise.all([
+      db.returnPayloads.toArray(),
+      db.ledgerStatements.toArray(),
+      db.challans.toArray(),
+    ]);
+    let approxBytes = 0;
+    for (const item of payloads) approxBytes += JSON.stringify(item).length;
+    for (const item of statements) approxBytes += JSON.stringify(item).length;
+    for (const item of challans) approxBytes += JSON.stringify(item).length;
+    return {
+      payloadCount: payloads.length,
+      statementCount: statements.length,
+      challanCount: challans.length,
+      approxBytes,
+    };
+  }
+
+  async function clearPayloadCaches() {
+    await db.transaction('rw', db.returnPayloads, db.ledgerStatements, db.challans, async () => {
+      await Promise.all([
+        db.returnPayloads.clear(),
+        db.ledgerStatements.clear(),
+        db.challans.clear(),
+      ]);
+    });
+  }
+
   async function exportAllData() {
     const [taxpayers, filingPrefs, returns, arns, authSnapshots, settings] = await Promise.all([
       db.taxpayers.toArray(),
@@ -606,6 +693,10 @@
     getLedgerStatement,
     upsertArn,
     deleteArn,
+    encodeCompressedBackup,
+    decodeBackupPayload,
+    getPayloadCacheStats,
+    clearPayloadCaches,
     exportAllData,
     importAllData,
     clearAllData,

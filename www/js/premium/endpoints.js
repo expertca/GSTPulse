@@ -27,9 +27,18 @@
 
   let cachedStatesMap = null;
 
-  function periodKeyToRtnPrd(fy, periodKey) {
+  function periodKeyToRtnPrd(fy, periodKey, returnType = '') {
     const fyNum = parseInt(String(fy), 10);
     const p = String(periodKey || '').trim().toUpperCase();
+    const rtype = String(returnType || '').trim().toUpperCase();
+
+    if (rtype === 'CMP08') {
+      if (p === 'Q1' || p === '06' || p === '13') return `13${fyNum}`;
+      if (p === 'Q2' || p === '09' || p === '14') return `14${fyNum}`;
+      if (p === 'Q3' || p === '12' || p === '15') return `15${fyNum}`;
+      if (p === 'Q4' || p === '03' || p === '16') return `16${fyNum}`;
+    }
+
     let monthNum = 4;
     if (p === 'Q1') monthNum = 6;
     else if (p === 'Q2') monthNum = 9;

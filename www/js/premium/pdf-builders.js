@@ -2094,8 +2094,9 @@ Designation / Status: ${desig}`,
     }
     const watermarkText = '  FINAL ';
 
-    const CMP08_NEW_ROWS_PRD = '102026';
-    const enableOutEcomTaxHead = false; // _pdfOutEcoTaxHeadEnable = "N"
+    const CMP08_NEW_ROWS_PRD = String((global.GSTConfig && GSTConfig.getConstant('CMP08_NEW_ROWS_PRD', '102026')) || '102026');
+    const enableOutEcomTaxHead =
+      String((global.GSTConfig && GSTConfig.getConstant('_pdfOutEcoTaxHeadEnable', 'N')) || 'N').toUpperCase() === 'Y';
 
     let showNewRows = false;
     let fyDisplay = fd.fy || '';

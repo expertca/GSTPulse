@@ -99,7 +99,8 @@ public class GSTVaultPlugin extends Plugin {
     private static final String PREFS_NAME = "gstpulse_secure_vault";
     private static final String TRANSFORMATION = "AES/GCM/NoPadding";
     private static final String PREF_BACKUP_TREE_URI = "saf_backup_tree_uri";
-    private static final String DEFAULT_BACKUP_FILENAME = "gstpulse-auto-backup.json";
+    private static final String DEFAULT_BACKUP_FILENAME = "gstpulse-auto-backup.GSTPulse";
+    private static final String LEGACY_BACKUP_FILENAME = "gstpulse-auto-backup.json";
 
     private SecretKey getOrCreateSecretKey() throws Exception {
         KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
@@ -1049,6 +1050,9 @@ public class GSTVaultPlugin extends Plugin {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStoreBackupEntry entry = findMediaStoreBackup(context, DEFAULT_BACKUP_FILENAME);
+            if (entry == null) {
+                entry = findMediaStoreBackup(context, LEGACY_BACKUP_FILENAME);
+            }
             ret.put("hasBackup", entry != null);
             ret.put("lastModified", entry != null ? entry.lastModifiedMs : 0L);
             ret.put("sizeBytes", entry != null ? entry.sizeBytes : 0L);
@@ -1058,6 +1062,9 @@ public class GSTVaultPlugin extends Plugin {
 
         File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "GSTPulse");
         File f = new File(dir, DEFAULT_BACKUP_FILENAME);
+        if (!f.exists()) {
+            f = new File(dir, LEGACY_BACKUP_FILENAME);
+        }
         ret.put("hasBackup", f.exists());
         ret.put("lastModified", f.exists() ? f.lastModified() : 0L);
         ret.put("sizeBytes", f.exists() ? f.length() : 0L);
@@ -1099,7 +1106,7 @@ public class GSTVaultPlugin extends Plugin {
                 if (!wrote) {
                     ContentValues values = new ContentValues();
                     values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
-                    values.put(MediaStore.Downloads.MIME_TYPE, "application/json");
+                    values.put(MediaStore.Downloads.MIME_TYPE, fileName.toLowerCase(Locale.US).endsWith(".json") ? "application/json" : "application/octet-stream");
                     values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/GSTPulse");
                     Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                     if (uri == null) {
@@ -1149,6 +1156,9 @@ public class GSTVaultPlugin extends Plugin {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 MediaStoreBackupEntry existing = findMediaStoreBackup(context, fileName);
+                if (existing == null && DEFAULT_BACKUP_FILENAME.equals(fileName)) {
+                    existing = findMediaStoreBackup(context, LEGACY_BACKUP_FILENAME);
+                }
                 if (existing != null && existing.uri != null) {
                     try (InputStream in = context.getContentResolver().openInputStream(existing.uri)) {
                         if (in != null) {
@@ -1181,6 +1191,9 @@ public class GSTVaultPlugin extends Plugin {
 
             File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "GSTPulse");
             File f = new File(dir, fileName);
+            if (!f.exists() && DEFAULT_BACKUP_FILENAME.equals(fileName)) {
+                f = new File(dir, LEGACY_BACKUP_FILENAME);
+            }
             if (!f.exists()) {
                 JSObject ret = new JSObject();
                 ret.put("found", false);

@@ -74,7 +74,7 @@
     });
   }
 
-  // Runs authenticated portal APIs once logged in for this GSTIN
+  // Runs authenticated portal APIs in parallel waves once logged in for this GSTIN
   async function syncAuthenticatedClientData(taxpayer, fy, settings) {
     const gstin = taxpayer.gstin;
     const fyStr = String(fy);
@@ -87,10 +87,16 @@
       syncError: '',
     };
 
-    // 0. Authenticated Profile Detail -> pulls tradeNam, lgnm, rgdt, ctb, address & contacted
-    try {
-      const prof = await GSTApi.fetchAuthProfileDetail(settings);
-      if (prof && (!prof.gstin || prof.gstin === gstin)) {
+    // Wave 1: Profile + Return Status + Filing Snapshot in parallel
+    const [profRes, retRes, snapRes] = await Promise.allSettled([
+      GSTApi.fetchAuthProfileDetail(settings),
+      GSTApi.fetchAuthReturnStatus(gstin, fyStr, settings),
+      GSTApi.fetchFilingSnapshot(gstin, settings),
+    ]);
+
+    if (profRes.status === 'fulfilled' && profRes.value) {
+      const prof = profRes.value;
+      if (!prof.gstin || prof.gstin === gstin) {
         tpPatch.tradeName = prof.tradeName;
         tpPatch.legalName = prof.legalName;
         tpPatch.gstType = prof.gstType;
@@ -110,23 +116,14 @@
         if (prof.ekycVFlag) tpPatch.ekycVFlag = prof.ekycVFlag;
         if (prof.isFieldVisitConducted) tpPatch.isFieldVisitConducted = prof.isFieldVisitConducted;
       }
-    } catch (err) {
-      console.warn('Auth profile/detail skipped:', err.message);
     }
 
-    // 1. Authenticated returnstatus (FIL) -> pulls filing ARN & mof
-    try {
-      const authReturns = await GSTApi.fetchAuthReturnStatus(gstin, fyStr, settings);
-      if (authReturns.length > 0) {
-        await GSTDB.mergeReturnsForFY(gstin, fyStr, authReturns, { pruneMissingFiled: true });
-      }
-    } catch (err) {
-      console.warn('Auth returnstatus skipped:', err.message);
+    if (retRes.status === 'fulfilled' && Array.isArray(retRes.value) && retRes.value.length > 0) {
+      await GSTDB.mergeReturnsForFY(gstin, fyStr, retRes.value, { pruneMissingFiled: true });
     }
 
-    // 2. Filing Snapshot -> pulls To-be-Filed dueDate & currFilingPref
-    try {
-      const snap = await GSTApi.fetchFilingSnapshot(gstin, settings);
+    if (snapRes.status === 'fulfilled' && snapRes.value) {
+      const snap = snapRes.value;
       tpPatch.currFilingPref = snap.currFilingPref;
       tpPatch.currFilingPrd = snap.currFilingPrd;
       snapshotPatch.snapshot = {
@@ -136,53 +133,31 @@
       for (const [snapFy, rows] of Object.entries(snap.byFy)) {
         await GSTDB.mergeReturnsForFY(gstin, snapFy, rows, { pruneMissingFiled: false });
       }
-    } catch (err) {
-      console.warn('Auth filingsnapshot skipped:', err.message);
     }
 
-    // 3. Cash & ITC Ledger Balances (Free auto-fetch on portal login/sync)
-    try {
-      const ledger = await GSTApi.fetchItcCashLedger(settings);
-      if (ledger) snapshotPatch.ledger = ledger;
-    } catch (err) {
-      console.warn('Auth itcashldg skipped:', err.message);
-    }
-    if (global.GSTPremiumApi) {
-      try {
-        if (typeof GSTPremiumApi.fetchCashBalance === 'function') {
-          const cashBal = await GSTPremiumApi.fetchCashBalance(settings);
-          if (cashBal) snapshotPatch.cashBalance = cashBal;
-        }
-      } catch (err) {
-        console.warn('Auth cashbalance skipped:', err.message);
-      }
-      try {
-        if (typeof GSTPremiumApi.fetchCreditBalance === 'function') {
-          const itcBal = await GSTPremiumApi.fetchCreditBalance(settings);
-          if (itcBal) snapshotPatch.itcBalance = itcBal;
-        }
-      } catch (err) {
-        console.warn('Auth itcbalance skipped:', err.message);
-      }
-      try {
-        if (typeof GSTPremiumApi.fetchRcmClosingBalance === 'function') {
-          const rcmBal = await GSTPremiumApi.fetchRcmClosingBalance(settings);
-          if (rcmBal) snapshotPatch.rcmBalance = rcmBal;
-        }
-      } catch (err) {
-        console.warn('Auth rcmbalance skipped:', err.message);
-      }
-    }
+    // Wave 2: Ledger Balances (Cash, ITC, RCM) + Aggregate Turnover in parallel
+    const hasPrem = Boolean(global.GSTPremiumApi);
+    const [ldgRes, cashRes, itcRes, rcmRes, toRes] = await Promise.allSettled([
+      GSTApi.fetchItcCashLedger(settings),
+      hasPrem && typeof GSTPremiumApi.fetchCashBalance === 'function'
+        ? GSTPremiumApi.fetchCashBalance(settings)
+        : Promise.resolve(null),
+      hasPrem && typeof GSTPremiumApi.fetchCreditBalance === 'function'
+        ? GSTPremiumApi.fetchCreditBalance(settings)
+        : Promise.resolve(null),
+      hasPrem && typeof GSTPremiumApi.fetchRcmClosingBalance === 'function'
+        ? GSTPremiumApi.fetchRcmClosingBalance(settings)
+        : Promise.resolve(null),
+      GSTApi.fetchAggTurnover(fyStr, settings),
+    ]);
 
-    // 4. Aggregate Turnover
-    try {
-      const turnover = await GSTApi.fetchAggTurnover(fyStr, settings);
-      if (turnover) {
-        snapshotPatch.turnover = turnover;
-        snapshotPatch.turnoverFy = fyStr;
-      }
-    } catch (err) {
-      console.warn('Auth aggTurnOver skipped:', err.message);
+    if (ldgRes.status === 'fulfilled' && ldgRes.value) snapshotPatch.ledger = ldgRes.value;
+    if (cashRes.status === 'fulfilled' && cashRes.value) snapshotPatch.cashBalance = cashRes.value;
+    if (itcRes.status === 'fulfilled' && itcRes.value) snapshotPatch.itcBalance = itcRes.value;
+    if (rcmRes.status === 'fulfilled' && rcmRes.value) snapshotPatch.rcmBalance = rcmRes.value;
+    if (toRes.status === 'fulfilled' && toRes.value) {
+      snapshotPatch.turnover = toRes.value;
+      snapshotPatch.turnoverFy = fyStr;
     }
 
     await GSTDB.saveAuthSnapshot(gstin, snapshotPatch);

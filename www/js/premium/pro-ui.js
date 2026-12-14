@@ -160,7 +160,7 @@
       return { bundle: null, needsLogin: true };
     }
 
-    const rtnPrd = GSTPremiumApi.periodKeyToRtnPrd(fy, retRow.periodKey);
+    const rtnPrd = GSTPremiumApi.periodKeyToRtnPrd(fy, retRow.periodKey, rtype);
     const settings = getSettings();
     let bundle;
     if (rtype === 'GSTR1') {
@@ -182,7 +182,7 @@
 
   async function renderReturnBundleToPdf(tp, retRow, fy, uPref, bundle) {
     const rtype = String(retRow.returnType || '').toUpperCase();
-    const rtnPrd = bundle.rtnPrd || GSTPremiumApi.periodKeyToRtnPrd(fy, retRow.periodKey);
+    const rtnPrd = bundle.rtnPrd || GSTPremiumApi.periodKeyToRtnPrd(fy, retRow.periodKey, rtype);
     if (rtype === 'GSTR1') {
       const docDef = GSTPremiumPdf.buildGstr1PdfDocDef(bundle);
       const base64 = await GSTPremiumPdf.renderDocDefToBase64(docDef);

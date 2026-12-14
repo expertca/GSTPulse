@@ -971,16 +971,6 @@
             <label for="al-pass">GST Portal Password *</label>
             <input type="password" class="input" id="al-pass" placeholder="Saved encrypted in Android Keystore" autocomplete="new-password" />
           </div>
-          <div class="btn-grid">
-            <div class="field">
-              <label for="al-alias">Nickname / Alias</label>
-              <input type="text" class="input" id="al-alias" value="${GSTUI.esc(prefillName)}" placeholder="Optional label" />
-            </div>
-            <div class="field">
-              <label for="al-gstin">GSTIN (Auto-detected)</label>
-              <input type="text" class="input mono" id="al-gstin" maxlength="15" value="${GSTUI.esc(prefillGstin)}" placeholder="Optional" style="text-transform:uppercase" />
-            </div>
-          </div>
           <div class="field">
             <label>Login Captcha *</label>
             <div class="captcha-row">
@@ -990,7 +980,7 @@
             <input type="text" class="input mono" id="al-captcha" maxlength="8" inputmode="numeric" placeholder="Enter 6-digit captcha" />
           </div>
           <div id="al-status-msg" style="font-size:12.5px; margin-bottom:8px"></div>
-          <button type="button" class="btn btn-primary btn-full" id="btn-save-login-add">Login, Save &amp; Sync Client</button>
+          <button type="button" class="btn btn-primary btn-full" id="btn-save-login-add">Login &amp; Add Client</button>
         </div>
 
         <div id="pane-live" class="hidden">
@@ -1095,8 +1085,6 @@
     document.getElementById('btn-save-login-add').onclick = async () => {
       const username = document.getElementById('al-user').value.trim();
       const password = document.getElementById('al-pass').value;
-      const alias = document.getElementById('al-alias').value.trim();
-      const manualGstin = document.getElementById('al-gstin').value.trim().toUpperCase();
       const cap = document.getElementById('al-captcha').value.trim();
       const msgEl = document.getElementById('al-status-msg');
 
@@ -1106,10 +1094,6 @@
       }
       if (!password) {
         GSTUI.toast('Enter GST portal password.', 'warning');
-        return;
-      }
-      if (manualGstin && !GSTConfig.GSTIN_REGEX.test(manualGstin)) {
-        GSTUI.toast('Entered GSTIN format is invalid.', 'warning');
         return;
       }
       if (!cap) {
@@ -1147,48 +1131,32 @@
         }
 
         const prof = authRes.ustatus || {};
-        const detectedGstin = String(prof.gstin || manualGstin || '').trim().toUpperCase();
+        const detectedGstin = String(prof.gstin || prefillGstin || '').trim().toUpperCase();
         if (!GSTConfig.GSTIN_REGEX.test(detectedGstin)) {
-          msgEl.innerHTML = '<span style="color:var(--rose); font-weight:700">Logged in, but GSTIN could not be detected. Enter GSTIN above and retry.</span>';
+          msgEl.innerHTML = '<span style="color:var(--rose); font-weight:700">Logged in, but GSTIN could not be detected from portal session.</span>';
           return;
         }
 
         await GSTVault.cacheSessionToken(detectedGstin);
-
-        // Fetch full authenticated profile (/services/auth/profile/detail) so tradeNam, lgnm, rgdt & contacted are exact
-        let detailProf = null;
-        try {
-          detailProf = await GSTApi.fetchAuthProfileDetail(AppState.settings);
-        } catch {
-          // Fallback to ustatus fields if detail endpoint temporarily fails
-        }
+        await GSTVault.savePassword(detectedGstin, password);
 
         const uTypeRaw = String(prof.utype || prof.regType || '').toUpperCase();
-        const fallbackType =
+        const initialType =
           uTypeRaw === 'TD' || uTypeRaw.includes('TDS')
             ? 'TDS'
             : uTypeRaw.includes('COMP')
             ? 'COMPOSITION'
             : 'REGULAR';
+        const initialTrade = String(prof.bname || prof.tradeNam || prof.lgnm || detectedGstin).trim();
+        const initialLegal = String(prof.lgnm || prof.bname || prof.tradeNam || '').trim();
 
-        const fallbackName = String(prof.bname || alias || detectedGstin).trim();
-
-        await GSTVault.savePassword(detectedGstin, password);
         const saved = await GSTDB.upsertTaxpayer({
           gstin: detectedGstin,
-          tradeName: (detailProf && detailProf.tradeName) || fallbackName,
-          legalName: (detailProf && detailProf.legalName) || fallbackName,
-          alias,
-          gstType: (detailProf && detailProf.gstType) || fallbackType,
-          status: (detailProf && detailProf.status) || 'Active',
-          activeFrom: (detailProf && detailProf.activeFrom) || '',
-          cancelledOn: (detailProf && detailProf.cancelledOn) || '',
-          einvoice: detailProf ? detailProf.einvoice : String(prof.einvStatus || '').toUpperCase() === 'Y',
-          constitution: (detailProf && detailProf.constitution) || '',
-          address: (detailProf && detailProf.address) || '',
-          contacted: (detailProf && detailProf.contacted) || null,
-          stj: (detailProf && detailProf.stj) || '',
-          ctj: (detailProf && detailProf.ctj) || '',
+          tradeName: initialTrade,
+          legalName: initialLegal,
+          alias: String(prefillName || '').trim(),
+          gstType: initialType,
+          status: 'Active',
           portalUsername: username,
           credStatus: 'SAVED',
         });
@@ -1196,30 +1164,48 @@
         AppState.activeSession = Object.assign({ gstin: detectedGstin, bname: saved.tradeName }, prof);
         startSessionKeepAlive();
 
-        msgEl.innerHTML = '<span style="color:var(--emerald); font-weight:700">Connected! Syncing profile, snapshot, return ARNs &amp; ledger...</span>';
-
-        // Fetch public filing preference + authenticated snapshot/returns/ledger/turnover
-        try {
-          if (gstType === 'REGULAR') {
-            const prefRes = await GSTApi.fetchFilingPreference(detectedGstin, AppState.fy, AppState.settings);
-            if (prefRes.prefs && Object.keys(prefRes.prefs).length > 0) {
-              await GSTDB.saveFilingPref(detectedGstin, AppState.fy, prefRes.prefs);
-            }
-          }
-        } catch {
-          // non-blocking
-        }
-
-        await GSTSync.syncAuthenticatedClientData(saved, AppState.fy, AppState.settings);
+        // Close sheet immediately and run full profile, returns, ledger & turnover sync in background
         GSTUI.closeSheet();
         await loadData();
         render();
-        GSTUI.toast(`Added & synced ${saved.alias || saved.tradeName}.`, 'success');
+        GSTUI.toast(`Added ${saved.tradeName} — syncing portal data in background...`, 'success');
+
+        (async () => {
+          try {
+            const [fysRes, prefRes] = await Promise.allSettled([
+              GSTApi.fetchDropdownFY(detectedGstin, AppState.settings),
+              initialType !== 'TDS'
+                ? GSTApi.fetchFilingPreference(detectedGstin, AppState.fy, AppState.settings)
+                : Promise.resolve(null),
+            ]);
+            if (fysRes.status === 'fulfilled' && Array.isArray(fysRes.value) && fysRes.value.length > 0) {
+              await GSTDB.upsertTaxpayer({ gstin: detectedGstin, availableFys: fysRes.value });
+            }
+            if (prefRes.status === 'fulfilled' && prefRes.value) {
+              if (prefRes.value.isComposition) {
+                await GSTDB.saveFilingPref(detectedGstin, AppState.fy, { Q1: 'C', Q2: 'C', Q3: 'C', Q4: 'C' });
+              } else if (prefRes.value.prefs && Object.keys(prefRes.value.prefs).length > 0) {
+                await GSTDB.saveFilingPref(detectedGstin, AppState.fy, prefRes.value.prefs);
+              }
+            }
+            await GSTSync.syncAuthenticatedClientData(saved, AppState.fy, AppState.settings);
+            await loadData();
+            if (AppState.tab === 'client' && AppState.clientDetail && AppState.clientDetail.gstin === detectedGstin) {
+              await updateClientDetailFyInPlace(detectedGstin, AppState.clientDetail.fy || AppState.fy);
+            } else {
+              render();
+            }
+          } catch (bgErr) {
+            console.warn('Background add-client sync:', bgErr);
+          }
+        })();
       } catch (err) {
         msgEl.innerHTML = `<span style="color:var(--rose); font-weight:700">${GSTUI.esc(err.message || 'Login failed.')}</span>`;
       } finally {
-        btn.disabled = false;
-        btn.textContent = 'Login, Save & Sync Client';
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Login & Add Client';
+        }
       }
     };
 
@@ -1405,12 +1391,21 @@
     // 1. Check live or cached AuthToken via /services/api/ustatus first (no biometric/captcha needed if still valid)
     const sessionCheck = await ensureValidPortalSession(tp.gstin);
     if (sessionCheck.valid) {
-      render();
-      GSTUI.toast(`Session active — syncing FY ${targetFy}-${String(Number(targetFy) + 1).slice(-2)}...`, 'success');
-      await GSTSync.syncAuthenticatedClientData(tp, targetFy, AppState.settings);
-      await loadData();
-      render();
       openClientDetailSheet(tp.gstin, returnTab, targetFy);
+      GSTUI.toast(`Session active — syncing FY ${targetFy}-${String(Number(targetFy) + 1).slice(-2)}...`, 'success', 1800);
+      (async () => {
+        try {
+          await GSTSync.syncAuthenticatedClientData(tp, targetFy, AppState.settings);
+          await loadData();
+          if (AppState.tab === 'client' && AppState.clientDetail && AppState.clientDetail.gstin === tp.gstin) {
+            await updateClientDetailFyInPlace(tp.gstin, AppState.clientDetail.fy || targetFy);
+          } else {
+            render();
+          }
+        } catch (bgErr) {
+          console.warn('Background session sync:', bgErr);
+        }
+      })();
       return;
     }
 
@@ -1496,13 +1491,27 @@
             Llogin: new Date().toLocaleString('en-IN'),
           };
           startSessionKeepAlive();
-          msgEl.innerHTML = '<span style="color:var(--emerald); font-weight:700">Authenticated! Fetching snapshot, return ARNs, ledger &amp; turnover...</span>';
-          await GSTSync.syncAuthenticatedClientData(tp, targetFy, AppState.settings);
-          await loadData();
-          render();
           GSTUI.closeSheet();
-          GSTUI.toast('Logged in & synced portal data.', 'success');
+          renderFloatingControls();
           openClientDetailSheet(tp.gstin, returnTab, targetFy);
+          GSTUI.toast('Logged in — syncing portal data in background...', 'success', 2000);
+
+          (async () => {
+            try {
+              await GSTSync.syncAuthenticatedClientData(tp, targetFy, AppState.settings);
+              await loadData();
+              if (AppState.tab === 'client' && AppState.clientDetail && AppState.clientDetail.gstin === tp.gstin) {
+                await updateClientDetailFyInPlace(tp.gstin, AppState.clientDetail.fy || targetFy);
+                renderFloatingControls();
+              } else if (AppState.tab === 'ledger_view' && AppState.ledgerView && AppState.ledgerView.gstin === tp.gstin) {
+                renderFloatingControls();
+              } else {
+                render();
+              }
+            } catch (bgErr) {
+              console.warn('Background portal sync:', bgErr);
+            }
+          })();
           return;
         }
 
@@ -1578,7 +1587,8 @@
     const map = new Map(baseOpts.map((o) => [o.value, o]));
     if (tp && Array.isArray(tp.availableFys)) {
       for (const item of tp.availableFys) {
-        const val = String(item.value || '').trim();
+        const rawVal = item && typeof item === 'object' ? item.value : item;
+        const val = String(rawVal || '').trim();
         if (/^\d{4}$/.test(val) && !map.has(val)) {
           const y = Number(val);
           map.set(val, { value: val, label: `${y}-${String(y + 1).slice(-2)}`, full: `${y}-${y + 1}` });
@@ -1860,22 +1870,57 @@
   }
 
   function openDedicatedReturnWorkspace(tp, retRow, fy, uPref) {
-    if (!GSTPremiumUI.isFyPdfEligible(fy)) {
-      GSTUI.toast('Detailed Return Workspace is available from FY 2025-26 onward.', 'info');
-      return;
-    }
-    GSTPremiumLicense.ensureProForFy(fy, () => {
-      const main = document.getElementById('main-view');
-      AppState.returnView = {
-        gstin: tp.gstin,
-        retRow,
-        fy: String(fy),
-        uPref: uPref || 'M',
+    const fyLabel = `${fy}-${String(Number(fy) + 1).slice(-2)}`;
+    const rtype = String(retRow.returnType || '').toUpperCase();
+    const isFiled = String(retRow.status || '').toLowerCase() === 'filed';
+    const isSupported = global.GSTPremiumUI ? GSTPremiumUI.isSupportedPdfReturn(rtype, fy) : false;
+
+    GSTUI.openSheet(
+      `${rtype} · ${retRow.taxp || retRow.periodKey} (FY ${fyLabel})`,
+      `
+        <div class="detail-kv">
+          <div class="kv-card">
+            <div class="kv-label">Status</div>
+            <div class="kv-value" style="color:${isFiled ? 'var(--emerald)' : 'var(--amber)'}">${GSTUI.esc(retRow.status || 'Pending')}</div>
+          </div>
+          <div class="kv-card">
+            <div class="kv-label">${isFiled ? 'Filed Date' : 'Due Date'}</div>
+            <div class="kv-value tabular">${GSTUI.esc(isFiled ? (retRow.dof || '—') : (retRow.dueDate ? GSTEngine.formatShortDate(retRow.dueDate) : '—'))}</div>
+          </div>
+          <div class="kv-card">
+            <div class="kv-label">ARN</div>
+            <div class="kv-value mono" style="font-size:11.5px">${GSTUI.esc(retRow.arn || '—')}</div>
+          </div>
+          <div class="kv-card">
+            <div class="kv-label">Filing Mode</div>
+            <div class="kv-value">${GSTUI.esc(retRow.mof || '—')}</div>
+          </div>
+        </div>
+        ${
+          isFiled && isSupported
+            ? `<div class="btn-grid" style="margin-top:8px">
+                <button type="button" class="btn btn-primary" id="rs-open-pdf">${GSTUI.ICONS.download} Open PDF</button>
+                <button type="button" class="btn" id="rs-share-pdf">${GSTUI.ICONS.upload} Share PDF</button>
+              </div>`
+            : ''
+        }
+      `
+    );
+
+    const openPdfBtn = document.getElementById('rs-open-pdf');
+    if (openPdfBtn) {
+      openPdfBtn.onclick = () => {
+        GSTUI.closeSheet();
+        GSTPremiumUI.handleSingleReturnPdfAction(tp, retRow, fy, uPref, false, ensureClientSessionInteractive);
       };
-      AppState.tab = 'return_view';
-      render('right');
-      if (main) main.scrollTop = 0;
-    });
+    }
+    const sharePdfBtn = document.getElementById('rs-share-pdf');
+    if (sharePdfBtn) {
+      sharePdfBtn.onclick = () => {
+        GSTUI.closeSheet();
+        GSTPremiumUI.handleSingleReturnPdfAction(tp, retRow, fy, uPref, true, ensureClientSessionInteractive);
+      };
+    }
   }
 
   function closeReturnWorkspace() {
@@ -2120,17 +2165,16 @@
     }
 
     document.getElementById('lv-fy-btn').onclick = () => {
-      const baseFys = Array.isArray(tp.availableFys) && tp.availableFys.length > 0 ? tp.availableFys : GSTConfig.getFYOptions(6);
-      const validFys = isRcm ? baseFys.filter((f) => Number(f) >= 2024) : baseFys;
+      const baseOpts = getClientFyOptions(tp);
+      const validOpts = isRcm ? baseOpts.filter((o) => Number(o.value) >= 2024) : baseOpts;
       GSTUI.openSheet(
         'Select Financial Year',
         `
           <div class="option-list">
-            ${validFys
-              .map((f) => {
-                const lbl = `FY ${f}-${String(Number(f) + 1).slice(-2)}`;
-                const sel = String(f) === selectedFy;
-                return `<button type="button" class="option-row ${sel ? 'active' : ''}" data-lv-fy="${f}"><span>${lbl}</span><span>${sel ? '✓' : ''}</span></button>`;
+            ${validOpts
+              .map((o) => {
+                const sel = String(o.value) === selectedFy;
+                return `<button type="button" class="option-row ${sel ? 'active' : ''}" data-lv-fy="${GSTUI.esc(o.value)}"><span>FY ${GSTUI.esc(o.full)}</span><span>${sel ? '✓' : ''}</span></button>`;
               })
               .join('')}
           </div>
@@ -3293,11 +3337,14 @@
           <label for="in-arn-label">Client / Reference Name (Optional)</label>
           <input type="text" class="input" id="in-arn-label" placeholder="e.g. Demo Traders New Registration" />
         </div>
-        <button type="button" class="btn btn-primary btn-full" id="btn-save-arn">Save &amp; Track ARN</button>
+        <div id="add-arn-msg" style="font-size:12px; margin-bottom:8px"></div>
+        <button type="button" class="btn btn-primary btn-full" id="btn-save-arn">Verify &amp; Track ARN</button>
       `
     );
 
     document.getElementById('btn-save-arn').onclick = async () => {
+      const btn = document.getElementById('btn-save-arn');
+      const msgEl = document.getElementById('add-arn-msg');
       try {
         const arn = document.getElementById('in-arn').value.trim().toUpperCase();
         const label = document.getElementById('in-arn-label').value.trim();
@@ -3305,14 +3352,31 @@
           GSTUI.toast('Enter a valid 15-character ARN (e.g. AA290000000000Z).', 'warning');
           return;
         }
-        const saved = await GSTDB.upsertArn({ arn, label });
+
+        btn.disabled = true;
+        btn.textContent = 'Verifying ARN...';
+        if (msgEl) msgEl.innerHTML = '<span style="color:var(--text-muted)">Checking ARN status on GST Portal...</span>';
+
+        const fresh = await GSTApi.fetchArnStatus(arn, AppState.settings);
+        await GSTDB.upsertArn(Object.assign({}, fresh, { label, invalidArn: false }));
         GSTUI.closeSheet();
         await loadData();
         render();
-        GSTUI.toast(`Tracking ${arn}...`, 'info');
-        runArnBatchSync([saved], { ignoreTerminal: false });
+        GSTUI.toast(`Added ${arn} (${fresh.status}).`, 'success');
       } catch (err) {
-        GSTUI.toast(err.message || 'Failed to save ARN.', 'error');
+        const isInvalid = err.code === 'SWEB_10001' || String(err.message || '').includes('SWEB_10001');
+        const errText = isInvalid
+          ? 'Invalid ARN or no record found on GST Portal (SWEB_10001).'
+          : (err.message || 'Could not verify ARN.');
+        if (msgEl) {
+          msgEl.innerHTML = `<span style="color:var(--rose); font-weight:700">${GSTUI.esc(errText)}</span>`;
+        }
+        GSTUI.toast(errText, 'error', 3500);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Verify & Track ARN';
+        }
       }
     };
   }
@@ -3427,10 +3491,13 @@
         };
       }
     }
-    document.getElementById('arn-sync-btn').onclick = () => {
-      GSTUI.closeSheet();
-      runArnBatchSync([rec], { ignoreTerminal: false });
-    };
+    const arnSyncBtn = document.getElementById('arn-sync-btn');
+    if (arnSyncBtn) {
+      arnSyncBtn.onclick = () => {
+        GSTUI.closeSheet();
+        runArnBatchSync([rec], { ignoreTerminal: false });
+      };
+    }
     document.getElementById('arn-del-btn').onclick = async () => {
       const ok = await GSTUI.confirmDialog({
         title: 'Delete ARN?',
@@ -3657,7 +3724,8 @@
       }
 
       const dump = await GSTDB.exportAllData();
-      const res = await GSTVault.writePhoneBackup(JSON.stringify(dump), 'gstpulse-auto-backup.json');
+      const compressedPayload = await GSTDB.encodeCompressedBackup(dump);
+      const res = await GSTVault.writePhoneBackup(compressedPayload, 'gstpulse-auto-backup.GSTPulse');
       const now = Number((res && res.savedAt) || Date.now());
       const folderName = (res && res.folderName) || 'Download/GSTPulse';
 
@@ -3822,11 +3890,11 @@
       if (res && res.cancelled) return;
 
       if (!res || !res.found || !res.json) {
-        GSTUI.toast('No gstpulse-auto-backup.json found in Download/GSTPulse.', 'warning', 3500);
+        GSTUI.toast('No gstpulse-auto-backup.GSTPulse found in Download/GSTPulse.', 'warning', 3500);
         return;
       }
 
-      const parsed = JSON.parse(res.json);
+      const parsed = await GSTDB.decodeBackupPayload(res.json);
       openRestorePreviewSheet(parsed, 'Phone Backup (Download/GSTPulse)', Number(res.lastModified || 0));
     } catch (err) {
       GSTUI.toast(err.message || 'Could not read phone backup.', 'error', 3500);
@@ -3889,10 +3957,10 @@
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text);
-      openRestorePreviewSheet(parsed, file.name || 'Backup JSON File', file.lastModified || 0);
+      const parsed = await GSTDB.decodeBackupPayload(text);
+      openRestorePreviewSheet(parsed, file.name || 'GSTPulse Backup File', file.lastModified || 0);
     } catch (err) {
-      GSTUI.toast(err.message || 'Invalid JSON backup.', 'error');
+      GSTUI.toast(err.message || 'Invalid GSTPulse backup file.', 'error');
     } finally {
       e.target.value = '';
     }
@@ -4317,12 +4385,30 @@
     } else if (action === 'export-backup') {
       await pruneStaleKeystoreCredentials();
       const dump = await GSTDB.exportAllData();
+      const compressedPayload = await GSTDB.encodeCompressedBackup(dump);
       const stamp = new Date().toISOString().slice(0, 10);
-      await GSTHttp.exportFile(`gstpulse-backup-${stamp}.json`, JSON.stringify(dump, null, 2), 'application/json');
+      await GSTHttp.exportFile(`GSTPulse-Backup-${stamp}.GSTPulse`, compressedPayload, 'application/octet-stream');
       const pwdNote = dump.vaultEncryptedCount ? ` (${dump.vaultEncryptedCount} encrypted passwords included)` : '';
-      GSTUI.toast(`Backup JSON exported${pwdNote}.`, 'success');
+      GSTUI.toast(`Compressed .GSTPulse backup exported${pwdNote}.`, 'success');
     } else if (action === 'trigger-import') {
       document.getElementById('import-json-input').click();
+    } else if (action === 'clear-payload-cache') {
+      const stats = await GSTDB.getPayloadCacheStats();
+      const totalItems = stats.payloadCount + stats.statementCount + stats.challanCount;
+      if (totalItems === 0) {
+        GSTUI.toast('Offline payload cache is already empty.', 'info');
+        return;
+      }
+      const sizeKb = Math.max(1, Math.round(stats.approxBytes / 1024));
+      const ok = await GSTUI.confirmDialog({
+        title: 'Clear Cached Payloads?',
+        message: `Remove ${stats.payloadCount} cached return PDFs, ${stats.statementCount} ledger statements, and ${stats.challanCount} challans (~${sizeKb} KB)? Your clients, filing statuses, and ARNs will remain intact.`,
+        confirmText: 'Clear Cache',
+        danger: true,
+      });
+      if (!ok) return;
+      await GSTDB.clearPayloadCaches();
+      GSTUI.toast('Offline payload cache cleared.', 'success');
     } else if (action === 'seed-demo') {
       await GSTDB.seedDemoData();
       await loadData();

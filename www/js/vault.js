@@ -241,7 +241,7 @@
     }
   }
 
-  async function writePhoneBackup(jsonStr, fileName = 'gstpulse-auto-backup.json') {
+  async function writePhoneBackup(jsonStr, fileName = 'gstpulse-auto-backup.GSTPulse') {
     const plugin = getVaultPlugin();
     if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.writePhoneBackup === 'function') {
       return plugin.writePhoneBackup({ json: String(jsonStr), fileName });
@@ -250,7 +250,7 @@
     return { saved: true, folderName: FIXED_BACKUP_FOLDER, savedAt: Date.now() };
   }
 
-  async function readPhoneBackup(fileName = 'gstpulse-auto-backup.json') {
+  async function readPhoneBackup(fileName = 'gstpulse-auto-backup.GSTPulse') {
     const plugin = getVaultPlugin();
     if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.readPhoneBackup === 'function') {
       return plugin.readPhoneBackup({ fileName });
