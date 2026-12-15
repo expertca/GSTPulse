@@ -467,6 +467,130 @@
     `;
   }
 
+  function renderClientsView(ctx) {
+    const {
+      taxpayers = [],
+      clientsFilter = 'ALL',
+      clientsSearch = '',
+      activeSession = null,
+    } = ctx || {};
+
+    const regTypeLabel = (t) => {
+      if (t === 'COMPOSITION') return 'Composition';
+      if (t === 'TDS') return 'TDS';
+      return 'Regular';
+    };
+
+    const regBadgeClass = (t) => {
+      if (t === 'COMPOSITION') return 'type-comp';
+      if (t === 'TDS') return 'type-tds';
+      return 'type-regular';
+    };
+
+    const activeSessGstin = activeSession ? String(activeSession.gstin || '').toUpperCase() : '';
+
+    const filtered = taxpayers.filter((tp) => {
+      const gType = tp.gstType || 'REGULAR';
+      const isCancelled = String(tp.status || '').toLowerCase() === 'cancelled' || Boolean(tp.cancelledOn);
+      if (clientsFilter === 'REGULAR' && gType !== 'REGULAR') return false;
+      if (clientsFilter === 'COMPOSITION' && gType !== 'COMPOSITION') return false;
+      if (clientsFilter === 'TDS' && gType !== 'TDS') return false;
+      if (clientsFilter === 'ACTIVE' && isCancelled) return false;
+
+      if (clientsSearch) {
+        const q = clientsSearch.toLowerCase();
+        const cName = (tp.contacted && tp.contacted.name) || '';
+        const hay = `${tp.gstin} ${tp.tradeName || ''} ${tp.legalName || ''} ${tp.alias || ''} ${cName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const cardsHtml =
+      filtered.length === 0
+        ? `<div class="empty-state">
+            <h3>${taxpayers.length === 0 ? 'No Clients Added Yet' : 'No Matching Clients'}</h3>
+            <p>${taxpayers.length === 0 ? 'Tap + Add GSTIN below to add your first GST client.' : 'Try changing your search query or filter chip.'}</p>
+          </div>`
+        : filtered
+            .map((tp) => {
+              const displayName = tp.alias || tp.tradeName || tp.gstin;
+              const subName =
+                tp.alias && tp.tradeName && tp.alias !== tp.tradeName
+                  ? tp.tradeName
+                  : tp.legalName && tp.legalName !== displayName
+                  ? tp.legalName
+                  : '';
+              const isCancelled = String(tp.status || '').toLowerCase() === 'cancelled' || Boolean(tp.cancelledOn);
+              const isLive = Boolean(activeSessGstin && activeSessGstin === String(tp.gstin || '').toUpperCase());
+              const regDateStr = tp.activeFrom ? GSTEngine.formatShortDate(tp.activeFrom) : 'Not set';
+
+              return `
+                <article class="card" data-action="open-client" data-gstin="${esc(tp.gstin)}" style="cursor:pointer">
+                  <div class="card-top" style="margin-bottom:6px">
+                    <div class="card-left">
+                      <div class="card-title-wrap">
+                        <div class="card-title">${esc(displayName)}</div>
+                        ${subName ? `<div class="card-sub">${esc(subName)}</div>` : ''}
+                      </div>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:5px; flex-shrink:0">
+                      ${
+                        isLive
+                          ? `<span class="session-active-pill" style="padding:2px 7px; font-size:9.5px"><span class="mode-dot live"></span>Live</span>`
+                          : ''
+                      }
+                      <span class="type-badge ${regBadgeClass(tp.gstType)}">${esc(regTypeLabel(tp.gstType))}</span>
+                    </div>
+                  </div>
+
+                  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap">
+                    <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${esc(tp.gstin)}">
+                      ${esc(tp.gstin)} ${ICONS.copy}
+                    </button>
+                    <div style="display:flex; align-items:center; gap:8px; font-size:11px; color:var(--text-secondary)" class="tabular">
+                      <span>Regd: <strong style="color:var(--text)">${esc(regDateStr)}</strong></span>
+                      <span style="font-weight:700; color:${isCancelled ? 'var(--rose)' : 'var(--emerald)'}">${isCancelled ? 'Cancelled' : 'Active'}</span>
+                    </div>
+                  </div>
+                </article>
+              `;
+            })
+            .join('');
+
+    return `
+      <div class="period-bar">
+        <div class="tracker-search-row">
+          <div class="search-box">
+            ${ICONS.search}
+            <input type="search" class="search-input" id="clients-search" placeholder="Search client, legal name or GSTIN..." value="${esc(clientsSearch)}" />
+            ${clientsSearch ? `<button type="button" class="search-clear" data-action="clear-clients-search" aria-label="Clear">${ICONS.close}</button>` : ''}
+          </div>
+          <span class="type-badge type-regular tabular" style="height:34px; padding:0 10px; font-size:11px">${filtered.length}/${taxpayers.length}</span>
+        </div>
+
+        <div class="chip-row">
+          ${[
+            ['ALL', 'All'],
+            ['REGULAR', 'Reg'],
+            ['COMPOSITION', 'Cmp'],
+            ['TDS', 'TDS'],
+            ['ACTIVE', 'Active'],
+          ]
+            .map(
+              ([val, lbl]) =>
+                `<button type="button" class="chip ${clientsFilter === val ? 'active' : ''}" data-action="set-clients-filter" data-val="${val}">${lbl}</button>`
+            )
+            .join('')}
+        </div>
+      </div>
+
+      <div class="view-container">
+        <div class="card-list">${cardsHtml}</div>
+      </div>
+    `;
+  }
+
   function renderArnView(ctx) {
     const { arns, taxpayers, arnFilter, arnSearch, selectMode, selectedArns } = ctx;
     const trackedGstins = new Set((taxpayers || []).map((t) => String(t.gstin || '').toUpperCase()));

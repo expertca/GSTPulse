@@ -418,7 +418,7 @@
 
   function switchTab(nextTab) {
     if (!nextTab) return;
-    if (nextTab === AppState.tab && AppState.tab !== 'client') return;
+    if (nextTab === AppState.tab && AppState.tab !== 'client' && AppState.tab !== 'ledger_view') return;
 
     const currentLogical =
       AppState.tab === 'client'
@@ -2674,6 +2674,8 @@
     const isAlreadyClient = AppState.tab === 'client' && AppState.clientDetail;
     const prevTab = isAlreadyClient
       ? AppState.clientDetail.prevTab || 'tracker'
+      : AppState.tab === 'ledger_view'
+      ? ((AppState.clientDetail && AppState.clientDetail.prevTab) || 'tracker')
       : AppState.tab === 'return_view'
       ? 'tracker'
       : AppState.tab || 'tracker';
