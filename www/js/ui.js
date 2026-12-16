@@ -950,9 +950,9 @@
             <span style="display:flex; align-items:center; gap:7px">
               ${ICONS.trash}
               <span>
-                <strong>Clear Cached Return &amp; Ledger Payloads</strong>
+                <strong>Clear Cached Portal Data</strong>
                 <span style="display:block; font-size:11px; color:var(--text-muted); font-weight:500">
-                  Frees offline JSON cache without deleting clients or return statuses
+                  Selectively clear PDFs, ledgers, challans, balances, statuses &amp; sessions
                 </span>
               </span>
             </span>

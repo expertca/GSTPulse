@@ -76,8 +76,22 @@
 
   // Runs authenticated portal APIs in parallel waves once logged in for this GSTIN
   async function syncAuthenticatedClientData(taxpayer, fy, settings) {
-    const gstin = taxpayer.gstin;
+    const gstin = String(taxpayer.gstin || '').trim().toUpperCase();
     const fyStr = String(fy);
+
+    // Guard: verify active portal session actually belongs to this GSTIN before pulling session-scoped endpoints
+    const uStatus = await GSTApi.checkUserStatus(settings);
+    const liveGstin = uStatus && uStatus.loggedIn && uStatus.profile
+      ? String(uStatus.profile.gstin || '').trim().toUpperCase()
+      : '';
+    if (!liveGstin || liveGstin !== gstin) {
+      throw new Error(
+        liveGstin
+          ? `Active portal session belongs to ${liveGstin}, not ${gstin}. Sync aborted to prevent cross-client data mix-up.`
+          : `No active portal session for ${gstin}. Please log in first.`
+      );
+    }
+
     const snapshotPatch = {};
     const tpPatch = {
       gstin,
@@ -94,32 +108,44 @@
       GSTApi.fetchFilingSnapshot(gstin, settings),
     ]);
 
+    let resolvedGstType = taxpayer.gstType || 'REGULAR';
     if (profRes.status === 'fulfilled' && profRes.value) {
       const prof = profRes.value;
-      if (!prof.gstin || prof.gstin === gstin) {
-        tpPatch.tradeName = prof.tradeName;
-        tpPatch.legalName = prof.legalName;
-        tpPatch.gstType = prof.gstType;
-        tpPatch.status = prof.status;
-        if (prof.activeFrom) tpPatch.activeFrom = prof.activeFrom;
-        tpPatch.cancelledOn = prof.cancelledOn;
-        tpPatch.einvoice = prof.einvoice;
-        if (prof.constitution) tpPatch.constitution = prof.constitution;
-        if (prof.address) tpPatch.address = prof.address;
-        if (prof.contacted) tpPatch.contacted = prof.contacted;
-        if (prof.stj) tpPatch.stj = prof.stj;
-        if (prof.ctj) tpPatch.ctj = prof.ctj;
-        if (Array.isArray(prof.nba)) tpPatch.nba = prof.nba;
-        if (prof.ntcrbs) tpPatch.ntcrbs = prof.ntcrbs;
-        if (Array.isArray(prof.mbr)) tpPatch.mbr = prof.mbr;
-        if (prof.adhrVFlag) tpPatch.adhrVFlag = prof.adhrVFlag;
-        if (prof.ekycVFlag) tpPatch.ekycVFlag = prof.ekycVFlag;
-        if (prof.isFieldVisitConducted) tpPatch.isFieldVisitConducted = prof.isFieldVisitConducted;
+      if (prof.gstin && prof.gstin !== gstin) {
+        throw new Error(`Portal profile GSTIN mismatch (${prof.gstin} vs ${gstin}). Sync aborted.`);
       }
+      tpPatch.tradeName = prof.tradeName;
+      tpPatch.legalName = prof.legalName;
+      tpPatch.gstType = prof.gstType;
+      resolvedGstType = prof.gstType || resolvedGstType;
+      tpPatch.status = prof.status;
+      if (prof.activeFrom) tpPatch.activeFrom = prof.activeFrom;
+      tpPatch.cancelledOn = prof.cancelledOn;
+      tpPatch.einvoice = prof.einvoice;
+      if (prof.constitution) tpPatch.constitution = prof.constitution;
+      if (prof.address) tpPatch.address = prof.address;
+      if (prof.contacted) tpPatch.contacted = prof.contacted;
+      if (prof.stj) tpPatch.stj = prof.stj;
+      if (prof.ctj) tpPatch.ctj = prof.ctj;
+      if (Array.isArray(prof.nba)) tpPatch.nba = prof.nba;
+      if (prof.ntcrbs) tpPatch.ntcrbs = prof.ntcrbs;
+      if (Array.isArray(prof.mbr)) tpPatch.mbr = prof.mbr;
+      if (prof.adhrVFlag) tpPatch.adhrVFlag = prof.adhrVFlag;
+      if (prof.ekycVFlag) tpPatch.ekycVFlag = prof.ekycVFlag;
+      if (prof.isFieldVisitConducted) tpPatch.isFieldVisitConducted = prof.isFieldVisitConducted;
     }
 
+    const filterRowsForScheme = (rows) => {
+      if (!Array.isArray(rows)) return [];
+      if (resolvedGstType === 'COMPOSITION') {
+        return rows.filter((r) => r && r.returnType !== 'GSTR1' && r.returnType !== 'GSTR3B');
+      }
+      return rows;
+    };
+
     if (retRes.status === 'fulfilled' && Array.isArray(retRes.value) && retRes.value.length > 0) {
-      await GSTDB.mergeReturnsForFY(gstin, fyStr, retRes.value, { pruneMissingFiled: true });
+      const cleanRetRows = filterRowsForScheme(retRes.value);
+      await GSTDB.mergeReturnsForFY(gstin, fyStr, cleanRetRows, { pruneMissingFiled: true });
     }
 
     if (snapRes.status === 'fulfilled' && snapRes.value) {
@@ -131,7 +157,10 @@
         currFilingPrd: snap.currFilingPrd,
       };
       for (const [snapFy, rows] of Object.entries(snap.byFy)) {
-        await GSTDB.mergeReturnsForFY(gstin, snapFy, rows, { pruneMissingFiled: false });
+        const cleanSnapRows = filterRowsForScheme(rows);
+        if (cleanSnapRows.length > 0) {
+          await GSTDB.mergeReturnsForFY(gstin, snapFy, cleanSnapRows, { pruneMissingFiled: false });
+        }
       }
     }
 

@@ -173,12 +173,14 @@
       );
 
       let effectiveScheme = rawPref;
-      if (hasCmpForQ && !hasRegForQ) {
+      if (taxpayer.gstType === 'COMPOSITION') {
+        effectiveScheme = rawPref === 'M' || rawPref === 'Q' ? rawPref : 'C';
+      } else if (hasCmpForQ && !hasRegForQ) {
         effectiveScheme = 'C';
       } else if (hasRegForQ && !hasCmpForQ) {
         effectiveScheme = rawPref === 'Q' ? 'Q' : 'M';
       } else if (!effectiveScheme) {
-        effectiveScheme = taxpayer.gstType === 'COMPOSITION' ? 'C' : 'M';
+        effectiveScheme = 'M';
       }
 
       if (effectiveScheme === 'C') {

@@ -567,16 +567,28 @@
     };
   }
 
-  async function fetchDevProvisionalAndBlockedItc(settings) {
-    const [provRes, blkBalRes, blkDtlsRes] = await Promise.all([
-      GSTHttp.requestJson({ hostType: 'return', path: V2_ENDPOINTS.PROV_ITC, method: 'GET', settings }).catch(() => ({ ok: false })),
-      GSTHttp.requestJson({ hostType: 'return', path: V2_ENDPOINTS.ITC_BLOCK_BAL, method: 'GET', settings }).catch(() => ({ ok: false })),
-      GSTHttp.requestJson({ hostType: 'return', path: V2_ENDPOINTS.ITC_BLOCK_DTLS, method: 'GET', settings }).catch(() => ({ ok: false })),
+  async function fetchDevProvisionalAndBlockedItc(fyOrSettings, maybeSettings) {
+    const hasFy = maybeSettings !== undefined;
+    const fy = hasFy ? fyOrSettings : GSTConfig.getCurrentFY();
+    const settings = hasFy ? maybeSettings : fyOrSettings;
+    const { fyStart, effectiveEnd } = getFyDateBounds(fy);
+    const fdate = formatDDMMYYYY(fyStart);
+    const tdate = formatDDMMYYYY(effectiveEnd < fyStart ? fyStart : effectiveEnd);
+
+    const [provRes, blckBalRes, blckDtlsRes] = await Promise.all([
+      GSTHttp.requestJson({ hostType: 'return', path: V2_ENDPOINTS.PROV_ITC, method: 'GET', settings }).catch((e) => ({ ok: false, error: e.message })),
+      GSTHttp.requestJson({ hostType: 'return', path: V2_ENDPOINTS.ITC_BLOCK_BAL, method: 'GET', settings }).catch((e) => ({ ok: false, error: e.message })),
+      GSTHttp.requestJson({
+        hostType: 'return',
+        path: `${V2_ENDPOINTS.ITC_BLOCK_DTLS}?fdate=${encodeURIComponent(fdate)}&tdate=${encodeURIComponent(tdate)}`,
+        method: 'GET',
+        settings,
+      }).catch((e) => ({ ok: false, error: e.message })),
     ]);
     return {
-      provisionalItc: provRes.ok ? provRes.data : null,
-      blockedItcBal: blkBalRes.ok ? blkBalRes.data : null,
-      blockedItcDetails: blkDtlsRes.ok ? blkDtlsRes.data : null,
+      provItc: provRes.ok ? provRes.data : { error: provRes.error || 'Unavailable' },
+      blockBal: blckBalRes.ok ? blckBalRes.data : { error: blckBalRes.error || 'Unavailable' },
+      blockDtls: blckDtlsRes.ok ? blckDtlsRes.data : { error: blckDtlsRes.error || 'Unavailable' },
     };
   }
 
@@ -760,7 +772,7 @@
   async function fetchRcmClosingBalance(settings) {
     const res = await GSTHttp.requestJson({
       hostType: 'return',
-      path: GSTConfig.ENDPOINTS.RCM_BALANCE,
+      path: `${GSTConfig.ENDPOINTS.RCM_CLS_BAL}?action=clsbal`,
       method: 'GET',
       settings,
     });

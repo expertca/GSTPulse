@@ -135,8 +135,10 @@ jobs:
           name: GSTPulse v${{ steps.meta.outputs.version }}
           make_latest: true
           body: |
-            - Fixed Challan "Unauthorised User" error by restoring gstin, fm_dt & to_dt query parameters on /payment/auth/challan/getlist with quarter-chunked sync & /master/allstates receipt lookup
-            - Enabled Native R8 / ProGuard code & resource shrinking plus esbuild JS/CSS minification for smaller APK size & faster startup
-            - Includes CMP-08 quarter-period PDF fix, FY 2026-27 Cash/Credit/RCM statement fixes, Clear Client Data selective deletion, soft-blue Open Portal button & Clients padlock badge
+            - Verified GSTIN via /services/api/ustatus on portal login & credential save to block cross-client credential saves and session data bleed
+            - Locked Composition taxpayers to CMP-08 unless explicitly overridden and isolated Composition sync from stray GSTR-1/3B rows
+            - Added multi-option Clear Cache sheet in Settings -> Backup with live item counts (Select All Cache + individual categories)
+            - Fixed ReferenceError in Login & Add Client flow, RCM closing balance endpoint URL, and developer Provisional/Blocked ITC fetcher
+            - Includes R8/ProGuard shrinking, esbuild web minification, Challan gstin query fix & CMP-08 quarter-period PDF fix
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

@@ -289,6 +289,17 @@
         GSTConfig.ENDPOINTS.PORTAL_DASHBOARD,
         `${title} · GST Portal`
       );
+      const st = await GSTApi.checkUserStatus(AppState.settings);
+      if (st.loggedIn && st.profile && st.profile.gstin) {
+        const liveG = String(st.profile.gstin).trim().toUpperCase();
+        AppState.activeSession = st.profile;
+        await GSTVault.cacheSessionToken(liveG, st.profile);
+        startSessionKeepAlive();
+      } else {
+        AppState.activeSession = null;
+      }
+      renderHeader();
+      renderFloatingControls();
     };
 
     document.getElementById('sb-end-session').onclick = async () => {
@@ -1277,9 +1288,6 @@
           return;
         }
 
-        await GSTVault.cacheSessionToken(detectedGstin, { bname: initialTrade, Llogin: new Date().toLocaleString('en-IN') });
-        await GSTVault.savePassword(detectedGstin, password);
-
         const uTypeRaw = String(prof.utype || prof.regType || '').toUpperCase();
         const initialType =
           uTypeRaw === 'TD' || uTypeRaw.includes('TDS')
@@ -1289,6 +1297,9 @@
             : 'REGULAR';
         const initialTrade = String(prof.bname || prof.tradeNam || prof.lgnm || detectedGstin).trim();
         const initialLegal = String(prof.lgnm || prof.bname || prof.tradeNam || '').trim();
+
+        await GSTVault.cacheSessionToken(detectedGstin, { bname: initialTrade, Llogin: new Date().toLocaleString('en-IN') });
+        await GSTVault.savePassword(detectedGstin, password);
 
         const saved = await GSTDB.upsertTaxpayer({
           gstin: detectedGstin,
@@ -1456,7 +1467,7 @@
       `Portal Credentials · ${tp.alias || tp.tradeName}`,
       `
         <p style="margin:0 0 12px; font-size:12.5px; color:var(--text-secondary)">
-          Passwords are encrypted inside <strong>Android Keystore</strong> and require fingerprint, face, or device PIN to view or log in.
+          Passwords are encrypted inside <strong>Android Keystore</strong>. Optionally verify via portal captcha to confirm these credentials belong to <strong class="mono">${GSTUI.esc(tp.gstin)}</strong>.
         </p>
         <div class="field">
           <label for="cred-user">GST Portal Username *</label>
@@ -1466,7 +1477,22 @@
           <label for="cred-pass">GST Portal Password *</label>
           <input type="password" class="input" id="cred-pass" placeholder="Enter new or updated password" autocomplete="new-password" />
         </div>
-        <button type="button" class="btn btn-primary btn-full" id="btn-save-creds">Save Credentials Securely</button>
+        <div class="field" id="cred-verify-box" style="display:none; padding:10px; border-radius:10px; background:var(--surface-subtle); border:1px solid var(--border)">
+          <label>Portal Verification Captcha</label>
+          <div class="captcha-row">
+            <div class="captcha-img-wrap" id="cred-captcha-box"><span style="font-size:11.5px; color:var(--text-muted)">Loading...</span></div>
+            <button type="button" class="btn btn-sm" id="btn-cred-reload-cap">${GSTUI.ICONS.refresh} Refresh</button>
+          </div>
+          <div class="input-row">
+            <input type="text" class="input mono" id="cred-captcha-in" maxlength="8" inputmode="numeric" placeholder="Enter 6-digit captcha" />
+            <button type="button" class="btn btn-primary" id="btn-cred-verify-submit">Verify &amp; Save</button>
+          </div>
+        </div>
+        <div id="cred-status-msg" style="font-size:12px; margin-bottom:8px"></div>
+        <div class="btn-grid">
+          <button type="button" class="btn btn-primary" id="btn-save-creds">Save Locally</button>
+          <button type="button" class="btn" id="btn-open-cred-verify" style="color:var(--primary); background:var(--primary-soft); border-color:var(--primary-border)">${GSTUI.ICONS.key} Verify &amp; Save</button>
+        </div>
         ${
           tp.portalUsername
             ? `<button type="button" class="btn btn-danger btn-sm btn-full" id="btn-del-creds" style="margin-top:8px">${GSTUI.ICONS.trash} Remove Saved Credentials</button>`
@@ -1475,9 +1501,42 @@
       `
     );
 
+    const checkDuplicateUsername = (uname) => {
+      const cleanU = String(uname || '').trim().toLowerCase();
+      if (!cleanU) return null;
+      return (
+        AppState.taxpayers.find(
+          (other) =>
+            other.gstin !== tp.gstin &&
+            other.portalUsername &&
+            String(other.portalUsername).trim().toLowerCase() === cleanU
+        ) || null
+      );
+    };
+
+    const persistValidatedCreds = async (username, password, toastText) => {
+      await GSTVault.savePassword(tp.gstin, password);
+      await GSTDB.upsertTaxpayer({
+        gstin: tp.gstin,
+        portalUsername: username,
+        credStatus: 'SAVED',
+      });
+      await loadData();
+      render();
+      GSTUI.closeSheet();
+      if (AppState.settings && AppState.settings.vaultPinConfigured) {
+        await performPhoneBackup({ silent: true });
+        GSTUI.toast(`${toastText} & backed up.`, 'success');
+      } else {
+        GSTUI.toast(`${toastText}.`, 'success');
+      }
+      openClientDetailSheet(tp.gstin);
+    };
+
     document.getElementById('btn-save-creds').onclick = async () => {
       const username = document.getElementById('cred-user').value.trim();
       const password = document.getElementById('cred-pass').value;
+      const msgEl = document.getElementById('cred-status-msg');
       if (!username) {
         GSTUI.toast('Enter GST portal username.', 'warning');
         return;
@@ -1486,25 +1545,101 @@
         GSTUI.toast('Enter GST portal password.', 'warning');
         return;
       }
-      try {
-        await GSTVault.savePassword(tp.gstin, password);
-        await GSTDB.upsertTaxpayer({
-          gstin: tp.gstin,
-          portalUsername: username,
-          credStatus: 'SAVED',
-        });
-        await loadData();
-        render();
-        GSTUI.closeSheet();
-        if (AppState.settings && AppState.settings.vaultPinConfigured) {
-          await performPhoneBackup({ silent: true });
-          GSTUI.toast('Credentials encrypted, saved & backed up.', 'success');
-        } else {
-          GSTUI.toast('Credentials encrypted & saved.', 'success');
+      const dupTp = checkDuplicateUsername(username);
+      if (dupTp) {
+        const dupName = dupTp.alias || dupTp.tradeName || dupTp.gstin;
+        if (msgEl) {
+          msgEl.innerHTML = `<span style="color:var(--rose); font-weight:700">Username "${GSTUI.esc(username)}" is already saved for ${GSTUI.esc(dupName)} (${GSTUI.esc(dupTp.gstin)}).</span>`;
         }
-        openClientDetailSheet(tp.gstin);
+        GSTUI.toast(`Username already linked to ${dupTp.gstin}.`, 'error', 3400);
+        return;
+      }
+      try {
+        await persistValidatedCreds(username, password, 'Credentials encrypted & saved');
       } catch (err) {
         GSTUI.toast(err.message || 'Failed to save credentials.', 'error');
+      }
+    };
+
+    const loadCredCaptcha = async () => {
+      const box = document.getElementById('cred-captcha-box');
+      if (!box) return;
+      box.innerHTML = '<span style="font-size:11.5px; color:var(--text-muted)">Loading...</span>';
+      try {
+        const res = await GSTApi.fetchCaptcha(AppState.settings);
+        box.innerHTML = `<img src="${res.dataUrl}" alt="Captcha" />`;
+      } catch (err) {
+        box.innerHTML = '<span style="font-size:11px; color:var(--rose)">Failed</span>';
+      }
+    };
+
+    document.getElementById('btn-open-cred-verify').onclick = () => {
+      const verifyBox = document.getElementById('cred-verify-box');
+      if (verifyBox) {
+        verifyBox.style.display = 'block';
+        loadCredCaptcha();
+      }
+    };
+
+    document.getElementById('btn-cred-reload-cap').onclick = loadCredCaptcha;
+
+    document.getElementById('btn-cred-verify-submit').onclick = async () => {
+      const username = document.getElementById('cred-user').value.trim();
+      const password = document.getElementById('cred-pass').value;
+      const cap = document.getElementById('cred-captcha-in').value.trim();
+      const msgEl = document.getElementById('cred-status-msg');
+      const vBtn = document.getElementById('btn-cred-verify-submit');
+
+      if (!username || !password) {
+        GSTUI.toast('Enter both username and password first.', 'warning');
+        return;
+      }
+      if (!cap) {
+        GSTUI.toast('Enter the captcha shown above.', 'warning');
+        return;
+      }
+
+      vBtn.disabled = true;
+      vBtn.textContent = '...';
+      if (msgEl) msgEl.innerHTML = '<span style="color:var(--text-muted)">Verifying GSTIN via /ustatus...</span>';
+
+      try {
+        const authRes = await GSTApi.authenticatePortal(username, password, cap, AppState.settings);
+        if (!authRes.ok) {
+          if (msgEl) msgEl.innerHTML = `<span style="color:var(--rose); font-weight:700">${GSTUI.esc(authRes.message)}</span>`;
+          document.getElementById('cred-captcha-in').value = '';
+          loadCredCaptcha();
+          return;
+        }
+
+        const statusRes = authRes.ustatus && authRes.ustatus.gstin
+          ? { loggedIn: true, profile: authRes.ustatus }
+          : await GSTApi.checkUserStatus(AppState.settings);
+        const loggedInGstin =
+          statusRes && statusRes.loggedIn && statusRes.profile
+            ? String(statusRes.profile.gstin || '').trim().toUpperCase()
+            : '';
+
+        if (!loggedInGstin || loggedInGstin !== tp.gstin) {
+          await GSTVault.clearAuthTokenCookie();
+          const actualName = (statusRes && statusRes.profile && statusRes.profile.bname) || loggedInGstin || 'another GSTIN';
+          if (msgEl) {
+            msgEl.innerHTML = `<span style="color:var(--rose); font-weight:700">GSTIN Mismatch: These credentials logged into ${GSTUI.esc(loggedInGstin || 'unknown GSTIN')} (${GSTUI.esc(actualName)}), not ${GSTUI.esc(tp.gstin)}. Not saved.</span>`;
+          }
+          GSTUI.toast(`Wrong GSTIN (${loggedInGstin || 'mismatch'}). Credentials not saved.`, 'error', 4000);
+          return;
+        }
+
+        await GSTVault.cacheSessionToken(tp.gstin, statusRes.profile);
+        AppState.activeSession = statusRes.profile;
+        startSessionKeepAlive();
+        renderFloatingControls();
+        await persistValidatedCreds(username, password, 'Verified GSTIN & saved credentials');
+      } catch (err) {
+        if (msgEl) msgEl.innerHTML = `<span style="color:var(--rose); font-weight:700">${GSTUI.esc(err.message || 'Verification failed.')}</span>`;
+      } finally {
+        vBtn.disabled = false;
+        vBtn.textContent = 'Verify & Save';
       }
     };
 
@@ -1618,18 +1753,75 @@
       const msgEl = document.getElementById('login-status-msg');
       btn.disabled = true;
       btn.textContent = '...';
-      msgEl.innerHTML = '<span style="color:var(--text-muted)">Authenticating with GST Portal...</span>';
+      msgEl.innerHTML = '<span style="color:var(--text-muted)">Authenticating &amp; verifying GSTIN via /ustatus...</span>';
 
       try {
-        const authRes = await GSTApi.authenticatePortal(tp.portalUsername, password, cap, AppState.settings);
+        const savedUsername = tp.portalUsername;
+        const authRes = await GSTApi.authenticatePortal(savedUsername, password, cap, AppState.settings);
 
         if (authRes.ok) {
-          await GSTVault.cacheSessionToken(tp.gstin, { bname: tp.alias || tp.tradeName, Llogin: new Date().toLocaleString('en-IN') });
-          AppState.activeSession = authRes.ustatus || {
-            gstin: tp.gstin,
-            bname: tp.tradeName,
-            Llogin: new Date().toLocaleString('en-IN'),
-          };
+          const statusRes =
+            authRes.ustatus && authRes.ustatus.gstin
+              ? { loggedIn: true, profile: authRes.ustatus }
+              : await GSTApi.checkUserStatus(AppState.settings);
+          const loggedInGstin =
+            statusRes && statusRes.loggedIn && statusRes.profile
+              ? String(statusRes.profile.gstin || '').trim().toUpperCase()
+              : '';
+
+          if (!loggedInGstin || loggedInGstin !== tp.gstin) {
+            await GSTVault.clearAuthTokenCookie();
+            await GSTVault.clearSessionToken(tp.gstin);
+            await GSTVault.removePassword(tp.gstin);
+            await GSTDB.upsertTaxpayer({
+              gstin: tp.gstin,
+              portalUsername: '',
+              credStatus: 'NONE',
+            });
+            await loadData();
+            render();
+
+            const matchingClient = loggedInGstin
+              ? AppState.taxpayers.find((x) => x.gstin === loggedInGstin)
+              : null;
+            const actualLabel =
+              (statusRes && statusRes.profile && statusRes.profile.bname) || loggedInGstin || 'another GSTIN';
+
+            msgEl.innerHTML = `
+              <div class="arn-error-note" style="flex-direction:column; align-items:flex-start; gap:6px">
+                <span>
+                  <strong>GSTIN Mismatch:</strong> Saved credentials logged into <strong>${GSTUI.esc(loggedInGstin || 'Unknown')}</strong> (${GSTUI.esc(actualLabel)}), not <strong>${GSTUI.esc(tp.gstin)}</strong>. Mismatched credentials were removed from this client to prevent data mix-up.
+                </span>
+                ${
+                  matchingClient
+                    ? `<button type="button" class="btn btn-sm btn-primary" id="btn-move-creds-match">
+                        Save Credentials to ${GSTUI.esc(matchingClient.alias || matchingClient.tradeName)} (${GSTUI.esc(loggedInGstin)})
+                      </button>`
+                    : ''
+                }
+              </div>
+            `;
+
+            const moveBtn = document.getElementById('btn-move-creds-match');
+            if (moveBtn && matchingClient) {
+              moveBtn.onclick = async () => {
+                await GSTVault.savePassword(matchingClient.gstin, password);
+                await GSTDB.upsertTaxpayer({
+                  gstin: matchingClient.gstin,
+                  portalUsername: savedUsername,
+                  credStatus: 'SAVED',
+                });
+                await loadData();
+                GSTUI.closeSheet();
+                render();
+                GSTUI.toast(`Saved credentials to ${matchingClient.alias || matchingClient.tradeName}.`, 'success');
+              };
+            }
+            return;
+          }
+
+          await GSTVault.cacheSessionToken(tp.gstin, statusRes.profile);
+          AppState.activeSession = statusRes.profile;
           startSessionKeepAlive();
           GSTUI.closeSheet();
           renderFloatingControls();
@@ -3528,6 +3720,17 @@
         GSTConfig.ENDPOINTS.PORTAL_DASHBOARD,
         `${tp.alias || tp.tradeName} · GST Portal`
       );
+      const st = await GSTApi.checkUserStatus(AppState.settings);
+      if (st.loggedIn && st.profile && st.profile.gstin) {
+        const liveG = String(st.profile.gstin).trim().toUpperCase();
+        AppState.activeSession = st.profile;
+        await GSTVault.cacheSessionToken(liveG, st.profile);
+        startSessionKeepAlive();
+      } else {
+        AppState.activeSession = null;
+      }
+      renderHeader();
+      renderFloatingControls();
     };
 
     const endSessBtn = document.getElementById('cd-end-session');
@@ -5089,21 +5292,116 @@
       document.getElementById('import-json-input').click();
     } else if (action === 'clear-payload-cache') {
       const stats = await GSTDB.getPayloadCacheStats();
-      const totalItems = stats.payloadCount + stats.statementCount + stats.challanCount;
-      if (totalItems === 0) {
-        GSTUI.toast('Offline payload cache is already empty.', 'info');
-        return;
-      }
       const sizeKb = Math.max(1, Math.round(stats.approxBytes / 1024));
-      const ok = await GSTUI.confirmDialog({
-        title: 'Clear Cached Payloads?',
-        message: `Remove ${stats.payloadCount} cached return PDFs, ${stats.statementCount} ledger statements, and ${stats.challanCount} challans (~${sizeKb} KB)? Your clients, filing statuses, and ARNs will remain intact.`,
-        confirmText: 'Clear Cache',
-        danger: true,
+      const cacheCats = [
+        {
+          key: 'returnPayloads',
+          label: 'Cached Return PDFs & Summaries',
+          sub: `${stats.payloadCount} cached GSTR-1, GSTR-3B, CMP-08 & GSTR-7 payload(s)`,
+          defaultChecked: true,
+        },
+        {
+          key: 'ledgerStatements',
+          label: 'Cached Ledger Statements',
+          sub: `${stats.statementCount} cached Cash, Credit (ITC) & RCM statement(s)`,
+          defaultChecked: true,
+        },
+        {
+          key: 'challans',
+          label: 'PMT-06 Challan History & Receipts',
+          sub: `${stats.challanCount} synced challan record(s)`,
+          defaultChecked: true,
+        },
+        {
+          key: 'authSnapshots',
+          label: 'Portal Balances, Turnover & Certificates',
+          sub: `${stats.snapshotCount} client snapshot(s) (~${sizeKb} KB total payload cache)`,
+          defaultChecked: true,
+        },
+        {
+          key: 'returns',
+          label: 'Return Filing Statuses & ARNs (All Clients)',
+          sub: `${stats.returnCount} cached filing row(s) across all Financial Years`,
+          defaultChecked: false,
+        },
+        {
+          key: 'sessions',
+          label: 'Active Portal Sessions',
+          sub: `${stats.sessionCount} cached login session token(s)`,
+          defaultChecked: false,
+        },
+      ];
+
+      GSTUI.openSheet(
+        'Clear Cached Portal Data',
+        `
+          <p style="font-size:12px; color:var(--text-secondary); margin:0 0 10px">
+            Select which cached portal data to clear across all clients. Main client masters, ARN tracker items, and saved Keystore passwords remain untouched.
+          </p>
+
+          <label class="option-row" style="cursor:pointer; margin-bottom:8px; background:var(--primary-soft); border-color:var(--primary-border)">
+            <span style="font-weight:700; color:var(--primary)">Select All Cache Categories</span>
+            <input type="checkbox" id="scc-select-all" style="width:17px; height:17px; accent-color:var(--primary)" />
+          </label>
+
+          <div class="settings-stack" style="gap:6px; margin-bottom:12px">
+            ${cacheCats
+              .map(
+                (c) => `
+                  <label class="option-row" style="cursor:pointer">
+                    <span style="min-width:0; padding-right:8px">
+                      <strong style="display:block; font-size:12px">${GSTUI.esc(c.label)}</strong>
+                      <span style="display:block; font-size:10.5px; color:var(--text-muted); font-weight:500">${GSTUI.esc(c.sub)}</span>
+                    </span>
+                    <input type="checkbox" class="scc-item-check" data-scc-key="${GSTUI.esc(c.key)}" ${c.defaultChecked ? 'checked' : ''} style="width:16px; height:16px; flex-shrink:0; accent-color:var(--primary)" />
+                  </label>
+                `
+              )
+              .join('')}
+          </div>
+
+          <button type="button" class="btn btn-danger btn-full" id="btn-run-settings-clear-cache">
+            ${GSTUI.ICONS.trash} Clear Selected Cache
+          </button>
+        `
+      );
+
+      const selAllEl = document.getElementById('scc-select-all');
+      const checks = Array.from(document.querySelectorAll('.scc-item-check'));
+      selAllEl.checked = checks.every((x) => x.checked);
+      selAllEl.onchange = () => {
+        const val = Boolean(selAllEl.checked);
+        checks.forEach((cb) => {
+          cb.checked = val;
+        });
+      };
+      checks.forEach((cb) => {
+        cb.onchange = () => {
+          selAllEl.checked = checks.every((x) => x.checked);
+        };
       });
-      if (!ok) return;
-      await GSTDB.clearPayloadCaches();
-      GSTUI.toast('Offline payload cache cleared.', 'success');
+
+      document.getElementById('btn-run-settings-clear-cache').onclick = async () => {
+        const selected = {};
+        let any = false;
+        checks.forEach((cb) => {
+          selected[cb.dataset.sccKey] = Boolean(cb.checked);
+          if (cb.checked) any = true;
+        });
+        if (!any) {
+          GSTUI.toast('Select at least one cache category.', 'warning');
+          return;
+        }
+        await GSTDB.clearSelectedCaches(selected);
+        if (selected.sessions) {
+          AppState.activeSession = null;
+          AppState.sessionBubbleMinimized = false;
+        }
+        GSTUI.closeSheet();
+        await loadData();
+        render();
+        GSTUI.toast('Selected portal cache cleared.', 'success');
+      };
     } else if (action === 'seed-demo') {
       await GSTDB.seedDemoData();
       await loadData();

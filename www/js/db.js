@@ -542,30 +542,57 @@
   }
 
   async function getPayloadCacheStats() {
-    const [payloads, statements, challans] = await Promise.all([
+    const [payloads, statements, challans, snapshots, returns] = await Promise.all([
       db.returnPayloads.toArray(),
       db.ledgerStatements.toArray(),
       db.challans.toArray(),
+      db.authSnapshots.toArray(),
+      db.returns.toArray(),
     ]);
     let approxBytes = 0;
     for (const item of payloads) approxBytes += JSON.stringify(item).length;
     for (const item of statements) approxBytes += JSON.stringify(item).length;
     for (const item of challans) approxBytes += JSON.stringify(item).length;
+    for (const item of snapshots) approxBytes += JSON.stringify(item).length;
+    const sessionCount =
+      global.GSTVault && typeof GSTVault.getCachedSessionsList === 'function'
+        ? GSTVault.getCachedSessionsList().length
+        : 0;
     return {
       payloadCount: payloads.length,
       statementCount: statements.length,
       challanCount: challans.length,
+      snapshotCount: snapshots.length,
+      returnCount: returns.length,
+      sessionCount,
       approxBytes,
     };
   }
 
+  async function clearSelectedCaches(options = {}) {
+    await db.transaction(
+      'rw',
+      [db.returnPayloads, db.ledgerStatements, db.challans, db.authSnapshots, db.returns],
+      async () => {
+        const tasks = [];
+        if (options.returnPayloads) tasks.push(db.returnPayloads.clear());
+        if (options.ledgerStatements) tasks.push(db.ledgerStatements.clear());
+        if (options.challans) tasks.push(db.challans.clear());
+        if (options.authSnapshots) tasks.push(db.authSnapshots.clear());
+        if (options.returns) tasks.push(db.returns.clear());
+        if (tasks.length > 0) await Promise.all(tasks);
+      }
+    );
+    if (options.sessions && global.GSTVault && typeof GSTVault.clearAllSessionTokens === 'function') {
+      await GSTVault.clearAllSessionTokens();
+    }
+  }
+
   async function clearPayloadCaches() {
-    await db.transaction('rw', db.returnPayloads, db.ledgerStatements, db.challans, async () => {
-      await Promise.all([
-        db.returnPayloads.clear(),
-        db.ledgerStatements.clear(),
-        db.challans.clear(),
-      ]);
+    await clearSelectedCaches({
+      returnPayloads: true,
+      ledgerStatements: true,
+      challans: true,
     });
   }
 
@@ -745,6 +772,7 @@
     encodeCompressedBackup,
     decodeBackupPayload,
     getPayloadCacheStats,
+    clearSelectedCaches,
     clearPayloadCaches,
     exportAllData,
     importAllData,
