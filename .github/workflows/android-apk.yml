@@ -135,10 +135,8 @@ jobs:
           name: GSTPulse v${{ steps.meta.outputs.version }}
           make_latest: true
           body: |
-            - Fixed CMP-08 "Invalid return period" on PDF download (supports both 13-16 quarter codes and 06/09/12/03 month-end periods)
-            - Fixed Challan "Unauthorised User" error (corrected fetchSmartChallanHistory signature, <=89-day chunking, payment.gst.gov.in cookie restore & offline caching)
-            - Fixed FY 2026-27 Cash/Credit/RCM Ledger statement cache auto-upgrade, RCM opening balance reconciliation & portal Mon-YY / 56-column Excel formatting
-            - Added Clear Client Data selective deletion popup next to Remove Taxpayer (preserves main client master)
-            - Styled Open Portal button in soft blue beside End Session in Client Profile & added saved-credentials padlock badge in Clients list
+            - Fixed Challan "Unauthorised User" error by restoring gstin, fm_dt & to_dt query parameters on /payment/auth/challan/getlist with quarter-chunked sync & /master/allstates receipt lookup
+            - Enabled Native R8 / ProGuard code & resource shrinking plus esbuild JS/CSS minification for smaller APK size & faster startup
+            - Includes CMP-08 quarter-period PDF fix, FY 2026-27 Cash/Credit/RCM statement fixes, Clear Client Data selective deletion, soft-blue Open Portal button & Clients padlock badge
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

@@ -29,7 +29,7 @@ for (const pmFile of ['pdfmake.min.js', 'vfs_fonts.js']) {
 
 // 2. Sync versionName, versionCode & output APK filename (GSTPulse-v<version>-debug.apk) into android/app/build.gradle
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const versionName = String(pkg.version || '2.0.11').trim();
+const versionName = String(pkg.version || '2.0.12').trim();
 const parts = versionName.split('.').map((n) => parseInt(n, 10) || 0);
 const versionCode = (parts[0] || 1) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
 const archiveBase = `GSTPulse-v${versionName}`;
@@ -49,8 +49,70 @@ if (fs.existsSync(buildGradlePath)) {
     gradle = gradle.trimEnd() + `\n\n${baseBlock}\n`;
   }
 
+  // Enable R8 code & resource shrinking on debug + release builds for smaller APK & faster startup
+  const buildTypesBlock = `buildTypes {
+        debug {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }`;
+
+  const btMatch = gradle.match(/buildTypes\s*\{/);
+  if (btMatch && typeof btMatch.index === 'number') {
+    const startIdx = btMatch.index;
+    const openBraceIdx = gradle.indexOf('{', startIdx);
+    let depth = 0;
+    let endIdx = -1;
+    for (let i = openBraceIdx; i < gradle.length; i++) {
+      if (gradle[i] === '{') depth++;
+      else if (gradle[i] === '}') {
+        depth--;
+        if (depth === 0) {
+          endIdx = i;
+          break;
+        }
+      }
+    }
+    if (endIdx > openBraceIdx) {
+      gradle = gradle.slice(0, startIdx) + buildTypesBlock + gradle.slice(endIdx + 1);
+    }
+  }
+
   fs.writeFileSync(buildGradlePath, gradle, 'utf8');
-  console.log(`[sync-meta] Updated Android versionName="${versionName}", versionCode=${versionCode}, archivesName="${archiveBase}"`);
+  console.log(`[sync-meta] Updated Android versionName="${versionName}", versionCode=${versionCode}, archivesName="${archiveBase}" (R8 enabled)`);
+}
+
+// 2a. Write Capacitor + GSTVaultPlugin + GSTPremiumPlugin ProGuard keep rules
+const proguardPath = path.join(rootDir, 'android', 'app', 'proguard-rules.pro');
+if (fs.existsSync(path.dirname(proguardPath))) {
+  const proguardRules = `# GSTPulse R8 / ProGuard Keep Rules
+-keep class com.gstpulse.tracker.** { *; }
+-keepclassmembers class com.gstpulse.tracker.** { *; }
+
+-keep @com.getcapacitor.annotation.CapacitorPlugin public class * extends com.getcapacitor.Plugin {
+    <methods>;
+}
+-keepclassmembers class * extends com.getcapacitor.Plugin {
+    @com.getcapacitor.annotation.PluginMethod <methods>;
+    @com.getcapacitor.annotation.PermissionCallback <methods>;
+    @com.getcapacitor.annotation.ActivityCallback <methods>;
+}
+-keep class com.getcapacitor.** { *; }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+-dontwarn org.apache.cordova.**
+-dontwarn com.getcapacitor.**
+`;
+  fs.writeFileSync(proguardPath, proguardRules, 'utf8');
+  console.log('[sync-meta] Wrote R8 keep rules -> android/app/proguard-rules.pro');
 }
 
 // 2b. Prepend Google's Maven Central GCS mirror ahead of mavenCentral() in android/build.gradle & settings.gradle

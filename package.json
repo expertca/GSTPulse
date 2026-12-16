@@ -1,12 +1,12 @@
 {
   "name": "gstpulse",
-  "version": "2.0.11",
+  "version": "2.0.12",
   "description": "GSTPulse \u2014 Offline-first GST Return & ARN Application Tracker",
   "private": true,
   "scripts": {
     "dev": "node dev-proxy.js",
     "setup:vendor": "node scripts/copy-vendor.js",
-    "sync": "npm run setup:vendor && npx cap sync android",
+    "sync": "npm run setup:vendor && npx cap sync android && node scripts/minify-build.js",
     "android": "npx cap open android",
     "apk": "npm run sync && cd android && .\\gradlew assembleDebug"
   },
@@ -22,6 +22,7 @@
     "pdfmake": "0.1.68"
   },
   "devDependencies": {
-    "@capacitor/cli": "^9.1.0"
+    "@capacitor/cli": "^9.1.0",
+    "esbuild": "^0.24.2"
   }
 }

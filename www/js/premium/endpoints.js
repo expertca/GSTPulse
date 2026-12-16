@@ -580,127 +580,180 @@
     };
   }
 
-  // -------------------- SMART CHALLAN HISTORY & RECEIPT (PMT-06) --------------------
-  function parseDDMMYYYYDate(str) {
-    const m = String(str || '').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-    if (!m) return null;
-    const d = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
-    return Number.isNaN(d.getTime()) ? null : d;
+  // -------------------- SMART FY QUARTER-CHUNKED CHALLAN SYNC --------------------
+  function buildQuarterWindowsForFy(fy, activeFromIso = '') {
+    const fyNum = parseInt(String(fy), 10);
+    const today = new Date();
+    const regDate = parseActiveFromDate(activeFromIso);
+    const rawQuarters = [
+      { key: 'Q1', start: new Date(fyNum, 3, 1), end: new Date(fyNum, 5, 30) },
+      { key: 'Q2', start: new Date(fyNum, 6, 1), end: new Date(fyNum, 8, 30) },
+      { key: 'Q3', start: new Date(fyNum, 9, 1), end: new Date(fyNum, 11, 31) },
+      { key: 'Q4', start: new Date(fyNum + 1, 0, 1), end: new Date(fyNum + 1, 2, 31) },
+    ];
+
+    const windows = [];
+    for (const q of rawQuarters) {
+      if (q.start > today) continue;
+      if (regDate && q.end < regDate) continue;
+      const clampedStart = regDate && regDate > q.start ? regDate : q.start;
+      const clampedEnd = q.end > today ? today : q.end;
+      if (clampedEnd < clampedStart) continue;
+      const isCompleted = q.end < today;
+      windows.push({
+        key: q.key,
+        fm: formatDDMMYYYY(clampedStart),
+        to: formatDDMMYYYY(clampedEnd),
+        isCompleted,
+      });
+    }
+    return windows;
   }
 
-  function splitDateRangeIntoChunks(startDate, endDate, maxDays = 88) {
+  function chunkDateRange90Days(startDate, endDate) {
     const chunks = [];
-    if (!(startDate instanceof Date) || !(endDate instanceof Date) || endDate < startDate) {
-      return chunks;
-    }
-    let cursor = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
-    const finalEnd = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate());
-    while (cursor <= finalEnd) {
-      const chunkEnd = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + maxDays);
-      const boundedEnd = chunkEnd > finalEnd ? finalEnd : chunkEnd;
+    let cursor = new Date(startDate.getTime());
+    while (cursor <= endDate) {
+      const nextEnd = new Date(cursor.getTime() + 88 * 24 * 60 * 60 * 1000);
+      const clamped = nextEnd > endDate ? endDate : nextEnd;
       chunks.push({
-        fdate: formatDDMMYYYY(cursor),
-        tdate: formatDDMMYYYY(boundedEnd),
+        fm: formatDDMMYYYY(cursor),
+        to: formatDDMMYYYY(clamped),
       });
-      cursor = new Date(boundedEnd.getFullYear(), boundedEnd.getMonth(), boundedEnd.getDate() + 1);
+      cursor = new Date(clamped.getTime() + 24 * 60 * 60 * 1000);
     }
     return chunks;
   }
 
-  async function fetchSmartChallanHistory(gstinOrFy, fyOrSettings, settingsOrRange, optionsOrActiveFrom = '') {
-    const firstArgStr = String(gstinOrFy || '').trim();
-    const isGstinFirst = firstArgStr.length === 15 && /^[0-9]{2}[A-Z0-9]{13}$/i.test(firstArgStr);
+  function extractChallanListFromResponse(res) {
+    if (!res || !res.ok || (res.data && res.data.error)) {
+      const msg =
+        (res && res.data && res.data.error && res.data.error.message) ||
+        (res && res.data && res.data.message) ||
+        'Failed to fetch challan list from GST portal.';
+      throw new Error(msg);
+    }
+    if (Array.isArray(res.data)) return res.data;
+    if (res.data && Array.isArray(res.data.chln_list)) return res.data.chln_list;
+    if (res.data && Array.isArray(res.data.data)) return res.data.data;
+    return [];
+  }
 
-    const fyNum = parseInt(String(isGstinFirst ? fyOrSettings : gstinOrFy), 10);
-    const settings = isGstinFirst ? settingsOrRange : fyOrSettings;
-    const opts = isGstinFirst
-      ? (optionsOrActiveFrom && typeof optionsOrActiveFrom === 'object' ? optionsOrActiveFrom : {})
-      : (settingsOrRange && typeof settingsOrRange === 'object'
-          ? settingsOrRange
-          : { activeFrom: String(optionsOrActiveFrom || '') });
+  async function fetchSmartChallanHistory(gstin, fy, settings, options = {}) {
+    const cleanGstin = String(gstin || '').trim().toUpperCase();
+    const fyStr = String(fy);
+    const forceFull = Boolean(options.forceFull);
+    const authSnap = (await GSTDB.getAuthSnapshot(cleanGstin)) || {};
+    const syncedMap = (authSnap.challanSyncedQuarters && authSnap.challanSyncedQuarters[fyStr]) || {};
 
-    const activeFromIso = String(opts.activeFrom || '');
-    let startDt = null;
-    let endDt = null;
-
-    if (opts.customStart instanceof Date && opts.customEnd instanceof Date) {
-      startDt = opts.customStart;
-      endDt = opts.customEnd;
-    } else if (opts.fdate && opts.tdate) {
-      startDt = parseDDMMYYYYDate(opts.fdate);
-      endDt = parseDDMMYYYYDate(opts.tdate);
-    } else {
-      const { fyStart, effectiveEnd } = getFyDateBounds(fyNum, activeFromIso);
-      startDt = fyStart;
-      endDt = effectiveEnd;
+    const byCpin = new Map();
+    const cachedExisting = await GSTDB.getChallansForFY(cleanGstin, fyStr);
+    for (const c of cachedExisting) {
+      if (c && c.cpin) byCpin.set(String(c.cpin), c);
     }
 
-    if (!startDt || !endDt || endDt < startDt) {
-      return [];
+    if (options.customStart && options.customEnd) {
+      const chunks = chunkDateRange90Days(options.customStart, options.customEnd);
+      for (const w of chunks) {
+        const path = `${V2_ENDPOINTS.CHALLAN_LIST}?fm_dt=${encodeURIComponent(w.fm)}&to_dt=${encodeURIComponent(w.to)}&gstin=${encodeURIComponent(cleanGstin)}`;
+        const res = await GSTHttp.requestJson({ hostType: 'payment', path, method: 'GET', settings });
+        const rows = extractChallanListFromResponse(res);
+        for (const item of rows) {
+          if (item && item.cpin) byCpin.set(String(item.cpin), item);
+        }
+      }
+      const mergedCustom = Array.from(byCpin.values());
+      await GSTDB.upsertChallans(cleanGstin, fyStr, mergedCustom);
+      return GSTDB.getChallansForFY(cleanGstin, fyStr);
     }
 
-    const windows = splitDateRangeIntoChunks(startDt, endDt, 88);
-    const rawChallans = [];
-    const seenCpins = new Set();
+    const qWindows = buildQuarterWindowsForFy(fyStr, options.activeFrom || '');
+    const nextSyncedQuarters = Object.assign({}, syncedMap);
 
-    for (const w of windows) {
-      const listRes = await GSTHttp.requestJson({
+    for (const w of qWindows) {
+      if (!forceFull && w.isCompleted && syncedMap[w.key]) {
+        continue;
+      }
+      const path = `${V2_ENDPOINTS.CHALLAN_LIST}?fm_dt=${encodeURIComponent(w.fm)}&to_dt=${encodeURIComponent(w.to)}&gstin=${encodeURIComponent(cleanGstin)}`;
+      const res = await GSTHttp.requestJson({ hostType: 'payment', path, method: 'GET', settings });
+      const rows = extractChallanListFromResponse(res);
+      for (const item of rows) {
+        if (item && item.cpin) byCpin.set(String(item.cpin), item);
+      }
+      if (w.isCompleted) {
+        nextSyncedQuarters[w.key] = true;
+      }
+    }
+
+    const merged = Array.from(byCpin.values());
+    await GSTDB.upsertChallans(cleanGstin, fyStr, merged);
+    await GSTDB.saveAuthSnapshot(cleanGstin, {
+      challanSyncedQuarters: Object.assign({}, authSnap.challanSyncedQuarters || {}, {
+        [fyStr]: nextSyncedQuarters,
+      }),
+    });
+
+    return GSTDB.getChallansForFY(cleanGstin, fyStr);
+  }
+
+  async function getStatesMaster(settings) {
+    if (cachedStatesMap) return cachedStatesMap;
+    try {
+      const res = await GSTHttp.requestJson({
         hostType: 'payment',
-        path: `${V2_ENDPOINTS.CHALLAN_LIST}?fdate=${encodeURIComponent(w.fdate)}&tdate=${encodeURIComponent(w.tdate)}`,
+        path: V2_ENDPOINTS.ALL_STATES,
         method: 'GET',
         settings,
       });
-
-      if (!listRes.ok || !listRes.data || !Array.isArray(listRes.data.chln_list)) {
-        const errMsg =
-          (listRes.data && listRes.data.error && listRes.data.error.message) ||
-          (listRes.data && listRes.data.message) ||
-          'Failed to fetch challan list.';
-        throw new Error(errMsg);
-      }
-
-      for (const ch of listRes.data.chln_list) {
-        if (!ch || !ch.cpin) continue;
-        const cpinKey = String(ch.cpin).trim();
-        if (seenCpins.has(cpinKey)) continue;
-        seenCpins.add(cpinKey);
-        rawChallans.push(ch);
-      }
-    }
-
-    const enriched = [];
-    for (const ch of rawChallans) {
-      let summary = null;
-      try {
-        const sumRes = await GSTHttp.requestJson({
-          hostType: 'payment',
-          path: `${V2_ENDPOINTS.CHALLAN_SUMMARY}?cpin=${encodeURIComponent(ch.cpin)}`,
-          method: 'GET',
-          settings,
-        });
-        if (sumRes.ok && sumRes.data && typeof sumRes.data === 'object') {
-          summary = sumRes.data;
+      const list = (res.ok && res.data && res.data.data) || [];
+      if (Array.isArray(list) && list.length > 0) {
+        const map = {};
+        for (const s of list) {
+          if (s && s.c) map[String(s.c)] = s;
         }
-      } catch {
-        // fallback to list row metadata
+        cachedStatesMap = map;
+        return map;
       }
-      enriched.push(Object.assign({}, ch, summary || {}));
-    }
-
-    return enriched;
+    } catch {}
+    return {};
   }
 
   async function fetchChallanReceiptData(cpin, settings) {
-    const res = await GSTHttp.requestJson({
-      hostType: 'payment',
-      path: `${V2_ENDPOINTS.CHALLAN_RECEIPT}?cpin=${encodeURIComponent(cpin)}`,
-      method: 'GET',
-      settings,
-    });
-    if (!res.ok || !res.data || typeof res.data !== 'object') {
-      throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to load challan receipt.');
+    const [rcpRes, statesMap] = await Promise.all([
+      GSTHttp.requestJson({
+        hostType: 'payment',
+        path: `${V2_ENDPOINTS.CHALLAN_RECEIPT}?cpin=${encodeURIComponent(cpin)}`,
+        method: 'GET',
+        settings,
+      }),
+      getStatesMaster(settings),
+    ]);
+
+    let data = rcpRes.ok && rcpRes.data && rcpRes.data.cpin ? rcpRes.data : null;
+    if (!data) {
+      const sumRes = await GSTHttp.requestJson({
+        hostType: 'payment',
+        path: `${V2_ENDPOINTS.CHALLAN_SUMMARY}?cpin=${encodeURIComponent(cpin)}`,
+        method: 'GET',
+        settings,
+      });
+      if (sumRes.ok && sumRes.data && sumRes.data.cpin) {
+        data = sumRes.data;
+      }
     }
-    return res.data;
+    if (!data) {
+      const errMsg =
+        (rcpRes && rcpRes.data && rcpRes.data.error && rcpRes.data.error.message) ||
+        `Unable to fetch challan receipt details for CPIN ${cpin}.`;
+      throw new Error(errMsg);
+    }
+
+    const stInfo = statesMap[String(data.sgst_state_cd || data.state_cd || '')] || null;
+    if (stInfo) {
+      data.stNam = stInfo.n;
+      data.ut = stInfo.u;
+    }
+    return data;
   }
 
   // -------------------- RCM LIABILITY / ITC LEDGER (AUG 2024+) --------------------
