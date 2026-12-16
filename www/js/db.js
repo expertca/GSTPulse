@@ -128,6 +128,56 @@
     );
     if (global.GSTVault) {
       await GSTVault.removePassword(gstin);
+      if (typeof GSTVault.clearSessionToken === 'function') {
+        await GSTVault.clearSessionToken(gstin);
+      }
+    }
+  }
+
+  async function clearClientSpecificData(gstin, options = {}) {
+    const cleanGstin = String(gstin || '').trim().toUpperCase();
+    if (!cleanGstin) return;
+
+    await db.transaction(
+      'rw',
+      [db.taxpayers, db.filingPrefs, db.returns, db.authSnapshots, db.returnPayloads, db.challans, db.ledgerStatements],
+      async () => {
+        if (options.returns) {
+          await db.returns.where('gstin').equals(cleanGstin).delete();
+        }
+        if (options.returnPayloads) {
+          await db.returnPayloads.where('gstin').equals(cleanGstin).delete();
+        }
+        if (options.authSnapshots) {
+          await db.authSnapshots.delete(cleanGstin);
+        }
+        if (options.ledgerStatements) {
+          await db.ledgerStatements.where('gstin').equals(cleanGstin).delete();
+        }
+        if (options.challans) {
+          await db.challans.where('gstin').equals(cleanGstin).delete();
+        }
+        if (options.filingPrefs) {
+          await db.filingPrefs.where('gstin').equals(cleanGstin).delete();
+        }
+        if (options.credentials) {
+          const existing = await db.taxpayers.get(cleanGstin);
+          if (existing) {
+            existing.portalUsername = '';
+            existing.credStatus = 'NONE';
+            existing.lastAuthSync = null;
+            existing.updatedAt = new Date().toISOString();
+            await db.taxpayers.put(existing);
+          }
+        }
+      }
+    );
+
+    if (options.credentials && global.GSTVault) {
+      await GSTVault.removePassword(cleanGstin);
+      if (typeof GSTVault.clearSessionToken === 'function') {
+        await GSTVault.clearSessionToken(cleanGstin);
+      }
     }
   }
 
@@ -346,12 +396,16 @@
     const fyStr = String(fy);
     const cleanType = String(type || 'cash').toLowerCase();
     const id = `${cleanGstin}_${fyStr}_${cleanType}`;
+    const stampedPayload =
+      payload && typeof payload === 'object'
+        ? Object.assign({}, payload, { stmtSchemaVer: 2 })
+        : payload;
     await db.ledgerStatements.put({
       id,
       gstin: cleanGstin,
       fy: fyStr,
       type: cleanType,
-      payload,
+      payload: stampedPayload,
       updatedAt: new Date().toISOString(),
     });
   }
@@ -670,6 +724,7 @@
     saveSettings,
     upsertTaxpayer,
     deleteTaxpayer,
+    clearClientSpecificData,
     saveFilingPref,
     getFilingPrefsForFY,
     mergeReturnsForFY,

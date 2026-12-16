@@ -2244,41 +2244,37 @@
         txRowsXml +
         makeRcmBalRow(rows.length + 2, 'Closing Balance', cls, clsTot);
     } else if (isCash) {
+      const subHeads = ['Tax', 'Interest', 'Penalty', 'Fee', 'Others', 'Total'];
       headers = [
         'Sr. No.',
-        'Date of Deposit / Debit',
-        'Time of Deposit',
-        'Reporting Date (Bank)',
+        'Date of deposit/Debit',
+        'Time of deposit',
+        'Reporting date (by bank)',
         'Reference No.',
-        'Tax Period',
+        'Tax Period, if applicable',
         'Description',
-        'Transaction Type',
-        'IGST Tax',
-        'IGST Interest',
-        'IGST Fee',
-        'IGST Penalty',
-        'IGST Others',
-        'IGST Total',
-        'CGST Tax',
-        'CGST Interest',
-        'CGST Fee',
-        'CGST Penalty',
-        'CGST Others',
-        'CGST Total',
-        'SGST Tax',
-        'SGST Interest',
-        'SGST Fee',
-        'SGST Penalty',
-        'SGST Others',
-        'SGST Total',
-        'Cess Total',
-        'Amount Debited/Credited Total',
-        'IGST Balance',
-        'CGST Balance',
-        'SGST Balance',
-        'Cess Balance',
-        'Total Running Balance',
+        'Transaction Type (Debit/Credit)',
+        ...subHeads.map((h) => `IGST Amt ${h}`),
+        ...subHeads.map((h) => `CGST Amt ${h}`),
+        ...subHeads.map((h) => `SGST Amt ${h}`),
+        ...subHeads.map((h) => `CESS Amt ${h}`),
+        ...subHeads.map((h) => `IGST Bal ${h}`),
+        ...subHeads.map((h) => `CGST Bal ${h}`),
+        ...subHeads.map((h) => `SGST Bal ${h}`),
+        ...subHeads.map((h) => `CESS Bal ${h}`),
       ];
+
+      const expandHead = (obj) => {
+        const o = obj || {};
+        return [
+          Number(o.tx || 0),
+          Number(o.intr || 0),
+          Number(o.pen || 0),
+          Number(o.fee || 0),
+          Number(o.oth || 0),
+          Number(o.tot || 0),
+        ];
+      };
 
       bodyRowsXml =
         rows.length === 0
@@ -2289,27 +2285,24 @@
                 const stTxt = isBalRow ? ' ss:StyleID="sub"' : '';
                 const stNum = isBalRow ? ' ss:StyleID="subNum"' : ' ss:StyleID="num"';
                 const trTypeLabel = r.tr_typ === 'Cr' ? 'Credit' : r.tr_typ === 'Dr' ? 'Debit' : (r.tr_typ || '-');
-                const ig = r.igst || {};
-                const cg = r.cgst || {};
-                const sg = r.sgst || {};
-                const cs = r.cess || {};
-                const igb = r.igstbal || {};
-                const cgb = r.cgstbal || {};
-                const sgb = r.sgstbal || {};
-                const csb = r.cessbal || {};
-
-                const numCols = [
-                  Number(ig.tx || 0), Number(ig.intr || 0), Number(ig.fee || 0), Number(ig.pen || 0), Number(ig.oth || 0), Number(ig.tot || 0),
-                  Number(cg.tx || 0), Number(cg.intr || 0), Number(cg.fee || 0), Number(cg.pen || 0), Number(cg.oth || 0), Number(cg.tot || 0),
-                  Number(sg.tx || 0), Number(sg.intr || 0), Number(sg.fee || 0), Number(sg.pen || 0), Number(sg.oth || 0), Number(sg.tot || 0),
-                  Number(cs.tot || 0),
-                  Number(r.tot_tr_amt || 0),
-                  Number(igb.tot || 0),
-                  Number(cgb.tot || 0),
-                  Number(sgb.tot || 0),
-                  Number(csb.tot || 0),
-                  Number(r.tot_rng_bal || 0),
-                ];
+                const amtCells = isBalRow
+                  ? Array(24).fill(`<Cell${stTxt}><Data ss:Type="String">-</Data></Cell>`).join('')
+                  : [
+                      ...expandHead(r.igst),
+                      ...expandHead(r.cgst),
+                      ...expandHead(r.sgst),
+                      ...expandHead(r.cess),
+                    ]
+                      .map((v) => `<Cell${stNum}><Data ss:Type="Number">${v.toFixed(2)}</Data></Cell>`)
+                      .join('');
+                const balCells = [
+                  ...expandHead(r.igstbal),
+                  ...expandHead(r.cgstbal),
+                  ...expandHead(r.sgstbal),
+                  ...expandHead(r.cessbal),
+                ]
+                  .map((v) => `<Cell${stNum}><Data ss:Type="Number">${v.toFixed(2)}</Data></Cell>`)
+                  .join('');
 
                 return (
                   '<Row>' +
@@ -2321,7 +2314,8 @@
                   `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.ret_period || '-')}</Data></Cell>` +
                   `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.desc || '-')}</Data></Cell>` +
                   `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(trTypeLabel)}</Data></Cell>` +
-                  numCols.map((v) => `<Cell${stNum}><Data ss:Type="Number">${v.toFixed(2)}</Data></Cell>`).join('') +
+                  amtCells +
+                  balCells +
                   '</Row>'
                 );
               })
@@ -2672,8 +2666,14 @@
       }
     };
 
-    // Auto-fetch if nothing cached yet for this FY
-    if (!cachedStmt || !Array.isArray(cachedStmt.tr) || cachedStmt.tr.length === 0) {
+    // Auto-fetch if nothing cached yet or if cached under older pre-v2.0.11 schema
+    const hasCurrentSchema = Boolean(
+      cachedStmt &&
+        Number(cachedStmt.stmtSchemaVer || 0) >= 2 &&
+        Array.isArray(cachedStmt.tr) &&
+        cachedStmt.tr.length > 0
+    );
+    if (!hasCurrentSchema) {
       fetchFullFyStmt();
     }
 
@@ -2727,6 +2727,11 @@
         if (isRcm) {
           const customRes = await GSTPremiumApi.fetchRcmLedgerStatement(selectedFy, AppState.settings, tp.activeFrom || '', customRange);
           activeStmt = customRes;
+          const cls = (customRes && customRes.clsbal) || {};
+          const clsEl = document.getElementById('lv-rcm-cls-line');
+          if (clsEl) {
+            clsEl.textContent = `Closing Bal — IGST: ${GSTUI.formatINR(cls.iamt ?? cls.igst ?? 0)} · CGST: ${GSTUI.formatINR(cls.camt ?? cls.cgst ?? 0)} · SGST: ${GSTUI.formatINR(cls.samt ?? cls.sgst ?? 0)} · Cess: ${GSTUI.formatINR(cls.csamt ?? cls.cess ?? 0)}`;
+          }
           document.getElementById('lv-meta-line').textContent = formatStmtPeriodBanner(customRes);
           document.getElementById('lv-tbody').innerHTML = renderRows(customRes);
         } else {
@@ -3105,7 +3110,7 @@
           ${GSTUI.ICONS.key} ${isLoggedThis ? `Refresh Auth Data (${fyLabel})` : `Portal Login & Sync (${fyLabel})`}
         </button>
         <div class="${isLoggedThis ? 'btn-grid' : ''}" style="margin-top:8px">
-          <button type="button" class="btn btn-full" id="cd-open-webview" style="min-height:40px">
+          <button type="button" class="btn btn-full" id="cd-open-webview" style="min-height:40px; color:var(--primary); background:var(--primary-soft); border-color:var(--primary-border)">
             ${GSTUI.ICONS.globe} Open Portal
           </button>
           ${
@@ -3306,7 +3311,10 @@
 
       <div id="cd-profile-to-wrap">${buildClientAnnualTurnoverCardHtml(authSnap, selectedFy, fyLabel)}</div>
 
-      <button type="button" class="btn btn-lg btn-danger btn-full" id="cd-delete" style="margin-top:12px">${GSTUI.ICONS.trash} Remove Taxpayer</button>
+      <div class="btn-grid" style="margin-top:12px">
+        <button type="button" class="btn btn-lg" id="cd-clear-data" style="color:var(--amber); border-color:var(--amber-border)">${GSTUI.ICONS.trash} Clear Data</button>
+        <button type="button" class="btn btn-lg btn-danger" id="cd-delete">${GSTUI.ICONS.trash} Remove Taxpayer</button>
+      </div>
     `;
 
     // TAB 2: RETURNS & PDFs (April -> March sorted, fixed-height scrollable)
@@ -3581,6 +3589,11 @@
       }
     };
 
+    const clearDataBtn = document.getElementById('cd-clear-data');
+    if (clearDataBtn) {
+      clearDataBtn.onclick = () => openClearClientDataSheet(tp);
+    }
+
     document.getElementById('cd-delete').onclick = async () => {
       const ok = await GSTUI.confirmDialog({
         title: 'Remove Taxpayer?',
@@ -3748,6 +3761,93 @@
     };
 
     loadRpCaptcha();
+  }
+
+  function openClearClientDataSheet(tp) {
+    const items = [
+      { key: 'returns', label: 'Return Filing Statuses & ARNs', sub: 'All Financial Years return tracking rows' },
+      { key: 'returnPayloads', label: 'Cached Return PDFs / Summaries', sub: 'Offline GSTR-1, GSTR-3B, CMP-08 & GSTR-7 payloads' },
+      { key: 'authSnapshots', label: 'Ledger Balances, Turnover & Certificates', sub: 'Cash/ITC/RCM balances, annual turnover & RC certificates' },
+      { key: 'ledgerStatements', label: 'Cached Ledger Statements', sub: 'Cash, Credit (ITC) & RCM statement tables' },
+      { key: 'challans', label: 'PMT-06 Challan History & Receipts', sub: 'Synced challan records and offline PDF receipts' },
+      { key: 'filingPrefs', label: 'Quarter Filing Preferences', sub: 'Saved QRMP / Monthly filing preferences' },
+      { key: 'credentials', label: 'Saved Portal Password & Session', sub: 'Encrypted Keystore password & cached login token' },
+    ];
+
+    GSTUI.openSheet(
+      `Clear Client Data · ${tp.alias || tp.tradeName || tp.gstin}`,
+      `
+        <p style="font-size:12px; color:var(--text-secondary); margin:0 0 10px">
+          Select which cached data to delete for <strong class="mono">${GSTUI.esc(tp.gstin)}</strong>. Main client master details (GSTIN, names, type, reg date, contacts &amp; alerts) are preserved.
+        </p>
+
+        <label class="option-row" style="cursor:pointer; margin-bottom:8px; background:var(--primary-soft); border-color:var(--primary-border)">
+          <span style="font-weight:700; color:var(--primary)">Select All (Except Main Master)</span>
+          <input type="checkbox" id="ccd-select-all" checked style="width:17px; height:17px; accent-color:var(--primary)" />
+        </label>
+
+        <div class="settings-stack" style="gap:6px; margin-bottom:12px">
+          ${items
+            .map(
+              (it) => `
+                <label class="option-row" style="cursor:pointer">
+                  <span style="min-width:0; padding-right:8px">
+                    <strong style="display:block; font-size:12px">${GSTUI.esc(it.label)}</strong>
+                    <span style="display:block; font-size:10.5px; color:var(--text-muted); font-weight:500">${GSTUI.esc(it.sub)}</span>
+                  </span>
+                  <input type="checkbox" class="ccd-item-check" data-ccd-key="${GSTUI.esc(it.key)}" checked style="width:16px; height:16px; flex-shrink:0; accent-color:var(--primary)" />
+                </label>
+              `
+            )
+            .join('')}
+        </div>
+
+        <button type="button" class="btn btn-danger btn-full" id="btn-run-clear-client-data">
+          ${GSTUI.ICONS.trash} Delete Selected Data
+        </button>
+      `
+    );
+
+    const selAllEl = document.getElementById('ccd-select-all');
+    const itemChecks = Array.from(document.querySelectorAll('.ccd-item-check'));
+    selAllEl.onchange = () => {
+      const checked = Boolean(selAllEl.checked);
+      itemChecks.forEach((cb) => {
+        cb.checked = checked;
+      });
+    };
+    itemChecks.forEach((cb) => {
+      cb.onchange = () => {
+        selAllEl.checked = itemChecks.every((x) => x.checked);
+      };
+    });
+
+    document.getElementById('btn-run-clear-client-data').onclick = async () => {
+      const selectedOpts = {};
+      let anyChecked = false;
+      itemChecks.forEach((cb) => {
+        selectedOpts[cb.dataset.ccdKey] = Boolean(cb.checked);
+        if (cb.checked) anyChecked = true;
+      });
+      if (!anyChecked) {
+        GSTUI.toast('Select at least one data item to clear.', 'warning');
+        return;
+      }
+
+      await GSTDB.clearClientSpecificData(tp.gstin, selectedOpts);
+      if (
+        selectedOpts.credentials &&
+        AppState.activeSession &&
+        String(AppState.activeSession.gstin || '').toUpperCase() === tp.gstin
+      ) {
+        AppState.activeSession = null;
+      }
+      GSTUI.closeSheet();
+      await loadData();
+      await scheduleAllDueNotifications();
+      render();
+      GSTUI.toast('Selected client data cleared (main master kept).', 'success');
+    };
   }
 
   function openEditCommunicationSheet(tp) {

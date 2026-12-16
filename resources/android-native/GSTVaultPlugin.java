@@ -380,6 +380,7 @@ public class GSTVaultPlugin extends Plugin {
             String cookieVal = "AuthToken=" + token + "; Path=/; Domain=.gst.gov.in; Secure";
             cm.setCookie("https://services.gst.gov.in", cookieVal);
             cm.setCookie("https://return.gst.gov.in", cookieVal);
+            cm.setCookie("https://payment.gst.gov.in", cookieVal);
             cm.setCookie("https://www.gst.gov.in", cookieVal);
             cm.flush();
             JSObject ret = new JSObject();

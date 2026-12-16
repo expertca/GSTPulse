@@ -195,33 +195,75 @@
     };
   }
 
+  function getCmp08PeriodCandidates(rtnPrd) {
+    const raw = String(rtnPrd || '').trim().toUpperCase();
+    const m = raw.match(/^(\d{2})(\d{4})$/);
+    if (!m) return [raw];
+    const p = m[1];
+    const y = parseInt(m[2], 10);
+    if (p === '13' || p === '06') return [`13${y}`, `06${y}`];
+    if (p === '14' || p === '09') return [`14${y}`, `09${y}`];
+    if (p === '15' || p === '12') return [`15${y}`, `12${y}`];
+    if (p === '16') return [`16${y}`, `03${y + 1}`];
+    if (p === '03') return [`16${y - 1}`, `03${y}`];
+    return [raw];
+  }
+
   async function fetchCmp08PdfBundle(tp, rtnPrd, settings) {
-    const formRes = await fetchFormDetails(rtnPrd, 'CMP08', settings);
+    const candidates = getCmp08PeriodCandidates(rtnPrd);
+    let formRes = null;
+    let resolvedFormPrd = candidates[0];
+    let lastFormErr = null;
+
+    for (const cand of candidates) {
+      try {
+        formRes = await fetchFormDetails(cand, 'CMP08', settings);
+        resolvedFormPrd = cand;
+        break;
+      } catch (err) {
+        lastFormErr = err;
+      }
+    }
+    if (!formRes) {
+      throw lastFormErr || new Error('Unable to load CMP-08 form details.');
+    }
     assertReturnIsFiled(formRes, 'CMP-08');
 
-    const cmpRes = await GSTHttp.requestJson({
-      hostType: 'return',
-      path: `${V2_ENDPOINTS.CMP08_GET}?gstin=${encodeURIComponent(tp.gstin)}&ret_period=${encodeURIComponent(rtnPrd)}`,
-      method: 'GET',
-      settings,
-    });
+    const orderedCmpPrds = [resolvedFormPrd, ...candidates.filter((c) => c !== resolvedFormPrd)];
+    let cmpData = null;
+    let resolvedCmpPrd = resolvedFormPrd;
+    let lastCmpErrMsg = '';
 
-    if (!cmpRes.ok || !cmpRes.data || Number(cmpRes.data.status) !== 1 || !cmpRes.data.data) {
-      throw new Error(
+    for (const cand of orderedCmpPrds) {
+      const cmpRes = await GSTHttp.requestJson({
+        hostType: 'return',
+        path: `${V2_ENDPOINTS.CMP08_GET}?gstin=${encodeURIComponent(tp.gstin)}&ret_period=${encodeURIComponent(cand)}`,
+        method: 'GET',
+        settings,
+      });
+      if (cmpRes.ok && cmpRes.data && Number(cmpRes.data.status) === 1 && cmpRes.data.data) {
+        cmpData = cmpRes.data.data;
+        resolvedCmpPrd = cand;
+        break;
+      }
+      lastCmpErrMsg =
         (cmpRes.data && cmpRes.data.error && cmpRes.data.error.message) ||
-          'Failed to fetch CMP-08 summary from GST portal.'
-      );
+        'Failed to fetch CMP-08 summary from GST portal.';
+    }
+
+    if (!cmpData) {
+      throw new Error(lastCmpErrMsg || 'Failed to fetch CMP-08 summary from GST portal.');
     }
 
     return {
       gstin: tp.gstin,
-      rtnPrd,
+      rtnPrd: resolvedCmpPrd,
       taxpayer: {
         legalName: tp.legalName || '',
         tradeName: tp.tradeName || '',
       },
       formDetails: formRes,
-      payload: cmpRes.data.data,
+      payload: cmpData,
     };
   }
 
@@ -539,39 +581,95 @@
   }
 
   // -------------------- SMART CHALLAN HISTORY & RECEIPT (PMT-06) --------------------
-  async function fetchSmartChallanHistory(fy, settings, customRange, activeFromIso = '') {
-    const fyNum = parseInt(String(fy), 10);
-    let fdate = '';
-    let tdate = '';
+  function parseDDMMYYYYDate(str) {
+    const m = String(str || '').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (!m) return null;
+    const d = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
 
-    if (customRange && customRange.fdate && customRange.tdate) {
-      fdate = customRange.fdate;
-      tdate = customRange.tdate;
+  function splitDateRangeIntoChunks(startDate, endDate, maxDays = 88) {
+    const chunks = [];
+    if (!(startDate instanceof Date) || !(endDate instanceof Date) || endDate < startDate) {
+      return chunks;
+    }
+    let cursor = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
+    const finalEnd = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate());
+    while (cursor <= finalEnd) {
+      const chunkEnd = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + maxDays);
+      const boundedEnd = chunkEnd > finalEnd ? finalEnd : chunkEnd;
+      chunks.push({
+        fdate: formatDDMMYYYY(cursor),
+        tdate: formatDDMMYYYY(boundedEnd),
+      });
+      cursor = new Date(boundedEnd.getFullYear(), boundedEnd.getMonth(), boundedEnd.getDate() + 1);
+    }
+    return chunks;
+  }
+
+  async function fetchSmartChallanHistory(gstinOrFy, fyOrSettings, settingsOrRange, optionsOrActiveFrom = '') {
+    const firstArgStr = String(gstinOrFy || '').trim();
+    const isGstinFirst = firstArgStr.length === 15 && /^[0-9]{2}[A-Z0-9]{13}$/i.test(firstArgStr);
+
+    const fyNum = parseInt(String(isGstinFirst ? fyOrSettings : gstinOrFy), 10);
+    const settings = isGstinFirst ? settingsOrRange : fyOrSettings;
+    const opts = isGstinFirst
+      ? (optionsOrActiveFrom && typeof optionsOrActiveFrom === 'object' ? optionsOrActiveFrom : {})
+      : (settingsOrRange && typeof settingsOrRange === 'object'
+          ? settingsOrRange
+          : { activeFrom: String(optionsOrActiveFrom || '') });
+
+    const activeFromIso = String(opts.activeFrom || '');
+    let startDt = null;
+    let endDt = null;
+
+    if (opts.customStart instanceof Date && opts.customEnd instanceof Date) {
+      startDt = opts.customStart;
+      endDt = opts.customEnd;
+    } else if (opts.fdate && opts.tdate) {
+      startDt = parseDDMMYYYYDate(opts.fdate);
+      endDt = parseDDMMYYYYDate(opts.tdate);
     } else {
       const { fyStart, effectiveEnd } = getFyDateBounds(fyNum, activeFromIso);
-      if (effectiveEnd < fyStart) {
-        return [];
+      startDt = fyStart;
+      endDt = effectiveEnd;
+    }
+
+    if (!startDt || !endDt || endDt < startDt) {
+      return [];
+    }
+
+    const windows = splitDateRangeIntoChunks(startDt, endDt, 88);
+    const rawChallans = [];
+    const seenCpins = new Set();
+
+    for (const w of windows) {
+      const listRes = await GSTHttp.requestJson({
+        hostType: 'payment',
+        path: `${V2_ENDPOINTS.CHALLAN_LIST}?fdate=${encodeURIComponent(w.fdate)}&tdate=${encodeURIComponent(w.tdate)}`,
+        method: 'GET',
+        settings,
+      });
+
+      if (!listRes.ok || !listRes.data || !Array.isArray(listRes.data.chln_list)) {
+        const errMsg =
+          (listRes.data && listRes.data.error && listRes.data.error.message) ||
+          (listRes.data && listRes.data.message) ||
+          'Failed to fetch challan list.';
+        throw new Error(errMsg);
       }
-      fdate = formatDDMMYYYY(fyStart);
-      tdate = formatDDMMYYYY(effectiveEnd);
+
+      for (const ch of listRes.data.chln_list) {
+        if (!ch || !ch.cpin) continue;
+        const cpinKey = String(ch.cpin).trim();
+        if (seenCpins.has(cpinKey)) continue;
+        seenCpins.add(cpinKey);
+        rawChallans.push(ch);
+      }
     }
 
-    const listRes = await GSTHttp.requestJson({
-      hostType: 'payment',
-      path: `${V2_ENDPOINTS.CHALLAN_LIST}?fdate=${encodeURIComponent(fdate)}&tdate=${encodeURIComponent(tdate)}`,
-      method: 'GET',
-      settings,
-    });
-
-    if (!listRes.ok || !listRes.data || !Array.isArray(listRes.data.chln_list)) {
-      throw new Error((listRes.data && listRes.data.error && listRes.data.error.message) || 'Failed to fetch challan list.');
-    }
-
-    const challans = listRes.data.chln_list;
     const enriched = [];
-
-    for (const ch of challans) {
-      if (!ch || !ch.cpin) continue;
+    for (const ch of rawChallans) {
       let summary = null;
       try {
         const sumRes = await GSTHttp.requestJson({
@@ -669,6 +767,7 @@
     const seen = new Set();
     let firstMeta = null;
     let lastMeta = null;
+    let adjustedOpnbal = null;
 
     for (const w of windows) {
       const res = await GSTHttp.requestJson({
@@ -680,11 +779,20 @@
       if (!res.ok || !res.data || typeof res.data !== 'object') {
         throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch RCM Ledger statement.');
       }
-      if (!firstMeta) firstMeta = res.data;
+      if (!firstMeta) {
+        firstMeta = res.data;
+        adjustedOpnbal = res.data.opnbal || null;
+      }
       lastMeta = res.data;
       const trList = Array.isArray(res.data.tr) ? res.data.tr : [];
       for (const r of trList) {
-        if (!isRcmEntryInFy(r, fyNum)) continue;
+        if (!isRcmEntryInFy(r, fyNum)) {
+          // Advance opening balance past prior-FY returns filed in April (e.g. Mar-26 filed 18/04/2026)
+          if (combinedRows.length === 0 && r && r.clsbal) {
+            adjustedOpnbal = r.clsbal;
+          }
+          continue;
+        }
         const key = `${r.trandt || ''}_${r.refno || ''}_${r.rtnprd || ''}_${r.desc || ''}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -692,7 +800,7 @@
       }
     }
 
-    const opnbal = (firstMeta && firstMeta.opnbal) || (lastMeta && lastMeta.opnbal) || {};
+    const opnbal = adjustedOpnbal || (firstMeta && firstMeta.opnbal) || (lastMeta && lastMeta.opnbal) || {};
     const clsbal =
       combinedRows.length > 0 && combinedRows[combinedRows.length - 1].clsbal
         ? combinedRows[combinedRows.length - 1].clsbal

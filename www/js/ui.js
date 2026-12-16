@@ -545,9 +545,16 @@
                   </div>
 
                   <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap">
-                    <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${esc(tp.gstin)}">
-                      ${esc(tp.gstin)} ${ICONS.copy}
-                    </button>
+                    <div style="display:flex; align-items:center; gap:5px">
+                      <button type="button" class="copy-pill mono" data-action="copy-text" data-value="${esc(tp.gstin)}">
+                        ${esc(tp.gstin)} ${ICONS.copy}
+                      </button>
+                      ${
+                        tp.portalUsername
+                          ? `<span class="copy-pill" title="Portal login saved" style="padding:3px 6px; color:var(--primary); background:var(--primary-soft); border-color:var(--primary-border)">${ICONS.lock}</span>`
+                          : ''
+                      }
+                    </div>
                     <div style="display:flex; align-items:center; gap:8px; font-size:11px; color:var(--text-secondary)" class="tabular">
                       <span>Regd: <strong style="color:var(--text)">${esc(regDateStr)}</strong></span>
                       <span style="font-weight:700; color:${isCancelled ? 'var(--rose)' : 'var(--emerald)'}">${isCancelled ? 'Cancelled' : 'Active'}</span>

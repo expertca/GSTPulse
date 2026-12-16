@@ -818,6 +818,9 @@
     try {
       const fetchOpts = Object.assign({ activeFrom: tp.activeFrom || '' }, options);
       const list = await GSTPremiumApi.fetchSmartChallanHistory(tp.gstin, fy, getSettings(), fetchOpts);
+      if (global.GSTDB && typeof GSTDB.upsertChallans === 'function') {
+        await GSTDB.upsertChallans(tp.gstin, fy, list);
+      }
       containerEl.innerHTML = renderChallanCardsHtml(list, fyLabel, isProActive);
       bindChallanRowHandlers(tp, fy, containerEl, ensureSessionFn);
       GSTUI.toast(`Loaded ${list.length} challan(s) for FY ${fyLabel}.`, 'success');

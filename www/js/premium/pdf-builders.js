@@ -1951,6 +1951,33 @@ Designation / Status: ${desig}`,
   }
 
 
+  function formatLedgerMonYY(prdStr) {
+    const clean = String(prdStr || '').replace(/[^0-9]/g, '');
+    if (clean.length < 6) return prdStr || '-';
+    const MON_SHORT = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const first4 = parseInt(clean.slice(0, 4), 10);
+    let mm = 0;
+    let yyyy = '';
+    if (first4 >= 2017 && first4 <= 2099) {
+      yyyy = clean.slice(0, 4);
+      mm = parseInt(clean.slice(4, 6), 10);
+    } else {
+      mm = parseInt(clean.slice(0, 2), 10);
+      yyyy = clean.slice(2, 6);
+    }
+    if (mm >= 1 && mm <= 12 && yyyy.length === 4) {
+      return `${MON_SHORT[mm]}-${yyyy.slice(-2)}`;
+    }
+    return prdStr || '-';
+  }
+
+  function formatRcmDateDMY(dtStr) {
+    const s = String(dtStr || '').trim();
+    const m = s.match(/^(\d{4})[\/-](\d{2})[\/-](\d{2})$/);
+    if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+    return s || '-';
+  }
+
   // -------------------- 5. ELECTRONIC CASH LEDGER STATEMENT PDF --------------------
   function buildCashLedgerStatementPdfDocDef(tp, stmtData, fyLabel) {
     const rows = Array.isArray(stmtData && stmtData.tr) ? stmtData.tr : [];
@@ -1984,18 +2011,21 @@ Designation / Status: ${desig}`,
       ],
     ];
 
-    rows.forEach((r, idx) => {
+    let txSeq = 0;
+    rows.forEach((r) => {
       const isBalRow = !r.tr_typ;
+      if (!isBalRow) txSeq++;
+      const srLabel = isBalRow ? '-' : String(txSeq);
       const fill = isBalRow ? '#F1F5F9' : undefined;
       const trTypeLabel = r.tr_typ === 'Cr' ? 'Credit' : r.tr_typ === 'Dr' ? 'Debit' : (r.tr_typ || '-');
       const dashCell = { text: '-', alignment: 'center', fillColor: fill };
       body.push([
-        { text: String(idx + 1), alignment: 'center', fillColor: fill },
+        { text: srLabel, alignment: 'center', fillColor: fill },
         { text: r.dpt_dt || '-', fillColor: fill },
         { text: r.dpt_time || '-', fillColor: fill },
         { text: r.rpt_dt || '-', fillColor: fill },
         { text: r.refNo || r.ref_no || '-', fillColor: fill },
-        { text: r.ret_period || '-', fillColor: fill },
+        { text: formatLedgerMonYY(r.ret_period), fillColor: fill },
         { text: r.desc || '-', bold: isBalRow, fillColor: fill },
         { text: trTypeLabel, alignment: 'center', bold: true, fillColor: fill },
         isBalRow ? dashCell : { text: fmt2(r.igst && r.igst.tot), alignment: 'right', fillColor: fill },
@@ -2071,16 +2101,19 @@ Designation / Status: ${desig}`,
       ],
     ];
 
-    rows.forEach((r, idx) => {
+    let txSeq = 0;
+    rows.forEach((r) => {
       const isBalRow = !r.tr_typ;
+      if (!isBalRow) txSeq++;
+      const srLabel = isBalRow ? '-' : String(txSeq);
       const fill = isBalRow ? '#F1F5F9' : undefined;
       const trTypeLabel = r.tr_typ === 'Cr' ? 'Credit' : r.tr_typ === 'Dr' ? 'Debit' : (r.tr_typ || '-');
       const dashCell = { text: '-', alignment: 'center', fillColor: fill };
       body.push([
-        { text: String(idx + 1), alignment: 'center', fillColor: fill },
+        { text: srLabel, alignment: 'center', fillColor: fill },
         { text: r.dt || '-', fillColor: fill },
         { text: r.ref_no || '-', fillColor: fill },
-        { text: r.ret_period || '-', fillColor: fill },
+        { text: formatLedgerMonYY(r.ret_period), fillColor: fill },
         { text: r.desc || '-', bold: isBalRow, fillColor: fill },
         { text: trTypeLabel, alignment: 'center', bold: true, fillColor: fill },
         isBalRow ? dashCell : { text: fmt2(r.igstTaxAmt), alignment: 'right', fillColor: fill },
@@ -2788,9 +2821,9 @@ Designation / Status: ${desig}`,
 
       body.push([
         { text: String(idx + 2), alignment: 'center' },
-        r.trandt || '-',
+        formatRcmDateDMY(r.trandt),
         r.refno || '-',
-        r.rtnprd || '-',
+        formatLedgerMonYY(r.rtnprd),
         r.desc || '-',
         { text: fmt2(d31.igst), alignment: 'right' },
         { text: fmt2(d31.cgst), alignment: 'right' },
