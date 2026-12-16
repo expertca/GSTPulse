@@ -560,7 +560,7 @@ button:disabled {
   letter-spacing: 0.02em;
 }
 .type-regular { background: var(--primary-soft); color: var(--primary); border: 1px solid var(--primary-border); }
-.type-composition { background: var(--violet-bg); color: var(--violet); border: 1px solid var(--violet-border); }
+.type-composition, .type-comp { background: var(--violet-bg); color: var(--violet); border: 1px solid var(--violet-border); }
 .type-tds { background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber-border); }
 .type-cancelled { background: var(--rose-bg); color: var(--rose); border: 1px solid var(--rose-border); }
 
@@ -3159,4 +3159,56 @@ button:disabled {
   background: var(--emerald-soft);
   border: 1px solid rgba(5, 150, 105, 0.28);
   white-space: nowrap;
+}
+
+/* ==========================================================================
+   v2.0.11: 5-Tab Sticky Client View, Sticky Sub-Controls & Sticky Table Heads
+   ========================================================================== */
+.client-tabs-5 {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  padding: 4px;
+  border-radius: 12px;
+  margin-bottom: 10px;
+  box-shadow: var(--shadow-xs);
+}
+
+.client-tabs-5 .client-tab-btn {
+  padding: 7px 2px;
+  font-size: 11px;
+}
+
+.client-sub-sticky {
+  position: sticky;
+  top: 44px;
+  z-index: 18;
+  background: var(--bg);
+  padding: 4px 0 8px;
+  margin-top: 0 !important;
+}
+
+.sticky-table-box {
+  max-height: 54vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.sticky-table-box .hist-table {
+  margin: 0;
+}
+
+.sticky-table-box .hist-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--surface-subtle);
+  box-shadow: inset 0 -1px 0 var(--border);
 }

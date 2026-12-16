@@ -88,6 +88,44 @@
     return true;
   }
 
+  const SESSION_INDEX_KEY = 'gstpulse_session_index_v1';
+
+  function readSessionIndex() {
+    try {
+      const raw = localStorage.getItem(SESSION_INDEX_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writeSessionIndex(mapObj) {
+    try {
+      localStorage.setItem(SESSION_INDEX_KEY, JSON.stringify(mapObj || {}));
+    } catch {
+      // ignore
+    }
+  }
+
+  function getCachedSessionsList() {
+    const map = readSessionIndex();
+    const now = Date.now();
+    const valid = [];
+    let dirty = false;
+    for (const [g, info] of Object.entries(map)) {
+      if (!info || now - Number(info.savedAt || 0) > SESSION_TTL_MS) {
+        delete map[g];
+        dirty = true;
+      } else {
+        valid.push(info);
+      }
+    }
+    if (dirty) writeSessionIndex(map);
+    valid.sort((a, b) => Number(b.savedAt || 0) - Number(a.savedAt || 0));
+    return valid;
+  }
+
   function getLastSessionGstin() {
     try {
       return String(localStorage.getItem(LAST_SESSION_KEY) || '').trim().toUpperCase();
@@ -105,10 +143,20 @@
     }
   }
 
-  async function cacheSessionToken(gstin) {
+  async function cacheSessionToken(gstin, meta = {}) {
     const cleanGstin = String(gstin || '').trim().toUpperCase();
     if (!cleanGstin) return false;
     setLastSessionGstin(cleanGstin);
+
+    const map = readSessionIndex();
+    const prev = map[cleanGstin] || {};
+    map[cleanGstin] = {
+      gstin: cleanGstin,
+      bname: String(meta.bname || prev.bname || '').trim(),
+      Llogin: String(meta.Llogin || prev.Llogin || new Date().toLocaleString('en-IN')),
+      savedAt: Date.now(),
+    };
+    writeSessionIndex(map);
 
     const plugin = getVaultPlugin();
     if (GSTHttp.isNativeCapacitor() && plugin && typeof plugin.getAuthTokenCookie === 'function') {
@@ -127,7 +175,7 @@
         // non-blocking
       }
     }
-    return false;
+    return true;
   }
 
   async function restoreCachedSessionToken(gstin) {
@@ -136,12 +184,20 @@
 
     const plugin = getVaultPlugin();
     if (!GSTHttp.isNativeCapacitor() || !plugin || typeof plugin.setAuthTokenCookie !== 'function') {
-      return false;
+      const idx = readSessionIndex();
+      return Boolean(idx[cleanGstin] && Date.now() - Number(idx[cleanGstin].savedAt || 0) <= SESSION_TTL_MS);
     }
 
     try {
       const raw = await getRawSecret(sessionKeyFor(cleanGstin));
-      if (!raw) return false;
+      if (!raw) {
+        const map = readSessionIndex();
+        if (map[cleanGstin]) {
+          delete map[cleanGstin];
+          writeSessionIndex(map);
+        }
+        return false;
+      }
       const parsed = JSON.parse(raw);
       if (!parsed || !parsed.token || parsed.gstin !== cleanGstin) {
         await clearSessionToken(cleanGstin);
@@ -152,6 +208,7 @@
         return false;
       }
       await plugin.setAuthTokenCookie({ token: parsed.token });
+      setLastSessionGstin(cleanGstin);
       return true;
     } catch {
       return false;
@@ -170,10 +227,25 @@
   async function clearSessionToken(gstin) {
     const cleanGstin = String(gstin || '').trim().toUpperCase();
     if (!cleanGstin) return;
+    const map = readSessionIndex();
+    delete map[cleanGstin];
+    writeSessionIndex(map);
+
     if (getLastSessionGstin() === cleanGstin) {
-      setLastSessionGstin('');
+      const remaining = getCachedSessionsList();
+      setLastSessionGstin(remaining.length > 0 ? remaining[0].gstin : '');
     }
     await removeRawSecret(sessionKeyFor(cleanGstin));
+  }
+
+  async function clearAllSessionTokens() {
+    const map = readSessionIndex();
+    for (const g of Object.keys(map)) {
+      await removeRawSecret(sessionKeyFor(g));
+    }
+    writeSessionIndex({});
+    setLastSessionGstin('');
+    await clearAuthTokenCookie();
   }
 
   async function openPortalWebView(url, title) {
@@ -397,11 +469,13 @@
     savePassword,
     getPassword,
     removePassword,
+    getCachedSessionsList,
     getLastSessionGstin,
     setLastSessionGstin,
     cacheSessionToken,
     restoreCachedSessionToken,
     clearSessionToken,
+    clearAllSessionTokens,
     clearAuthTokenCookie,
     openPortalWebView,
     openExternalBrowser,

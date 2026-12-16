@@ -1956,61 +1956,86 @@ Designation / Status: ${desig}`,
     const rows = Array.isArray(stmtData && stmtData.tr) ? stmtData.tr : [];
     const body = [
       [
-        { text: 'Date / Time', bold: true, fillColor: '#002060', color: '#fff' },
-        { text: 'Ref / CPIN', bold: true, fillColor: '#002060', color: '#fff' },
-        { text: 'Period', bold: true, fillColor: '#002060', color: '#fff' },
-        { text: 'Description', bold: true, fillColor: '#002060', color: '#fff' },
-        { text: 'Dr/Cr', bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
-        { text: 'IGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
-        { text: 'CGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
-        { text: 'SGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
-        { text: 'Total (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
-        { text: 'Balance (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: 'Sr.', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        { text: 'Date', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Time', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Rpt Date', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Reference No.', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Period', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Description', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Type', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        { text: 'Amount debited / credited (₹)', colSpan: 5, bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        {}, {}, {}, {},
+        { text: 'Balance (₹)', colSpan: 5, bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        {}, {}, {}, {},
+      ],
+      [
+        {}, {}, {}, {}, {}, {}, {}, {},
+        { text: 'IGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'CGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'SGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Cess', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Total', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'IGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'CGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'SGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Cess', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Total', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
       ],
     ];
 
-    for (const r of rows) {
+    rows.forEach((r, idx) => {
       const isBalRow = !r.tr_typ;
       const fill = isBalRow ? '#F1F5F9' : undefined;
+      const trTypeLabel = r.tr_typ === 'Cr' ? 'Credit' : r.tr_typ === 'Dr' ? 'Debit' : (r.tr_typ || '-');
+      const dashCell = { text: '-', alignment: 'center', fillColor: fill };
       body.push([
-        { text: `${r.dpt_dt || '-'}${r.dpt_time ? ' ' + r.dpt_time : ''}`, fillColor: fill },
+        { text: String(idx + 1), alignment: 'center', fillColor: fill },
+        { text: r.dpt_dt || '-', fillColor: fill },
+        { text: r.dpt_time || '-', fillColor: fill },
+        { text: r.rpt_dt || '-', fillColor: fill },
         { text: r.refNo || r.ref_no || '-', fillColor: fill },
         { text: r.ret_period || '-', fillColor: fill },
         { text: r.desc || '-', bold: isBalRow, fillColor: fill },
-        { text: r.tr_typ || '-', alignment: 'center', bold: true, fillColor: fill },
-        { text: fmt2(r.igst && r.igst.tot), alignment: 'right', fillColor: fill },
-        { text: fmt2(r.cgst && r.cgst.tot), alignment: 'right', fillColor: fill },
-        { text: fmt2(r.sgst && r.sgst.tot), alignment: 'right', fillColor: fill },
-        { text: fmt2(r.tot_tr_amt), alignment: 'right', bold: true, fillColor: fill },
+        { text: trTypeLabel, alignment: 'center', bold: true, fillColor: fill },
+        isBalRow ? dashCell : { text: fmt2(r.igst && r.igst.tot), alignment: 'right', fillColor: fill },
+        isBalRow ? dashCell : { text: fmt2(r.cgst && r.cgst.tot), alignment: 'right', fillColor: fill },
+        isBalRow ? dashCell : { text: fmt2(r.sgst && r.sgst.tot), alignment: 'right', fillColor: fill },
+        isBalRow ? dashCell : { text: fmt2(r.cess && r.cess.tot), alignment: 'right', fillColor: fill },
+        isBalRow ? dashCell : { text: fmt2(r.tot_tr_amt), alignment: 'right', bold: true, fillColor: fill },
+        { text: fmt2(r.igstbal && r.igstbal.tot), alignment: 'right', fillColor: fill },
+        { text: fmt2(r.cgstbal && r.cgstbal.tot), alignment: 'right', fillColor: fill },
+        { text: fmt2(r.sgstbal && r.sgstbal.tot), alignment: 'right', fillColor: fill },
+        { text: fmt2(r.cessbal && r.cessbal.tot), alignment: 'right', fillColor: fill },
         { text: fmt2(r.tot_rng_bal), alignment: 'right', bold: true, fillColor: fill },
       ]);
-    }
+    });
 
     return {
       pageSize: 'A4',
       pageOrientation: 'landscape',
-      pageMargins: [24, 30, 24, 30],
+      pageMargins: [16, 24, 16, 24],
       content: [
         { text: 'ELECTRONIC CASH LEDGER STATEMENT', style: 'header' },
         {
-          text: `GSTIN: ${tp.gstin}  |  Name: ${tp.legalName || tp.tradeName || '-'}  |  Return Period: FY ${fyLabel} (${stmtData.fr_dt || 'Apr'} to ${stmtData.to_dt || 'Mar'})`,
+          text: `GSTIN: ${tp.gstin}  |  Name: ${tp.legalName || tp.tradeName || '-'}  |  Period: FY ${fyLabel} (${stmtData.fr_dt || 'Apr'} to ${stmtData.to_dt || 'Mar'})`,
           alignment: 'center',
-          fontSize: 8.5,
-          margin: [0, 3, 0, 8],
+          fontSize: 8,
+          margin: [0, 3, 0, 7],
         },
         {
           style: 'tableExample',
           table: {
-            headerRows: 1,
-            widths: ['11%', '13%', '7%', '21%', '5%', '8%', '8%', '8%', '9%', '10%'],
+            headerRows: 2,
+            widths: ['3%', '6%', '5%', '6%', '9%', '5%', '12%', '4%', '5%', '5%', '5%', '4%', '6%', '5%', '5%', '5%', '4%', '6%'],
             body,
           },
           layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
         },
       ],
       styles: {
-        header: { fontSize: 12, bold: true, alignment: 'center' },
-        tableExample: { fontSize: 7.2 },
+        header: { fontSize: 11.5, bold: true, alignment: 'center' },
+        tableExample: { fontSize: 6.2 },
       },
     };
   }
@@ -2020,65 +2045,85 @@ Designation / Status: ${desig}`,
     const rows = Array.isArray(stmtData && stmtData.tr) ? stmtData.tr : [];
     const body = [
       [
-        { text: 'Date', bold: true, fillColor: '#002060', color: '#fff' },
-        { text: 'Ref / ARN', bold: true, fillColor: '#002060', color: '#fff' },
-        { text: 'Period', bold: true, fillColor: '#002060', color: '#fff' },
-        { text: 'Description', bold: true, fillColor: '#002060', color: '#fff' },
-        { text: 'Dr/Cr', bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
-        { text: 'IGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
-        { text: 'CGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
-        { text: 'SGST (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
-        { text: 'Total (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
-        { text: 'Balance (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: 'Sr.', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        { text: 'Date', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Reference No.', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Tax Period', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Description', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Type', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        { text: 'Credit / Debit (₹)', colSpan: 5, bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        {}, {}, {}, {},
+        { text: 'Balance (₹)', colSpan: 5, bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        {}, {}, {}, {},
+      ],
+      [
+        {}, {}, {}, {}, {}, {},
+        { text: 'IGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'CGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'SGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Cess', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Total', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'IGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'CGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'SGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Cess', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Total', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
       ],
     ];
 
-    for (const r of rows) {
+    rows.forEach((r, idx) => {
       const isBalRow = !r.tr_typ;
       const fill = isBalRow ? '#F1F5F9' : undefined;
+      const trTypeLabel = r.tr_typ === 'Cr' ? 'Credit' : r.tr_typ === 'Dr' ? 'Debit' : (r.tr_typ || '-');
+      const dashCell = { text: '-', alignment: 'center', fillColor: fill };
       body.push([
+        { text: String(idx + 1), alignment: 'center', fillColor: fill },
         { text: r.dt || '-', fillColor: fill },
         { text: r.ref_no || '-', fillColor: fill },
         { text: r.ret_period || '-', fillColor: fill },
         { text: r.desc || '-', bold: isBalRow, fillColor: fill },
-        { text: r.tr_typ || '-', alignment: 'center', bold: true, fillColor: fill },
-        { text: fmt2(r.igstTaxAmt), alignment: 'right', fillColor: fill },
-        { text: fmt2(r.cgstTaxAmt), alignment: 'right', fillColor: fill },
-        { text: fmt2(r.sgstTaxAmt), alignment: 'right', fillColor: fill },
-        { text: fmt2(r.tot_tr_amt), alignment: 'right', bold: true, fillColor: fill },
+        { text: trTypeLabel, alignment: 'center', bold: true, fillColor: fill },
+        isBalRow ? dashCell : { text: fmt2(r.igstTaxAmt), alignment: 'right', fillColor: fill },
+        isBalRow ? dashCell : { text: fmt2(r.cgstTaxAmt), alignment: 'right', fillColor: fill },
+        isBalRow ? dashCell : { text: fmt2(r.sgstTaxAmt), alignment: 'right', fillColor: fill },
+        isBalRow ? dashCell : { text: fmt2(r.cessTaxAmt), alignment: 'right', fillColor: fill },
+        isBalRow ? dashCell : { text: fmt2(r.tot_tr_amt), alignment: 'right', bold: true, fillColor: fill },
+        { text: fmt2(r.igstTaxBal), alignment: 'right', fillColor: fill },
+        { text: fmt2(r.cgstTaxBal), alignment: 'right', fillColor: fill },
+        { text: fmt2(r.sgstTaxBal), alignment: 'right', fillColor: fill },
+        { text: fmt2(r.cessTaxBal), alignment: 'right', fillColor: fill },
         { text: fmt2(r.tot_rng_bal), alignment: 'right', bold: true, fillColor: fill },
       ]);
-    }
+    });
 
     return {
       pageSize: 'A4',
       pageOrientation: 'landscape',
-      pageMargins: [24, 30, 24, 30],
+      pageMargins: [16, 24, 16, 24],
       content: [
         { text: 'ELECTRONIC CREDIT (ITC) LEDGER STATEMENT', style: 'header' },
         {
-          text: `GSTIN: ${tp.gstin}  |  Name: ${tp.legalName || tp.tradeName || '-'}  |  Return Period: FY ${fyLabel} (${stmtData.fr_dt || 'Apr'} to ${stmtData.to_dt || 'Mar'})`,
+          text: `GSTIN: ${tp.gstin}  |  Name: ${tp.legalName || tp.tradeName || '-'}  |  Period: FY ${fyLabel} (${stmtData.fr_dt || 'Apr'} to ${stmtData.to_dt || 'Mar'})`,
           alignment: 'center',
-          fontSize: 8.5,
-          margin: [0, 3, 0, 8],
+          fontSize: 8,
+          margin: [0, 3, 0, 7],
         },
         {
           style: 'tableExample',
           table: {
-            headerRows: 1,
-            widths: ['9%', '15%', '7%', '21%', '5%', '8%', '8%', '8%', '9%', '10%'],
+            headerRows: 2,
+            widths: ['3%', '6.5%', '10.5%', '5.5%', '14%', '4.5%', '5.5%', '5.5%', '5.5%', '4.5%', '6.5%', '5.5%', '5.5%', '5.5%', '4.5%', '6.5%'],
             body,
           },
           layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
         },
       ],
       styles: {
-        header: { fontSize: 12, bold: true, alignment: 'center' },
-        tableExample: { fontSize: 7.2 },
+        header: { fontSize: 11.5, bold: true, alignment: 'center' },
+        tableExample: { fontSize: 6.4 },
       },
     };
   }
-
 
   // -------------------- 7. FORM GST CMP-08 STATEMENT PDF --------------------
   function buildCmp08PdfDocDef(bundle) {
@@ -2673,88 +2718,142 @@ Designation / Status: ${desig}`,
     const rows = Array.isArray(stmtData && stmtData.tr) ? stmtData.tr : [];
     const opn = (stmtData && stmtData.opnbal) || {};
     const cls = (stmtData && stmtData.clsbal) || {};
+    const opnTot = num(opn.igst) + num(opn.cgst) + num(opn.sgst) + num(opn.cess);
+    const clsTot = num(cls.igst) + num(cls.cgst) + num(cls.sgst) + num(cls.cess);
+
+    const dashC = { text: '-', alignment: 'center', fillColor: '#F1F5F9' };
     const body = [
       [
-        { text: 'Date', bold: true, fillColor: '#002060', color: '#fff' },
-        { text: 'Ref / ARN', bold: true, fillColor: '#002060', color: '#fff' },
-        { text: 'Period', bold: true, fillColor: '#002060', color: '#fff' },
-        { text: 'Description', bold: true, fillColor: '#002060', color: '#fff' },
-        { text: '3.1(d) Liab (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
-        { text: '4(A)(2)+(3) ITC (₹)', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
-        { text: 'Closing IGST', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
-        { text: 'Closing CGST', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
-        { text: 'Closing SGST', bold: true, fillColor: '#002060', color: '#fff', alignment: 'right' },
+        { text: 'S.No', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        { text: 'Date', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Reference No.', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Period', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Description', rowSpan: 2, bold: true, fillColor: '#002060', color: '#fff' },
+        { text: 'Liability Paid Table 3.1(d) (₹)', colSpan: 5, bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        {}, {}, {}, {},
+        { text: 'ITC 4A(2) (₹)', colSpan: 3, bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        {}, {},
+        { text: 'ITC Claimed Table 4A(3) (₹)', colSpan: 5, bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        {}, {}, {}, {},
+        { text: 'Closing Balance (₹)', colSpan: 5, bold: true, fillColor: '#002060', color: '#fff', alignment: 'center' },
+        {}, {}, {}, {},
       ],
       [
-        { text: stmtData.frdt || '-', fillColor: '#F1F5F9' },
+        {}, {}, {}, {}, {},
+        { text: 'IGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'CGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'SGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Cess', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Total', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'IGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Cess', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Total', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'IGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'CGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'SGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Cess', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Total', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'IGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'CGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'SGST', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Cess', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+        { text: 'Total', bold: true, fillColor: '#1E3A8A', color: '#fff', alignment: 'right' },
+      ],
+      [
+        { text: '1', alignment: 'center', fillColor: '#F1F5F9' },
+        { text: '-', fillColor: '#F1F5F9' },
         { text: '-', fillColor: '#F1F5F9' },
         { text: '-', fillColor: '#F1F5F9' },
         { text: 'Opening Balance', bold: true, fillColor: '#F1F5F9' },
-        { text: '-', alignment: 'center', fillColor: '#F1F5F9' },
-        { text: '-', alignment: 'center', fillColor: '#F1F5F9' },
-        { text: fmt2(opn.igst), alignment: 'right', bold: true, fillColor: '#F1F5F9' },
-        { text: fmt2(opn.cgst), alignment: 'right', bold: true, fillColor: '#F1F5F9' },
-        { text: fmt2(opn.sgst), alignment: 'right', bold: true, fillColor: '#F1F5F9' },
+        dashC, dashC, dashC, dashC, dashC,
+        dashC, dashC, dashC,
+        dashC, dashC, dashC, dashC, dashC,
+        { text: fmt2(opn.igst), alignment: 'right', fillColor: '#F1F5F9' },
+        { text: fmt2(opn.cgst), alignment: 'right', fillColor: '#F1F5F9' },
+        { text: fmt2(opn.sgst), alignment: 'right', fillColor: '#F1F5F9' },
+        { text: fmt2(opn.cess), alignment: 'right', fillColor: '#F1F5F9' },
+        { text: fmt2(opnTot), alignment: 'right', bold: true, fillColor: '#F1F5F9' },
       ],
     ];
 
-    for (const r of rows) {
+    rows.forEach((r, idx) => {
       const d31 = r.inwardsup_3_1d || {};
       const a42 = r.itc4a2 || {};
       const a43 = r.itc4a3 || {};
       const cb = r.clsbal || {};
       const tot31 = num(d31.igst) + num(d31.cgst) + num(d31.sgst) + num(d31.cess);
-      const totItc = num(a42.igst) + num(a42.cess) + num(a43.igst) + num(a43.cgst) + num(a43.sgst) + num(a43.cess);
+      const tot42 = num(a42.igst) + num(a42.cess);
+      const tot43 = num(a43.igst) + num(a43.cgst) + num(a43.sgst) + num(a43.cess);
+      const totCb = num(cb.igst) + num(cb.cgst) + num(cb.sgst) + num(cb.cess);
+
       body.push([
+        { text: String(idx + 2), alignment: 'center' },
         r.trandt || '-',
         r.refno || '-',
         r.rtnprd || '-',
         r.desc || '-',
-        { text: fmt2(tot31), alignment: 'right' },
-        { text: fmt2(totItc), alignment: 'right' },
-        { text: fmt2(cb.igst), alignment: 'right', bold: true },
-        { text: fmt2(cb.cgst), alignment: 'right', bold: true },
-        { text: fmt2(cb.sgst), alignment: 'right', bold: true },
+        { text: fmt2(d31.igst), alignment: 'right' },
+        { text: fmt2(d31.cgst), alignment: 'right' },
+        { text: fmt2(d31.sgst), alignment: 'right' },
+        { text: fmt2(d31.cess), alignment: 'right' },
+        { text: fmt2(tot31), alignment: 'right', bold: true },
+        { text: fmt2(a42.igst), alignment: 'right' },
+        { text: fmt2(a42.cess), alignment: 'right' },
+        { text: fmt2(tot42), alignment: 'right', bold: true },
+        { text: fmt2(a43.igst), alignment: 'right' },
+        { text: fmt2(a43.cgst), alignment: 'right' },
+        { text: fmt2(a43.sgst), alignment: 'right' },
+        { text: fmt2(a43.cess), alignment: 'right' },
+        { text: fmt2(tot43), alignment: 'right', bold: true },
+        { text: fmt2(cb.igst), alignment: 'right' },
+        { text: fmt2(cb.cgst), alignment: 'right' },
+        { text: fmt2(cb.sgst), alignment: 'right' },
+        { text: fmt2(cb.cess), alignment: 'right' },
+        { text: fmt2(totCb), alignment: 'right', bold: true },
       ]);
-    }
+    });
 
     body.push([
-      { text: stmtData.todt || '-', fillColor: '#F1F5F9' },
+      { text: String(rows.length + 2), alignment: 'center', fillColor: '#F1F5F9' },
+      { text: '-', fillColor: '#F1F5F9' },
       { text: '-', fillColor: '#F1F5F9' },
       { text: '-', fillColor: '#F1F5F9' },
       { text: 'Closing Balance', bold: true, fillColor: '#F1F5F9' },
-      { text: '-', alignment: 'center', fillColor: '#F1F5F9' },
-      { text: '-', alignment: 'center', fillColor: '#F1F5F9' },
-      { text: fmt2(cls.igst), alignment: 'right', bold: true, fillColor: '#F1F5F9' },
-      { text: fmt2(cls.cgst), alignment: 'right', bold: true, fillColor: '#F1F5F9' },
-      { text: fmt2(cls.sgst), alignment: 'right', bold: true, fillColor: '#F1F5F9' },
+      dashC, dashC, dashC, dashC, dashC,
+      dashC, dashC, dashC,
+      dashC, dashC, dashC, dashC, dashC,
+      { text: fmt2(cls.igst), alignment: 'right', fillColor: '#F1F5F9' },
+      { text: fmt2(cls.cgst), alignment: 'right', fillColor: '#F1F5F9' },
+      { text: fmt2(cls.sgst), alignment: 'right', fillColor: '#F1F5F9' },
+      { text: fmt2(cls.cess), alignment: 'right', fillColor: '#F1F5F9' },
+      { text: fmt2(clsTot), alignment: 'right', bold: true, fillColor: '#F1F5F9' },
     ]);
 
     return {
       pageSize: 'A4',
       pageOrientation: 'landscape',
-      pageMargins: [24, 30, 24, 30],
+      pageMargins: [14, 22, 14, 22],
       content: [
-        { text: 'RCM LIABILITY / ITC STATEMENT', style: 'header' },
+        { text: 'ELECTRONIC CREDIT REVERSAL AND RE-CLAIMED STATEMENT (RCM)', style: 'header' },
         {
-          text: `GSTIN: ${tp.gstin}  |  Name: ${tp.legalName || tp.tradeName || '-'}  |  Period: ${stmtData.frdt || ''} to ${stmtData.todt || ''} (FY ${fyLabel})`,
+          text: `GSTIN: ${tp.gstin}  |  Name: ${tp.legalName || tp.tradeName || '-'}  |  Period: FY ${fyLabel} (${stmtData.frdt || 'Apr'} to ${stmtData.todt || 'Mar'})`,
           alignment: 'center',
-          fontSize: 8.5,
-          margin: [0, 3, 0, 8],
+          fontSize: 8,
+          margin: [0, 3, 0, 7],
         },
         {
           style: 'tableExample',
           table: {
-            headerRows: 1,
-            widths: ['9%', '14%', '7%', '22%', '10%', '11%', '9%', '9%', '9%'],
+            headerRows: 2,
+            widths: ['2.5%', '5.5%', '8.5%', '4.5%', '10%', '3.8%', '3.8%', '3.8%', '3.2%', '4.4%', '3.8%', '3.2%', '4.2%', '3.8%', '3.8%', '3.8%', '3.2%', '4.4%', '3.8%', '3.8%', '3.8%', '3.2%', '4.4%'],
             body,
           },
           layout: { hLineWidth: () => 0.3, vLineWidth: () => 0.3 },
         },
       ],
       styles: {
-        header: { fontSize: 12, bold: true, alignment: 'center' },
-        tableExample: { fontSize: 7.4 },
+        header: { fontSize: 11, bold: true, alignment: 'center' },
+        tableExample: { fontSize: 5.6 },
       },
     };
   }

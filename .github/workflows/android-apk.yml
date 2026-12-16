@@ -134,11 +134,10 @@ jobs:
           tag_name: v${{ steps.meta.outputs.version }}
           name: GSTPulse v${{ steps.meta.outputs.version }}
           body: |
-            - Fixed RCM Liability/ITC Statement FY selector and Full FY loading (supports quarterly period codes, April filing capture & local caching)
-            - Added Export Excel (.xls) option across Cash, Credit (ITC), and RCM Ledger Statements
-            - Added Session Active live pill badge in Client View header & Portal Access card when logged in
-            - Added dedicated Clients main tab with sticky search, filter chips (All, Reg, Cmp, TDS, Active), GSTIN, reg type & reg date
-            - Fixed WebView gzip CompressionStream deadlock on Backup Now, Export .GSTPulse & Vault Passphrase save plus post-reinstall backup matching
-            - Configured Maven Central GCS mirror & Gradle caching in CI to prevent HTTP 429 rate-limit build failures
+            - Fixed RCM Liability/ITC Full FY statement (supports YYYYMM period codes) and Cash/Credit Full FY Opening/Closing & Cr deposit rows
+            - Condensed in-app Ledger Statement tables with sticky headers, Apr–Mar period labels, ellipsis header truncation & full-breakup PDF/Excel exports
+            - Multi-session GSTIN switcher with real-time floating bubble updates, header-only Live pill & dedicated End Session button in Client View
+            - 5-tab sticky Client View (Profile, Returns, Challan, Ledger, More) with Apr–Mar sorted fixed-height Returns & Challan tables
+            - 2-field Client Communication Edit modal, Composition badge border fix, .GSTPulse-only export & previous FY (2017+) PDF support
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

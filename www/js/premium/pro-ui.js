@@ -2,7 +2,7 @@
   'use strict';
 
   const SUPPORTED_PDF_RETURNS = new Set(['GSTR1', 'GSTR3B', 'CMP08', 'GSTR7']);
-  const MIN_PDF_FY = 2025; // FY 2025-26 onward supports PDF; older FYs are Status Only
+  const MIN_PDF_FY = 2017; // Supports FY 2017-18 onward PDFs
 
   function isFyPdfEligible(fy) {
     const fyNum = parseInt(String(fy || '0'), 10);
@@ -136,7 +136,7 @@
 
   async function getOrFetchReturnBundle(tp, retRow, fy, uPref, ensureSessionFn, options = {}) {
     if (!isFyPdfEligible(fy)) {
-      throw new Error('Return PDFs are available from FY 2025-26 onward.');
+      throw new Error('Return PDFs are available from FY 2017-18 onward.');
     }
     const rtype = String(retRow.returnType || '').toUpperCase();
     if (!isSupportedPdfReturn(rtype, fy)) {
@@ -208,7 +208,7 @@
 
   async function handleSingleReturnPdfAction(tp, retRow, fy, uPref, shareMode, ensureSessionFn, onCacheUpdated, options = {}) {
     if (!isFyPdfEligible(fy)) {
-      GSTUI.toast('PDF export is available from FY 2025-26 onward.', 'info');
+      GSTUI.toast('PDF export is available from FY 2017-18 onward.', 'info');
       return;
     }
     const rtype = String(retRow.returnType || '').toUpperCase();
@@ -247,7 +247,7 @@
   async function openBatchReturnPdfSheet(tp, fy, returns, prefs, ensureSessionFn, onCacheUpdated) {
     const fyLabel = `${fy}-${String(Number(fy) + 1).slice(-2)}`;
     if (!isFyPdfEligible(fy)) {
-      GSTUI.toast(`FY ${fyLabel} is Status Only. Bulk ZIP PDFs are supported from FY 2025-26 onward.`, 'info', 3400);
+      GSTUI.toast(`Bulk ZIP PDFs are supported from FY 2017-18 onward.`, 'info', 3400);
       return;
     }
 

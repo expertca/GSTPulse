@@ -305,8 +305,17 @@
   function isRetPeriodInFy(retPeriodStr, fyNum) {
     const clean = String(retPeriodStr || '').replace(/[^0-9]/g, '');
     if (clean.length < 6) return false;
-    const mm = parseInt(clean.slice(0, 2), 10);
-    const yyyy = parseInt(clean.slice(2, 6), 10);
+    const first4 = parseInt(clean.slice(0, 4), 10);
+    let mm = 0;
+    let yyyy = 0;
+    // Detect YYYYMM (e.g. "202512", "202603" from RCM API) vs MMYYYY (e.g. "122025", "032026")
+    if (first4 >= 2017 && first4 <= 2099) {
+      yyyy = first4;
+      mm = parseInt(clean.slice(4, 6), 10);
+    } else {
+      mm = parseInt(clean.slice(0, 2), 10);
+      yyyy = parseInt(clean.slice(2, 6), 10);
+    }
     if (mm >= 4 && mm <= 12) return yyyy === fyNum;
     if (mm >= 1 && mm <= 3) return yyyy === fyNum + 1;
     if (mm >= 13 && mm <= 15) return yyyy === fyNum;
@@ -321,14 +330,36 @@
     if (digits.length >= 6) {
       return isRetPeriodInFy(digits, fyNum);
     }
-    const dtMatch = String(row.trandt || '').trim().match(/^(\d{2})[\/-](\d{2})[\/-](\d{4})$/);
-    if (dtMatch) {
-      const m = parseInt(dtMatch[2], 10);
-      const y = parseInt(dtMatch[3], 10);
+    const isoMatch = String(row.trandt || '').trim().match(/^(\d{4})[\/-](\d{2})[\/-](\d{2})$/);
+    if (isoMatch) {
+      const y = parseInt(isoMatch[1], 10);
+      const m = parseInt(isoMatch[2], 10);
+      if (m >= 4 && m <= 12) return y === fyNum;
+      if (m >= 1 && m <= 3) return y === fyNum + 1;
+    }
+    const dmyMatch = String(row.trandt || '').trim().match(/^(\d{2})[\/-](\d{2})[\/-](\d{4})$/);
+    if (dmyMatch) {
+      const m = parseInt(dmyMatch[2], 10);
+      const y = parseInt(dmyMatch[3], 10);
       if (m >= 4 && m <= 12) return y === fyNum;
       if (m >= 1 && m <= 3) return y === fyNum + 1;
     }
     return true;
+  }
+
+  function buildExactFyDateWindow(fy, activeFromIso = '') {
+    const fyNum = parseInt(String(fy), 10);
+    const rawStart = new Date(fyNum, 3, 1); // 01 Apr YYYY
+    const regDate = parseActiveFromDate(activeFromIso);
+    const fyStart = regDate && regDate > rawStart ? regDate : rawStart;
+    const fyEnd = new Date(fyNum + 1, 2, 31); // 31 Mar (YYYY+1)
+    const today = new Date();
+    const effectiveEnd = fyEnd > today ? today : fyEnd;
+    if (effectiveEnd < fyStart) return null;
+    return {
+      fdate: formatDDMMYYYY(fyStart),
+      tdate: formatDDMMYYYY(effectiveEnd),
+    };
   }
 
   function buildFyLedgerWindows(fy, activeFromIso = '') {
@@ -356,18 +387,43 @@
     ];
   }
 
-  function filterLedgerRowsByFyPeriod(allRows, fyNum) {
-    const filtered = [];
+  function normalizeFullFyLedgerRows(allRows, fyNum, isCash) {
+    let openRow = null;
+    let closeRow = null;
+    const txRows = [];
     const seen = new Set();
+
     for (const r of allRows) {
-      if (!r || !r.tr_typ) continue;
-      if (!isRetPeriodInFy(r.ret_period, fyNum)) continue;
-      const key = `${r.dpt_dt || r.dt || ''}_${r.refNo || r.ref_no || ''}_${r.ret_period || ''}_${r.tr_typ}_${r.tot_tr_amt || 0}_${r.desc || ''}`;
+      if (!r || typeof r !== 'object') continue;
+      const descLower = String(r.desc || '').trim().toLowerCase();
+      if (!r.tr_typ) {
+        if (descLower.includes('opening') && !openRow) {
+          openRow = r;
+        } else if (descLower.includes('closing')) {
+          closeRow = r;
+        }
+        continue;
+      }
+
+      // For Credit (ITC) ledger, keep transactions whose return period belongs to fyNum (captures March 3B filed in April).
+      // For Cash ledger, deposits ("Amount deposited") have ret_period: "-", so keep all transactions in the exact FY date window.
+      if (!isCash && r.ret_period && r.ret_period !== '-') {
+        if (!isRetPeriodInFy(r.ret_period, fyNum)) continue;
+      }
+
+      const dtKey = isCash ? (r.dpt_dt || r.dt || '') : (r.dt || r.dpt_dt || '');
+      const refKey = isCash ? (r.refNo || r.ref_no || '') : (r.ref_no || r.refNo || '');
+      const key = `${dtKey}_${refKey}_${r.ret_period || ''}_${r.tr_typ}_${r.tot_tr_amt || 0}_${r.desc || ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      filtered.push(r);
+      txRows.push(r);
     }
-    return filtered;
+
+    const out = [];
+    if (openRow) out.push(openRow);
+    out.push(...txRows);
+    if (closeRow) out.push(closeRow);
+    return out;
   }
 
   async function fetchCashLedgerStatement(fy, settings, customRange, activeFromIso = '') {
@@ -384,34 +440,31 @@
       if (!res.ok || !res.data || !Array.isArray(res.data.tr)) {
         throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch Cash Ledger statement.');
       }
-      return res.data;
+      return Object.assign({}, res.data, { isCustomRange: true });
     }
 
-    const windows = buildFyLedgerWindows(fyNum, activeFromIso);
-    if (windows.length === 0) {
-      return { fr_dt: `Apr ${fyNum}`, to_dt: `Mar ${fyNum + 1}`, fyLabel, tr: [] };
+    const win = buildExactFyDateWindow(fyNum, activeFromIso);
+    if (!win) {
+      return { fr_dt: `Apr ${fyNum}`, to_dt: `Mar ${fyNum + 1}`, fyLabel, isCustomRange: false, tr: [] };
     }
 
-    const combinedRows = [];
-    for (const w of windows) {
-      const res = await GSTHttp.requestJson({
-        hostType: 'payment',
-        path: `${V2_ENDPOINTS.CASH_DETAILS}?fdate=${encodeURIComponent(w.fdate)}&tdate=${encodeURIComponent(w.tdate)}`,
-        method: 'GET',
-        settings,
-      });
-      if (!res.ok || !res.data || !Array.isArray(res.data.tr)) {
-        throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch Cash Ledger statement.');
-      }
-      combinedRows.push(...res.data.tr);
+    const res = await GSTHttp.requestJson({
+      hostType: 'payment',
+      path: `${V2_ENDPOINTS.CASH_DETAILS}?fdate=${encodeURIComponent(win.fdate)}&tdate=${encodeURIComponent(win.tdate)}`,
+      method: 'GET',
+      settings,
+    });
+    if (!res.ok || !res.data || !Array.isArray(res.data.tr)) {
+      throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch Cash Ledger statement.');
     }
 
-    return {
-      fr_dt: windows[0].fdate,
+    return Object.assign({}, res.data, {
+      fr_dt: `Apr ${fyNum}`,
       to_dt: `Mar ${fyNum + 1}`,
       fyLabel,
-      tr: filterLedgerRowsByFyPeriod(combinedRows, fyNum),
-    };
+      isCustomRange: false,
+      tr: normalizeFullFyLedgerRows(res.data.tr, fyNum, true),
+    });
   }
 
   async function fetchCreditBalance(settings) {
@@ -441,12 +494,12 @@
       if (!res.ok || !res.data || !Array.isArray(res.data.tr)) {
         throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to fetch Credit Ledger statement.');
       }
-      return res.data;
+      return Object.assign({}, res.data, { isCustomRange: true });
     }
 
     const windows = buildFyLedgerWindows(fyNum, activeFromIso);
     if (windows.length === 0) {
-      return { fr_dt: `Apr ${fyNum}`, to_dt: `Mar ${fyNum + 1}`, fyLabel, tr: [] };
+      return { fr_dt: `Apr ${fyNum}`, to_dt: `Mar ${fyNum + 1}`, fyLabel, isCustomRange: false, tr: [] };
     }
 
     const combinedRows = [];
@@ -464,206 +517,104 @@
     }
 
     return {
-      fr_dt: windows[0].fdate,
+      fr_dt: `Apr ${fyNum}`,
       to_dt: `Mar ${fyNum + 1}`,
       fyLabel,
-      tr: filterLedgerRowsByFyPeriod(combinedRows, fyNum),
+      isCustomRange: false,
+      tr: normalizeFullFyLedgerRows(combinedRows, fyNum, false),
     };
   }
 
-  async function fetchDevProvisionalAndBlockedItc(fy, settings) {
-    const { fyStart, effectiveEnd } = getFyDateBounds(fy);
-    const fdate = formatDDMMYYYY(fyStart);
-    const tdate = formatDDMMYYYY(effectiveEnd < fyStart ? fyStart : effectiveEnd);
-
-    const [provRes, blckBalRes, blckDtlsRes] = await Promise.all([
-      GSTHttp.requestJson({ hostType: 'return', path: V2_ENDPOINTS.PROV_ITC, method: 'GET', settings }).catch((e) => ({ ok: false, error: e.message })),
-      GSTHttp.requestJson({ hostType: 'return', path: V2_ENDPOINTS.ITC_BLOCK_BAL, method: 'GET', settings }).catch((e) => ({ ok: false, error: e.message })),
-      GSTHttp.requestJson({
-        hostType: 'return',
-        path: `${V2_ENDPOINTS.ITC_BLOCK_DTLS}?fdate=${encodeURIComponent(fdate)}&tdate=${encodeURIComponent(tdate)}`,
-        method: 'GET',
-        settings,
-      }).catch((e) => ({ ok: false, error: e.message })),
+  async function fetchDevProvisionalAndBlockedItc(settings) {
+    const [provRes, blkBalRes, blkDtlsRes] = await Promise.all([
+      GSTHttp.requestJson({ hostType: 'return', path: V2_ENDPOINTS.PROV_ITC, method: 'GET', settings }).catch(() => ({ ok: false })),
+      GSTHttp.requestJson({ hostType: 'return', path: V2_ENDPOINTS.ITC_BLOCK_BAL, method: 'GET', settings }).catch(() => ({ ok: false })),
+      GSTHttp.requestJson({ hostType: 'return', path: V2_ENDPOINTS.ITC_BLOCK_DTLS, method: 'GET', settings }).catch(() => ({ ok: false })),
     ]);
-
     return {
-      provItc: provRes.ok ? provRes.data : { error: provRes.error || 'Unavailable' },
-      blockBal: blckBalRes.ok ? blckBalRes.data : { error: blckBalRes.error || 'Unavailable' },
-      blockDtls: blckDtlsRes.ok ? blckDtlsRes.data : { error: blckDtlsRes.error || 'Unavailable' },
+      provisionalItc: provRes.ok ? provRes.data : null,
+      blockedItcBal: blkBalRes.ok ? blkBalRes.data : null,
+      blockedItcDetails: blkDtlsRes.ok ? blkDtlsRes.data : null,
     };
   }
 
-  // -------------------- SMART FY QUARTER-CHUNKED CHALLAN SYNC --------------------
-  function buildQuarterWindowsForFy(fy, activeFromIso = '') {
+  // -------------------- SMART CHALLAN HISTORY & RECEIPT (PMT-06) --------------------
+  async function fetchSmartChallanHistory(fy, settings, customRange, activeFromIso = '') {
     const fyNum = parseInt(String(fy), 10);
-    const today = new Date();
-    const regDate = parseActiveFromDate(activeFromIso);
-    const rawQuarters = [
-      { key: 'Q1', start: new Date(fyNum, 3, 1), end: new Date(fyNum, 5, 30) },
-      { key: 'Q2', start: new Date(fyNum, 6, 1), end: new Date(fyNum, 8, 30) },
-      { key: 'Q3', start: new Date(fyNum, 9, 1), end: new Date(fyNum, 11, 31) },
-      { key: 'Q4', start: new Date(fyNum + 1, 0, 1), end: new Date(fyNum + 1, 2, 31) },
-    ];
+    let fdate = '';
+    let tdate = '';
 
-    const windows = [];
-    for (const q of rawQuarters) {
-      if (q.start > today) continue;
-      if (regDate && q.end < regDate) continue;
-      const clampedStart = regDate && regDate > q.start ? regDate : q.start;
-      const clampedEnd = q.end > today ? today : q.end;
-      if (clampedEnd < clampedStart) continue;
-      const isCompleted = q.end < today;
-      windows.push({
-        key: q.key,
-        fm: formatDDMMYYYY(clampedStart),
-        to: formatDDMMYYYY(clampedEnd),
-        isCompleted,
-      });
-    }
-    return windows;
-  }
-
-  function chunkDateRange90Days(startDate, endDate) {
-    const chunks = [];
-    let cursor = new Date(startDate.getTime());
-    while (cursor <= endDate) {
-      const nextEnd = new Date(cursor.getTime() + 88 * 24 * 60 * 60 * 1000);
-      const clamped = nextEnd > endDate ? endDate : nextEnd;
-      chunks.push({
-        fm: formatDDMMYYYY(cursor),
-        to: formatDDMMYYYY(clamped),
-      });
-      cursor = new Date(clamped.getTime() + 24 * 60 * 60 * 1000);
-    }
-    return chunks;
-  }
-
-  async function fetchSmartChallanHistory(gstin, fy, settings, options = {}) {
-    const fyStr = String(fy);
-    const forceFull = Boolean(options.forceFull);
-    const authSnap = (await GSTDB.getAuthSnapshot(gstin)) || {};
-    const syncedMap = (authSnap.challanSyncedQuarters && authSnap.challanSyncedQuarters[fyStr]) || {};
-
-    const byCpin = new Map();
-    const cachedExisting = await GSTDB.getChallansForFY(gstin, fyStr);
-    for (const c of cachedExisting) {
-      if (c && c.cpin) byCpin.set(String(c.cpin), c);
-    }
-
-    if (options.customStart && options.customEnd) {
-      const chunks = chunkDateRange90Days(options.customStart, options.customEnd);
-      for (const w of chunks) {
-        const path = `${V2_ENDPOINTS.CHALLAN_LIST}?fm_dt=${encodeURIComponent(w.fm)}&to_dt=${encodeURIComponent(w.to)}&gstin=${encodeURIComponent(gstin)}`;
-        const res = await GSTHttp.requestJson({ hostType: 'payment', path, method: 'GET', settings });
-        if (res.ok && Array.isArray(res.data)) {
-          for (const item of res.data) {
-            if (item && item.cpin) byCpin.set(String(item.cpin), item);
-          }
-        }
+    if (customRange && customRange.fdate && customRange.tdate) {
+      fdate = customRange.fdate;
+      tdate = customRange.tdate;
+    } else {
+      const { fyStart, effectiveEnd } = getFyDateBounds(fyNum, activeFromIso);
+      if (effectiveEnd < fyStart) {
+        return [];
       }
-      const mergedCustom = Array.from(byCpin.values());
-      await GSTDB.upsertChallans(gstin, fyStr, mergedCustom);
-      return GSTDB.getChallansForFY(gstin, fyStr);
+      fdate = formatDDMMYYYY(fyStart);
+      tdate = formatDDMMYYYY(effectiveEnd);
     }
 
-    const qWindows = buildQuarterWindowsForFy(fyStr, options.activeFrom || '');
-    const nextSyncedQuarters = Object.assign({}, syncedMap);
-
-    for (const w of qWindows) {
-      if (!forceFull && w.isCompleted && syncedMap[w.key]) {
-        continue;
-      }
-      const path = `${V2_ENDPOINTS.CHALLAN_LIST}?fm_dt=${encodeURIComponent(w.fm)}&to_dt=${encodeURIComponent(w.to)}&gstin=${encodeURIComponent(gstin)}`;
-      const res = await GSTHttp.requestJson({ hostType: 'payment', path, method: 'GET', settings });
-      if (res.ok && Array.isArray(res.data)) {
-        for (const item of res.data) {
-          if (item && item.cpin) byCpin.set(String(item.cpin), item);
-        }
-        if (w.isCompleted) {
-          nextSyncedQuarters[w.key] = true;
-        }
-      }
-    }
-
-    const merged = Array.from(byCpin.values());
-    await GSTDB.upsertChallans(gstin, fyStr, merged);
-    await GSTDB.saveAuthSnapshot(gstin, {
-      challanSyncedQuarters: Object.assign({}, authSnap.challanSyncedQuarters || {}, {
-        [fyStr]: nextSyncedQuarters,
-      }),
+    const listRes = await GSTHttp.requestJson({
+      hostType: 'payment',
+      path: `${V2_ENDPOINTS.CHALLAN_LIST}?fdate=${encodeURIComponent(fdate)}&tdate=${encodeURIComponent(tdate)}`,
+      method: 'GET',
+      settings,
     });
 
-    return GSTDB.getChallansForFY(gstin, fyStr);
-  }
+    if (!listRes.ok || !listRes.data || !Array.isArray(listRes.data.chln_list)) {
+      throw new Error((listRes.data && listRes.data.error && listRes.data.error.message) || 'Failed to fetch challan list.');
+    }
 
-  async function getStatesMaster(settings) {
-    if (cachedStatesMap) return cachedStatesMap;
-    try {
-      const res = await GSTHttp.requestJson({
-        hostType: 'payment',
-        path: V2_ENDPOINTS.ALL_STATES,
-        method: 'GET',
-        settings,
-      });
-      const list = (res.ok && res.data && res.data.data) || [];
-      if (Array.isArray(list) && list.length > 0) {
-        const map = {};
-        for (const s of list) {
-          if (s && s.c) map[String(s.c)] = s;
+    const challans = listRes.data.chln_list;
+    const enriched = [];
+
+    for (const ch of challans) {
+      if (!ch || !ch.cpin) continue;
+      let summary = null;
+      try {
+        const sumRes = await GSTHttp.requestJson({
+          hostType: 'payment',
+          path: `${V2_ENDPOINTS.CHALLAN_SUMMARY}?cpin=${encodeURIComponent(ch.cpin)}`,
+          method: 'GET',
+          settings,
+        });
+        if (sumRes.ok && sumRes.data && typeof sumRes.data === 'object') {
+          summary = sumRes.data;
         }
-        cachedStatesMap = map;
-        return map;
+      } catch {
+        // fallback to list row metadata
       }
-    } catch {}
-    return {};
+      enriched.push(Object.assign({}, ch, summary || {}));
+    }
+
+    return enriched;
   }
 
   async function fetchChallanReceiptData(cpin, settings) {
-    const [rcpRes, statesMap] = await Promise.all([
-      GSTHttp.requestJson({
-        hostType: 'payment',
-        path: `${V2_ENDPOINTS.CHALLAN_RECEIPT}?cpin=${encodeURIComponent(cpin)}`,
-        method: 'GET',
-        settings,
-      }),
-      getStatesMaster(settings),
-    ]);
-
-    let data = rcpRes.ok && rcpRes.data && rcpRes.data.cpin ? rcpRes.data : null;
-    if (!data) {
-      const sumRes = await GSTHttp.requestJson({
-        hostType: 'payment',
-        path: `${V2_ENDPOINTS.CHALLAN_SUMMARY}?cpin=${encodeURIComponent(cpin)}`,
-        method: 'GET',
-        settings,
-      });
-      if (sumRes.ok && sumRes.data && sumRes.data.cpin) {
-        data = sumRes.data;
-      }
-    }
-    if (!data) {
-      throw new Error(`Unable to fetch challan receipt details for CPIN ${cpin}.`);
-    }
-
-    const stInfo = statesMap[String(data.sgst_state_cd || data.state_cd || '')] || null;
-    if (stInfo) {
-      data.stNam = stInfo.n;
-      data.ut = stInfo.u;
-    }
-    return data;
-  }
-
-  // -------------------- RCM LEDGER & GSTR-7 BUNDLE APIS --------------------
-  async function fetchRcmClosingBalance(settings) {
     const res = await GSTHttp.requestJson({
-      hostType: 'return',
-      path: `${GSTConfig.ENDPOINTS.RCM_CLS_BAL}?action=clsbal`,
+      hostType: 'payment',
+      path: `${V2_ENDPOINTS.CHALLAN_RECEIPT}?cpin=${encodeURIComponent(cpin)}`,
       method: 'GET',
       settings,
     });
     if (!res.ok || !res.data || typeof res.data !== 'object') {
-      throw new Error('Failed to fetch RCM Ledger closing balance.');
+      throw new Error((res.data && res.data.error && res.data.error.message) || 'Failed to load challan receipt.');
+    }
+    return res.data;
+  }
+
+  // -------------------- RCM LIABILITY / ITC LEDGER (AUG 2024+) --------------------
+  async function fetchRcmClosingBalance(settings) {
+    const res = await GSTHttp.requestJson({
+      hostType: 'return',
+      path: GSTConfig.ENDPOINTS.RCM_BALANCE,
+      method: 'GET',
+      settings,
+    });
+    if (!res.ok || !res.data || typeof res.data !== 'object') {
+      throw new Error('Failed to fetch RCM Liability/ITC closing balance.');
     }
     return res.data;
   }
@@ -694,6 +645,7 @@
         frdt: res.data.frdt || customRange.fdate,
         todt: res.data.todt || customRange.tdate,
         fyLabel,
+        isCustomRange: true,
         tr: Array.isArray(res.data.tr) ? res.data.tr : [],
       });
     }
@@ -704,7 +656,13 @@
     if (windows.length === 0) {
       const { fyStart, effectiveEnd } = getFyDateBounds(fyNum, effectiveActiveIso);
       const clampedStart = fyStart < rcmMin ? rcmMin : fyStart;
-      return { frdt: formatDDMMYYYY(clampedStart), todt: formatDDMMYYYY(effectiveEnd), fyLabel, tr: [] };
+      return {
+        frdt: `Apr ${fyNum}`,
+        todt: `Mar ${fyNum + 1}`,
+        fyLabel,
+        isCustomRange: false,
+        tr: [],
+      };
     }
 
     const combinedRows = [];
@@ -734,12 +692,19 @@
       }
     }
 
+    const opnbal = (firstMeta && firstMeta.opnbal) || (lastMeta && lastMeta.opnbal) || {};
+    const clsbal =
+      combinedRows.length > 0 && combinedRows[combinedRows.length - 1].clsbal
+        ? combinedRows[combinedRows.length - 1].clsbal
+        : (lastMeta && lastMeta.clsbal) || opnbal;
+
     return Object.assign({}, lastMeta || firstMeta || {}, {
-      opnbal: (firstMeta && firstMeta.opnbal) || (lastMeta && lastMeta.opnbal) || {},
-      clsbal: (lastMeta && lastMeta.clsbal) || (firstMeta && firstMeta.clsbal) || {},
-      frdt: (firstMeta && firstMeta.frdt) || windows[0].fdate,
-      todt: (lastMeta && lastMeta.todt) || windows[windows.length - 1].tdate,
+      opnbal,
+      clsbal,
+      frdt: `Apr ${fyNum}`,
+      todt: `Mar ${fyNum + 1}`,
       fyLabel,
+      isCustomRange: false,
       tr: combinedRows,
     });
   }

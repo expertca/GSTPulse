@@ -482,7 +482,7 @@
     };
 
     const regBadgeClass = (t) => {
-      if (t === 'COMPOSITION') return 'type-comp';
+      if (t === 'COMPOSITION') return 'type-composition';
       if (t === 'TDS') return 'type-tds';
       return 'type-regular';
     };

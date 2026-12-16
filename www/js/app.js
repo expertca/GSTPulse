@@ -108,7 +108,11 @@
           await GSTVault.clearSessionToken(AppState.activeSession.gstin);
         }
         AppState.activeSession = null;
-        render();
+        renderHeader();
+        renderFloatingControls();
+        if (AppState.tab === 'client' || AppState.tab === 'clients') {
+          render();
+        }
       }
     }, 4 * 60 * 1000);
   }
@@ -122,8 +126,9 @@
       const liveGstin = String(directCheck.profile.gstin || '').trim().toUpperCase();
       if (!cleanTarget || liveGstin === cleanTarget) {
         AppState.activeSession = directCheck.profile;
-        await GSTVault.cacheSessionToken(liveGstin);
+        await GSTVault.cacheSessionToken(liveGstin, directCheck.profile);
         startSessionKeepAlive();
+        renderFloatingControls();
         return { valid: true, profile: directCheck.profile };
       }
     }
@@ -139,15 +144,39 @@
           String(recheck.profile.gstin || '').trim().toUpperCase() === cleanTarget
         ) {
           AppState.activeSession = recheck.profile;
-          await GSTVault.cacheSessionToken(cleanTarget);
+          await GSTVault.cacheSessionToken(cleanTarget, recheck.profile);
           startSessionKeepAlive();
+          renderFloatingControls();
           return { valid: true, profile: recheck.profile };
         }
         await GSTVault.clearSessionToken(cleanTarget);
+        renderFloatingControls();
       }
     }
 
     return { valid: false, profile: null };
+  }
+
+  async function switchActivePortalSession(targetGstin) {
+    const clean = String(targetGstin || '').trim().toUpperCase();
+    if (!clean) return false;
+    GSTUI.toast(`Switching session to ${clean}...`, 'info', 1400);
+    const check = await ensureValidPortalSession(clean);
+    if (!check.valid) {
+      GSTUI.toast('Saved session expired on portal. Please log in again.', 'warning', 2800);
+      renderHeader();
+      renderFloatingControls();
+      return false;
+    }
+    renderHeader();
+    renderFloatingControls();
+    if (AppState.tab === 'client' && AppState.clientDetail) {
+      openClientDetailSheet(clean, AppState.clientDetail.activeTab || 'profile', AppState.clientDetail.fy || AppState.fy);
+    } else {
+      render();
+    }
+    GSTUI.toast(`Switched active session to ${getSessionDisplayName(AppState.activeSession)}.`, 'success', 2000);
+    return true;
   }
 
   function getSessionDisplayName(session) {
@@ -166,23 +195,58 @@
     const tracked = AppState.taxpayers.find((t) => t.gstin === gstin);
     const title = (tracked && (tracked.alias || tracked.tradeName)) || sess.bname || gstin;
 
+    const allCached = GSTVault.getCachedSessionsList ? GSTVault.getCachedSessionsList() : [];
+    const otherSessions = allCached.filter((s) => String(s.gstin || '').toUpperCase() !== gstin);
+
+    const switcherHtml =
+      otherSessions.length > 0
+        ? `
+          <div style="margin-bottom:10px">
+            <div class="meta-cell-label" style="margin-bottom:6px">Switch Active Session (${otherSessions.length} other cached)</div>
+            <div class="option-list">
+              ${otherSessions
+                .map((s) => {
+                  const sg = String(s.gstin || '').toUpperCase();
+                  const stp = AppState.taxpayers.find((t) => t.gstin === sg);
+                  const sTitle = (stp && (stp.alias || stp.tradeName)) || s.bname || sg;
+                  return `
+                    <button type="button" class="option-row" data-switch-session-gstin="${GSTUI.esc(sg)}">
+                      <span style="min-width:0; text-align:left">
+                        <strong style="display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(sTitle)}</strong>
+                        <span class="mono" style="font-size:10.5px; color:var(--text-muted)">${GSTUI.esc(sg)}</span>
+                      </span>
+                      <span class="type-badge type-regular" style="flex-shrink:0">Switch</span>
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+        `
+        : '';
+
     GSTUI.openSheet(
-      'Active GST Portal Session',
+      'GST Portal Sessions',
       `
         <div class="preview-box" style="margin-top:0">
-          <div style="display:flex; align-items:center; gap:7px; margin-bottom:4px">
-            <span class="mode-dot live"></span>
-            <strong style="font-size:14.5px">${GSTUI.esc(title)}</strong>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px">
+            <div style="display:flex; align-items:center; gap:7px; min-width:0">
+              <span class="mode-dot live"></span>
+              <strong style="font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(title)}</strong>
+            </div>
+            <span class="session-active-pill" style="padding:2px 8px; font-size:9.5px">Live</span>
           </div>
           <div class="mono" style="font-size:11.5px; color:var(--text-secondary)">${GSTUI.esc(gstin)}</div>
           ${sess.Llogin ? `<div style="font-size:11px; color:var(--text-muted); margin-top:2px">Logged in: ${GSTUI.esc(sess.Llogin)}</div>` : ''}
         </div>
 
+        ${switcherHtml}
+
         <div class="settings-stack">
           ${
             tracked
               ? `<button type="button" class="btn btn-lg btn-primary btn-full" id="sb-open-client">
-                  ${GSTUI.ICONS.key} Open Client Profile
+                  ${GSTUI.ICONS.key} Open Client View
                 </button>`
               : ''
           }
@@ -190,11 +254,26 @@
             ${GSTUI.ICONS.globe} Open GST Portal
           </button>
           <button type="button" class="btn btn-lg btn-danger btn-full" id="sb-end-session">
-            End Portal Session
+            End Current Session
           </button>
+          ${
+            otherSessions.length > 0
+              ? `<button type="button" class="btn btn-sm btn-full" id="sb-end-all-sessions" style="color:var(--rose)">
+                  End All Sessions (${otherSessions.length + 1})
+                </button>`
+              : ''
+          }
         </div>
       `
     );
+
+    document.querySelectorAll('[data-switch-session-gstin]').forEach((btn) => {
+      btn.onclick = async () => {
+        const nextGstin = btn.dataset.switchSessionGstin;
+        GSTUI.closeSheet();
+        await switchActivePortalSession(nextGstin);
+      };
+    });
 
     const openClientBtn = document.getElementById('sb-open-client');
     if (openClientBtn && tracked) {
@@ -216,12 +295,35 @@
       if (gstin) {
         await GSTVault.clearSessionToken(gstin);
       }
+      await GSTVault.clearAuthTokenCookie();
       AppState.activeSession = null;
       AppState.sessionBubbleMinimized = false;
       GSTUI.closeSheet();
+
+      // If another cached session exists, try activating it automatically
+      const nextList = GSTVault.getCachedSessionsList ? GSTVault.getCachedSessionsList() : [];
+      if (nextList.length > 0) {
+        await ensureValidPortalSession(nextList[0].gstin);
+      }
+      renderHeader();
+      renderFloatingControls();
       render();
-      GSTUI.toast('Portal session cleared.', 'info');
+      GSTUI.toast('Portal session ended.', 'info');
     };
+
+    const endAllBtn = document.getElementById('sb-end-all-sessions');
+    if (endAllBtn) {
+      endAllBtn.onclick = async () => {
+        await GSTVault.clearAllSessionTokens();
+        AppState.activeSession = null;
+        AppState.sessionBubbleMinimized = false;
+        GSTUI.closeSheet();
+        renderHeader();
+        renderFloatingControls();
+        render();
+        GSTUI.toast('All portal sessions ended.', 'info');
+      };
+    }
   }
 
   function renderHeader() {
@@ -244,9 +346,9 @@
           <button type="button" class="hdr-back-btn" id="btn-ledger-view-back" aria-label="Back to Ledger">
             ${GSTUI.ICONS.arrowLeft}
           </button>
-          <div style="min-width:0">
+          <div style="flex:1; min-width:0; overflow:hidden">
             <div class="brand-title" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(stmtTitle)}</div>
-            <div class="brand-sub mono" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(clientTitle)} · ${GSTUI.esc(lv.gstin)}</div>
+            <div class="brand-sub mono" style="display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(clientTitle)} · ${GSTUI.esc(lv.gstin)}</div>
           </div>
         `;
         const backBtn = document.getElementById('btn-ledger-view-back');
@@ -269,21 +371,21 @@
           <button type="button" class="hdr-back-btn" id="btn-client-back" aria-label="Back">
             ${GSTUI.ICONS.arrowLeft}
           </button>
-          <div style="min-width:0">
+          <div style="flex:1; min-width:0; overflow:hidden">
             <div class="brand-title" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(clientTitle)}</div>
-            <div class="brand-sub mono">${GSTUI.esc(cd.gstin)}</div>
+            <div class="brand-sub mono" style="display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(cd.gstin)}</div>
           </div>
         `;
         const backBtn = document.getElementById('btn-client-back');
         if (backBtn) backBtn.onclick = () => closeClientDetail();
       }
       actions.innerHTML = isLoggedThis
-        ? `<span class="session-active-pill"><span class="mode-dot live"></span>Session Active</span>`
+        ? `<span class="session-active-pill"><span class="mode-dot live"></span>Live</span>`
         : '';
       return;
     }
 
-    // Standard topbar across Tracker, ARNs, Matrix & Settings (never cluttered with GSTIN session)
+    // Standard topbar across Tracker, Clients, ARNs, Matrix & Settings
     if (brandWrap) {
       let subHtml = 'GST Return &amp; ARN Tracker';
       if (effMode === 'proxy') {
@@ -335,6 +437,8 @@
 
     const isSelectBarVisible =
       AppState.selectMode && (AppState.tab === 'tracker' || AppState.tab === 'arn');
+    const cachedSessions = GSTVault.getCachedSessionsList ? GSTVault.getCachedSessionsList() : [];
+    const hasMultipleSessions = cachedSessions.length > 1;
     const isViewingLoggedClient =
       AppState.tab === 'client' &&
       AppState.clientDetail &&
@@ -342,15 +446,16 @@
       AppState.clientDetail.gstin === String(AppState.activeSession.gstin || '').toUpperCase();
 
     if (bubble) {
-      if (AppState.activeSession && !isSelectBarVisible && !isViewingLoggedClient) {
+      if (AppState.activeSession && !isSelectBarVisible && (!isViewingLoggedClient || hasMultipleSessions)) {
         const shortName = getSessionDisplayName(AppState.activeSession);
+        const extraTag = hasMultipleSessions ? ` · +${cachedSessions.length - 1}` : '';
         bubble.classList.remove('hidden');
         bubble.classList.toggle('minimized', Boolean(AppState.sessionBubbleMinimized));
         bubble.innerHTML = `
-          <button type="button" class="session-bubble-main" id="sb-main-btn" title="Active Portal Session">
+          <button type="button" class="session-bubble-main" id="sb-main-btn" title="Active Portal Session${hasMultipleSessions ? ' (Tap to switch)' : ''}">
             <span class="mode-dot live"></span>
             ${GSTUI.ICONS.key}
-            <span class="session-bubble-label">${GSTUI.esc(shortName)}</span>
+            <span class="session-bubble-label">${GSTUI.esc(shortName + extraTag)}</span>
           </button>
           <button type="button" class="session-bubble-min" id="sb-min-btn" aria-label="Minimize session bubble" title="Minimize">−</button>
         `;
@@ -378,10 +483,10 @@
       const count = AppState.tab === 'tracker' ? AppState.selectedGstins.size : AppState.selectedArns.size;
       batchBar.innerHTML = `
         <span style="font-size:12.5px; font-weight:700" class="tabular">${count} selected</span>
-        <div class="batch-bar-actions">
-          <button type="button" class="batch-btn" id="batch-select-all">All</button>
-          <button type="button" class="batch-btn primary" id="batch-sync-sel" ${count === 0 ? 'disabled' : ''}>${GSTUI.ICONS.refresh} Sync</button>
-          <button type="button" class="batch-btn danger" id="batch-del-sel" ${count === 0 ? 'disabled' : ''}>${GSTUI.ICONS.trash}</button>
+        <div class="batch-actions">
+          <button type="button" class="btn btn-sm" id="batch-select-all">All</button>
+          <button type="button" class="btn btn-sm btn-primary" id="batch-sync-sel" ${count === 0 ? 'disabled' : ''}>Sync</button>
+          <button type="button" class="btn btn-sm btn-danger" id="batch-del-sel" ${count === 0 ? 'disabled' : ''}>Delete</button>
         </div>
       `;
       document.getElementById('batch-select-all').onclick = toggleSelectAll;
@@ -1172,7 +1277,7 @@
           return;
         }
 
-        await GSTVault.cacheSessionToken(detectedGstin);
+        await GSTVault.cacheSessionToken(detectedGstin, { bname: initialTrade, Llogin: new Date().toLocaleString('en-IN') });
         await GSTVault.savePassword(detectedGstin, password);
 
         const uTypeRaw = String(prof.utype || prof.regType || '').toUpperCase();
@@ -1519,7 +1624,7 @@
         const authRes = await GSTApi.authenticatePortal(tp.portalUsername, password, cap, AppState.settings);
 
         if (authRes.ok) {
-          await GSTVault.cacheSessionToken(tp.gstin);
+          await GSTVault.cacheSessionToken(tp.gstin, { bname: tp.alias || tp.tradeName, Llogin: new Date().toLocaleString('en-IN') });
           AppState.activeSession = authRes.ustatus || {
             gstin: tp.gstin,
             bname: tp.tradeName,
@@ -1651,19 +1756,61 @@
     return new Set(def.map((x) => String(x).toUpperCase()));
   }
 
+  function sortClientReturnsAprMar(returns) {
+    const PERIOD_RANK = {
+      '04': 1,
+      '05': 2,
+      '06': 3,
+      Q1: 3.5,
+      '07': 4,
+      '08': 5,
+      '09': 6,
+      Q2: 6.5,
+      '10': 7,
+      '11': 8,
+      '12': 9,
+      Q3: 9.5,
+      '01': 10,
+      '02': 11,
+      '03': 12,
+      Q4: 12.5,
+      ANNUAL: 20,
+    };
+    const FORM_RANK = {
+      GSTR1: 1,
+      GSTR3B: 2,
+      CMP08: 3,
+      GSTR7: 4,
+      GSTR9: 5,
+      GSTR9C: 6,
+      GSTR4: 7,
+    };
+    return [...(returns || [])].sort((a, b) => {
+      const pa = String((a && a.periodKey) || '').trim().toUpperCase();
+      const pb = String((b && b.periodKey) || '').trim().toUpperCase();
+      const ra = PERIOD_RANK[pa] ?? 15;
+      const rb = PERIOD_RANK[pb] ?? 15;
+      if (ra !== rb) return ra - rb;
+      const fa = FORM_RANK[String((a && a.returnType) || '').toUpperCase()] ?? 9;
+      const fb = FORM_RANK[String((b && b.returnType) || '').toUpperCase()] ?? 9;
+      return fa - fb;
+    });
+  }
+
   function buildClientReturnsRowsHtml(returns, fy, fyLabel, cachedKeysSet, isProActive = false) {
-    if (!returns || returns.length === 0) {
+    const sortedReturns = sortClientReturnsAprMar(returns);
+    if (!sortedReturns || sortedReturns.length === 0) {
       return `<tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:16px">No returns cached for FY ${GSTUI.esc(fyLabel)}. Tap Sync above.</td></tr>`;
     }
-    const fyEligible = global.GSTPremiumUI ? GSTPremiumUI.isFyPdfEligible(fy) : Number(fy) >= 2025;
+    const fyEligible = global.GSTPremiumUI ? GSTPremiumUI.isFyPdfEligible(fy) : Number(fy) >= 2017;
 
-    return returns
+    return sortedReturns
       .map((r, idx) => {
         const isFiled = String(r.status || '').toLowerCase() === 'filed';
         const rtype = String(r.returnType || '').toUpperCase();
         const isSupported = global.GSTPremiumUI
           ? GSTPremiumUI.isSupportedPdfReturn(rtype, fy)
-          : fyEligible && (rtype === 'GSTR1' || rtype === 'GSTR3B' || rtype === 'CMP08');
+          : fyEligible && (rtype === 'GSTR1' || rtype === 'GSTR3B' || rtype === 'CMP08' || rtype === 'GSTR7');
         const isOfflineCached = Boolean(
           isProActive && fyEligible && cachedKeysSet && cachedKeysSet.has(`${rtype}_${String(r.periodKey || '').toUpperCase()}`)
         );
@@ -1700,7 +1847,7 @@
         return `
           <tr>
             <td>
-              <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap">
+              <div style="display:flex; align-items:center; gap:5px">
                 <strong>${GSTUI.esc(r.returnType)}</strong>
                 ${isOfflineCached ? '<span class="type-badge type-einvoice" style="font-size:9px; padding:1px 4px">Offline</span>' : ''}
               </div>
@@ -1881,16 +2028,7 @@
       `
       : '';
 
-    const comingSoonHtml = `
-      <div class="preview-box" style="margin-top:0">
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px">
-          <span style="font-size:12px; font-weight:700; color:var(--text)">Electronic Liability Register (Part-I &amp; II)</span>
-          <span class="type-badge type-regular">Coming Soon</span>
-        </div>
-      </div>
-    `;
-
-    return `${asOnBannerHtml}${dashboardLedgerHtml}${cashHtml}${creditHtml}${rcmHtml}${devHtml}${comingSoonHtml}`;
+    return `${asOnBannerHtml}${dashboardLedgerHtml}${cashHtml}${creditHtml}${rcmHtml}${devHtml}`;
   }
 
   async function ensureClientSessionInteractive(tp) {
@@ -2013,8 +2151,9 @@
 
     if (isRcm) {
       headers = [
+        'S.No.',
         'Date',
-        'Ref / ARN',
+        'Reference No.',
         'Return Period',
         'Description',
         '3.1(d) IGST',
@@ -2022,11 +2161,14 @@
         '3.1(d) SGST',
         '3.1(d) Cess',
         '3.1(d) Total',
-        '4(A)(2)+(3) IGST',
-        '4(A)(2)+(3) CGST',
-        '4(A)(2)+(3) SGST',
-        '4(A)(2)+(3) Cess',
-        '4(A)(2)+(3) Total',
+        '4A(2) IGST',
+        '4A(2) Cess',
+        '4A(2) Total',
+        '4A(3) IGST',
+        '4A(3) CGST',
+        '4A(3) SGST',
+        '4A(3) Cess',
+        '4A(3) Total',
         'Closing IGST',
         'Closing CGST',
         'Closing SGST',
@@ -2039,13 +2181,14 @@
       const opnTot = Number(opn.igst || 0) + Number(opn.cgst || 0) + Number(opn.sgst || 0) + Number(opn.cess || 0);
       const clsTot = Number(cls.igst || 0) + Number(cls.cgst || 0) + Number(cls.sgst || 0) + Number(cls.cess || 0);
 
-      const makeRcmBalRow = (dtLabel, descLabel, balObj, totVal) =>
+      const makeRcmBalRow = (srNo, descLabel, balObj, totVal) =>
         '<Row>' +
-        `<Cell ss:StyleID="sub"><Data ss:Type="String">${xmlEsc(dtLabel)}</Data></Cell>` +
+        `<Cell ss:StyleID="sub"><Data ss:Type="Number">${srNo}</Data></Cell>` +
+        `<Cell ss:StyleID="sub"><Data ss:Type="String">-</Data></Cell>` +
         `<Cell ss:StyleID="sub"><Data ss:Type="String">-</Data></Cell>` +
         `<Cell ss:StyleID="sub"><Data ss:Type="String">-</Data></Cell>` +
         `<Cell ss:StyleID="sub"><Data ss:Type="String">${xmlEsc(descLabel)}</Data></Cell>` +
-        Array(10).fill('<Cell ss:StyleID="sub"><Data ss:Type="Number">0</Data></Cell>').join('') +
+        Array(13).fill('<Cell ss:StyleID="sub"><Data ss:Type="String">-</Data></Cell>').join('') +
         `<Cell ss:StyleID="subNum"><Data ss:Type="Number">${Number(balObj.igst || 0).toFixed(2)}</Data></Cell>` +
         `<Cell ss:StyleID="subNum"><Data ss:Type="Number">${Number(balObj.cgst || 0).toFixed(2)}</Data></Cell>` +
         `<Cell ss:StyleID="subNum"><Data ss:Type="Number">${Number(balObj.sgst || 0).toFixed(2)}</Data></Cell>` +
@@ -2054,7 +2197,7 @@
         '</Row>';
 
       const txRowsXml = rows
-        .map((r) => {
+        .map((r, idx) => {
           const d31 = r.inwardsup_3_1d || {};
           const a42 = r.itc4a2 || {};
           const a43 = r.itc4a3 || {};
@@ -2065,11 +2208,15 @@
           const cs31 = Number(d31.cess || 0);
           const tot31 = i31 + c31 + s31 + cs31;
 
-          const iItc = Number(a42.igst || 0) + Number(a43.igst || 0);
-          const cItc = Number(a43.cgst || 0);
-          const sItc = Number(a43.sgst || 0);
-          const csItc = Number(a42.cess || 0) + Number(a43.cess || 0);
-          const totItc = iItc + cItc + sItc + csItc;
+          const i42 = Number(a42.igst || 0);
+          const cs42 = Number(a42.cess || 0);
+          const tot42 = i42 + cs42;
+
+          const i43 = Number(a43.igst || 0);
+          const c43 = Number(a43.cgst || 0);
+          const s43 = Number(a43.sgst || 0);
+          const cs43 = Number(a43.cess || 0);
+          const tot43 = i43 + c43 + s43 + cs43;
 
           const iCb = Number(cb.igst || 0);
           const cCb = Number(cb.cgst || 0);
@@ -2079,11 +2226,12 @@
 
           return (
             '<Row>' +
+            `<Cell><Data ss:Type="Number">${idx + 2}</Data></Cell>` +
             `<Cell><Data ss:Type="String">${xmlEsc(r.trandt || '-')}</Data></Cell>` +
             `<Cell><Data ss:Type="String">${xmlEsc(r.refno || '-')}</Data></Cell>` +
             `<Cell><Data ss:Type="String">${xmlEsc(r.rtnprd || '-')}</Data></Cell>` +
             `<Cell><Data ss:Type="String">${xmlEsc(r.desc || '-')}</Data></Cell>` +
-            [i31, c31, s31, cs31, tot31, iItc, cItc, sItc, csItc, totItc, iCb, cCb, sCb, csCb, totCb]
+            [i31, c31, s31, cs31, tot31, i42, cs42, tot42, i43, c43, s43, cs43, tot43, iCb, cCb, sCb, csCb, totCb]
               .map((v) => `<Cell ss:StyleID="num"><Data ss:Type="Number">${v.toFixed(2)}</Data></Cell>`)
               .join('') +
             '</Row>'
@@ -2092,53 +2240,143 @@
         .join('');
 
       bodyRowsXml =
-        makeRcmBalRow(activeStmt.frdt || '-', 'Opening Balance', opn, opnTot) +
+        makeRcmBalRow(1, 'Opening Balance', opn, opnTot) +
         txRowsXml +
-        makeRcmBalRow(activeStmt.todt || '-', 'Closing Balance', cls, clsTot);
-    } else {
+        makeRcmBalRow(rows.length + 2, 'Closing Balance', cls, clsTot);
+    } else if (isCash) {
       headers = [
-        isCash ? 'Date / Time' : 'Date',
-        isCash ? 'Ref / CPIN' : 'Ref / ARN',
-        'Return Period',
+        'Sr. No.',
+        'Date of Deposit / Debit',
+        'Time of Deposit',
+        'Reporting Date (Bank)',
+        'Reference No.',
+        'Tax Period',
         'Description',
-        'Dr/Cr',
-        'IGST',
-        'CGST',
-        'SGST',
-        'Cess',
-        'Total Amount',
-        'Running Balance',
+        'Transaction Type',
+        'IGST Tax',
+        'IGST Interest',
+        'IGST Fee',
+        'IGST Penalty',
+        'IGST Others',
+        'IGST Total',
+        'CGST Tax',
+        'CGST Interest',
+        'CGST Fee',
+        'CGST Penalty',
+        'CGST Others',
+        'CGST Total',
+        'SGST Tax',
+        'SGST Interest',
+        'SGST Fee',
+        'SGST Penalty',
+        'SGST Others',
+        'SGST Total',
+        'Cess Total',
+        'Amount Debited/Credited Total',
+        'IGST Balance',
+        'CGST Balance',
+        'SGST Balance',
+        'Cess Balance',
+        'Total Running Balance',
       ];
 
       bodyRowsXml =
         rows.length === 0
           ? `<Row><Cell><Data ss:Type="String">No entries in selected range</Data></Cell></Row>`
           : rows
-              .map((r) => {
+              .map((r, idx) => {
                 const isBalRow = !r.tr_typ;
                 const stTxt = isBalRow ? ' ss:StyleID="sub"' : '';
                 const stNum = isBalRow ? ' ss:StyleID="subNum"' : ' ss:StyleID="num"';
-                const dt = isCash
-                  ? `${r.dpt_dt || '-'}${r.dpt_time ? ' ' + r.dpt_time : ''}`
-                  : r.dt || '-';
-                const ref = isCash ? r.refNo || r.ref_no || '-' : r.ref_no || '-';
-                const igstV = isCash ? Number((r.igst && r.igst.tot) || 0) : Number(r.igstTaxAmt || 0);
-                const cgstV = isCash ? Number((r.cgst && r.cgst.tot) || 0) : Number(r.cgstTaxAmt || 0);
-                const sgstV = isCash ? Number((r.sgst && r.sgst.tot) || 0) : Number(r.sgstTaxAmt || 0);
-                const cessV = isCash ? Number((r.cess && r.cess.tot) || 0) : Number(r.cessTaxAmt || 0);
-                const totV = Number(r.tot_tr_amt || 0);
-                const balV = Number(r.tot_rng_bal || 0);
+                const trTypeLabel = r.tr_typ === 'Cr' ? 'Credit' : r.tr_typ === 'Dr' ? 'Debit' : (r.tr_typ || '-');
+                const ig = r.igst || {};
+                const cg = r.cgst || {};
+                const sg = r.sgst || {};
+                const cs = r.cess || {};
+                const igb = r.igstbal || {};
+                const cgb = r.cgstbal || {};
+                const sgb = r.sgstbal || {};
+                const csb = r.cessbal || {};
+
+                const numCols = [
+                  Number(ig.tx || 0), Number(ig.intr || 0), Number(ig.fee || 0), Number(ig.pen || 0), Number(ig.oth || 0), Number(ig.tot || 0),
+                  Number(cg.tx || 0), Number(cg.intr || 0), Number(cg.fee || 0), Number(cg.pen || 0), Number(cg.oth || 0), Number(cg.tot || 0),
+                  Number(sg.tx || 0), Number(sg.intr || 0), Number(sg.fee || 0), Number(sg.pen || 0), Number(sg.oth || 0), Number(sg.tot || 0),
+                  Number(cs.tot || 0),
+                  Number(r.tot_tr_amt || 0),
+                  Number(igb.tot || 0),
+                  Number(cgb.tot || 0),
+                  Number(sgb.tot || 0),
+                  Number(csb.tot || 0),
+                  Number(r.tot_rng_bal || 0),
+                ];
 
                 return (
                   '<Row>' +
-                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(dt)}</Data></Cell>` +
-                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(ref)}</Data></Cell>` +
+                  `<Cell${stTxt}><Data ss:Type="Number">${idx + 1}</Data></Cell>` +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.dpt_dt || '-')}</Data></Cell>` +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.dpt_time || '-')}</Data></Cell>` +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.rpt_dt || '-')}</Data></Cell>` +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.refNo || r.ref_no || '-')}</Data></Cell>` +
                   `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.ret_period || '-')}</Data></Cell>` +
                   `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.desc || '-')}</Data></Cell>` +
-                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.tr_typ || '-')}</Data></Cell>` +
-                  [igstV, cgstV, sgstV, cessV, totV, balV]
-                    .map((v) => `<Cell${stNum}><Data ss:Type="Number">${v.toFixed(2)}</Data></Cell>`)
-                    .join('') +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(trTypeLabel)}</Data></Cell>` +
+                  numCols.map((v) => `<Cell${stNum}><Data ss:Type="Number">${v.toFixed(2)}</Data></Cell>`).join('') +
+                  '</Row>'
+                );
+              })
+              .join('');
+    } else {
+      headers = [
+        'Sr. No.',
+        'Date',
+        'Reference No.',
+        'Tax Period',
+        'Description',
+        'Transaction Type',
+        'Credit/Debit IGST',
+        'Credit/Debit CGST',
+        'Credit/Debit SGST',
+        'Credit/Debit Cess',
+        'Credit/Debit Total',
+        'Balance IGST',
+        'Balance CGST',
+        'Balance SGST',
+        'Balance Cess',
+        'Total Running Balance',
+      ];
+
+      bodyRowsXml =
+        rows.length === 0
+          ? `<Row><Cell><Data ss:Type="String">No entries in selected range</Data></Cell></Row>`
+          : rows
+              .map((r, idx) => {
+                const isBalRow = !r.tr_typ;
+                const stTxt = isBalRow ? ' ss:StyleID="sub"' : '';
+                const stNum = isBalRow ? ' ss:StyleID="subNum"' : ' ss:StyleID="num"';
+                const trTypeLabel = r.tr_typ === 'Cr' ? 'Credit' : r.tr_typ === 'Dr' ? 'Debit' : (r.tr_typ || '-');
+                const numCols = [
+                  Number(r.igstTaxAmt || 0),
+                  Number(r.cgstTaxAmt || 0),
+                  Number(r.sgstTaxAmt || 0),
+                  Number(r.cessTaxAmt || 0),
+                  Number(r.tot_tr_amt || 0),
+                  Number(r.igstTaxBal || 0),
+                  Number(r.cgstTaxBal || 0),
+                  Number(r.sgstTaxBal || 0),
+                  Number(r.cessTaxBal || 0),
+                  Number(r.tot_rng_bal || 0),
+                ];
+
+                return (
+                  '<Row>' +
+                  `<Cell${stTxt}><Data ss:Type="Number">${idx + 1}</Data></Cell>` +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.dt || '-')}</Data></Cell>` +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.ref_no || '-')}</Data></Cell>` +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.ret_period || '-')}</Data></Cell>` +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(r.desc || '-')}</Data></Cell>` +
+                  `<Cell${stTxt}><Data ss:Type="String">${xmlEsc(trTypeLabel)}</Data></Cell>` +
+                  numCols.map((v) => `<Cell${stNum}><Data ss:Type="Number">${v.toFixed(2)}</Data></Cell>`).join('') +
                   '</Row>'
                 );
               })
@@ -2198,6 +2436,7 @@
 
     const fyNum = parseInt(selectedFy, 10);
     const fyLabel = `${fyNum}-${String(fyNum + 1).slice(-2)}`;
+    const fullFyPeriodLabel = `Apr ${fyNum} – Mar ${fyNum + 1}`;
     const rcmMinIso = '2024-08-01';
     const minEffectiveIso = isRcm
       ? (tp.activeFrom && tp.activeFrom > rcmMinIso ? tp.activeFrom : rcmMinIso)
@@ -2219,11 +2458,24 @@
 
     const renderRows = (stObj) => {
       const rows = Array.isArray(stObj && stObj.tr) ? stObj.tr : [];
-      if (rows.length === 0) {
-        return `<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:18px">No entries loaded yet for FY ${GSTUI.esc(fyLabel)}. Tap <strong>Full FY</strong> or <strong>Fetch</strong> above.</td></tr>`;
-      }
       if (isRcm) {
-        return rows
+        const opn = (stObj && stObj.opnbal) || {};
+        const cls = (stObj && stObj.clsbal) || {};
+        const opnTot = Number(opn.igst || 0) + Number(opn.cgst || 0) + Number(opn.sgst || 0) + Number(opn.cess || 0);
+        const clsTot = Number(cls.igst || 0) + Number(cls.cgst || 0) + Number(cls.sgst || 0) + Number(cls.cess || 0);
+        if (rows.length === 0 && !stObj) {
+          return `<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:18px">No entries loaded yet for FY ${GSTUI.esc(fyLabel)}. Tap <strong>Full FY</strong> or <strong>Fetch</strong> above.</td></tr>`;
+        }
+        const openRowHtml = `
+          <tr style="font-weight:700; background:var(--surface-subtle)">
+            <td>-</td>
+            <td>Opening Balance</td>
+            <td style="text-align:right">-</td>
+            <td style="text-align:right">-</td>
+            <td style="text-align:right">${GSTUI.formatINR(opnTot)}</td>
+          </tr>
+        `;
+        const bodyRowsHtml = rows
           .map((r) => {
             const d31 = r.inwardsup_3_1d || {};
             const a42 = r.itc4a2 || {};
@@ -2249,13 +2501,29 @@
             `;
           })
           .join('');
+        const closeRowHtml = `
+          <tr style="font-weight:700; background:var(--surface-subtle)">
+            <td>-</td>
+            <td>Closing Balance</td>
+            <td style="text-align:right">-</td>
+            <td style="text-align:right">-</td>
+            <td style="text-align:right">${GSTUI.formatINR(clsTot)}</td>
+          </tr>
+        `;
+        return `${openRowHtml}${bodyRowsHtml}${closeRowHtml}`;
+      }
+
+      if (rows.length === 0) {
+        return `<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:18px">No entries loaded yet for FY ${GSTUI.esc(fyLabel)}. Tap <strong>Full FY</strong> or <strong>Fetch</strong> above.</td></tr>`;
       }
       return rows
         .map((r) => {
+          const isBalRow = !r.tr_typ;
           const dt = isCash ? r.dpt_dt || '-' : r.dt || '-';
           const ref = isCash ? r.refNo || r.ref_no || '' : r.ref_no || '';
+          const trColor = r.tr_typ === 'Cr' ? 'var(--emerald)' : r.tr_typ === 'Dr' ? 'var(--rose)' : 'inherit';
           return `
-            <tr style="${!r.tr_typ ? 'font-weight:700; background:var(--surface-subtle)' : ''}">
+            <tr style="${isBalRow ? 'font-weight:700; background:var(--surface-subtle)' : ''}">
               <td>
                 <div>${GSTUI.esc(dt)}</div>
                 ${ref && ref !== '-' ? `<div class="mono" style="font-size:9.5px; color:var(--text-muted)">${GSTUI.esc(ref)}</div>` : ''}
@@ -2264,8 +2532,8 @@
                 <div>${GSTUI.esc(r.desc || '-')}</div>
                 ${r.ret_period && r.ret_period !== '-' ? `<div style="font-size:9.5px; color:var(--text-muted)">Prd ${GSTUI.esc(r.ret_period)}</div>` : ''}
               </td>
-              <td><strong>${GSTUI.esc(r.tr_typ || '-')}</strong></td>
-              <td style="text-align:right">${GSTUI.formatINR(r.tot_tr_amt || 0)}</td>
+              <td style="color:${trColor}"><strong>${GSTUI.esc(r.tr_typ || '-')}</strong></td>
+              <td style="text-align:right">${isBalRow ? '-' : GSTUI.formatINR(r.tot_tr_amt || 0)}</td>
               <td style="text-align:right; font-weight:700">${GSTUI.formatINR(r.tot_rng_bal || 0)}</td>
             </tr>
           `;
@@ -2273,9 +2541,18 @@
         .join('');
     };
 
-    const initialFromStr = (cachedStmt && (cachedStmt.fr_dt || cachedStmt.frdt)) || defaultFromIso.split('-').reverse().join('/');
-    const initialToStr = (cachedStmt && (cachedStmt.to_dt || cachedStmt.todt)) || defaultToIso.split('-').reverse().join('/');
-    const initialPeriodText = `Period: ${initialFromStr} – ${initialToStr} · ${((cachedStmt && cachedStmt.tr) || []).length} entries`;
+    const formatStmtPeriodBanner = (stObj) => {
+      if (!stObj) return `Period: ${fullFyPeriodLabel} · 0 entries`;
+      const count = Array.isArray(stObj.tr) ? stObj.tr.length : 0;
+      if (stObj.isCustomRange) {
+        const f = stObj.fr_dt || stObj.frdt || '';
+        const t = stObj.to_dt || stObj.todt || '';
+        return `Period: ${f} – ${t} · ${count} entries`;
+      }
+      return `Period: ${fullFyPeriodLabel} · ${count} entries`;
+    };
+
+    const initialPeriodText = formatStmtPeriodBanner(cachedStmt);
 
     const main = document.getElementById('main-view');
     if (!main) return;
@@ -2313,19 +2590,17 @@
           </div>
         </div>
 
-        <div class="auth-card" style="padding:0; overflow:hidden">
-          <div style="max-height:50vh; overflow-y:auto">
-            <table class="hist-table tabular" style="margin:0">
-              <thead>
-                ${
-                  isRcm
-                    ? '<tr><th>Date / Ref</th><th>Particulars</th><th style="text-align:right">3.1(d)</th><th style="text-align:right">4(A)2+3</th><th style="text-align:right">Closing</th></tr>'
-                    : '<tr><th>Date / Ref</th><th>Particulars</th><th>Dr/Cr</th><th style="text-align:right">Amount</th><th style="text-align:right">Bal</th></tr>'
-                }
-              </thead>
-              <tbody id="lv-tbody">${renderRows(cachedStmt)}</tbody>
-            </table>
-          </div>
+        <div class="sticky-table-box">
+          <table class="hist-table tabular">
+            <thead>
+              ${
+                isRcm
+                  ? '<tr><th>Date / Ref</th><th>Particulars</th><th style="text-align:right">3.1(d)</th><th style="text-align:right">4A(2)+(3)</th><th style="text-align:right">Closing</th></tr>'
+                  : '<tr><th>Date / Ref</th><th>Particulars</th><th>Dr/Cr</th><th style="text-align:right">Amount</th><th style="text-align:right">Bal</th></tr>'
+              }
+            </thead>
+            <tbody id="lv-tbody">${renderRows(cachedStmt)}</tbody>
+          </table>
         </div>
 
         <div class="seg-tabs-3" style="margin-top:8px; background:transparent; border:none; padding:0; gap:6px">
@@ -2337,10 +2612,11 @@
     `;
 
     let activeStmt = cachedStmt || {
-      fr_dt: defaultFromIso.split('-').reverse().join('/'),
-      to_dt: defaultToIso.split('-').reverse().join('/'),
-      frdt: defaultFromIso.split('-').reverse().join('/'),
-      todt: defaultToIso.split('-').reverse().join('/'),
+      fr_dt: `Apr ${fyNum}`,
+      to_dt: `Mar ${fyNum + 1}`,
+      frdt: `Apr ${fyNum}`,
+      todt: `Mar ${fyNum + 1}`,
+      isCustomRange: false,
       tr: [],
     };
 
@@ -2372,7 +2648,7 @@
             clsEl.textContent = `Closing Bal — IGST: ${GSTUI.formatINR(cls.iamt ?? cls.igst ?? 0)} · CGST: ${GSTUI.formatINR(cls.camt ?? cls.cgst ?? 0)} · SGST: ${GSTUI.formatINR(cls.samt ?? cls.sgst ?? 0)} · Cess: ${GSTUI.formatINR(cls.csamt ?? cls.cess ?? 0)}`;
           }
           const metaEl = document.getElementById('lv-meta-line');
-          if (metaEl) metaEl.textContent = `Period: ${detRes.frdt || ''} – ${detRes.todt || ''} · ${(detRes.tr || []).length} entries`;
+          if (metaEl) metaEl.textContent = formatStmtPeriodBanner(detRes);
           const tbodyEl = document.getElementById('lv-tbody');
           if (tbodyEl) tbodyEl.innerHTML = renderRows(detRes);
         } else {
@@ -2382,7 +2658,7 @@
           await GSTDB.saveLedgerStatement(tp.gstin, selectedFy, ledgerType, fresh);
           activeStmt = fresh;
           const metaEl = document.getElementById('lv-meta-line');
-          if (metaEl) metaEl.textContent = `Period: ${fresh.fr_dt || ''} – ${fresh.to_dt || ''} · ${(fresh.tr || []).length} entries`;
+          if (metaEl) metaEl.textContent = formatStmtPeriodBanner(fresh);
           const tbodyEl = document.getElementById('lv-tbody');
           if (tbodyEl) tbodyEl.innerHTML = renderRows(fresh);
         }
@@ -2451,14 +2727,14 @@
         if (isRcm) {
           const customRes = await GSTPremiumApi.fetchRcmLedgerStatement(selectedFy, AppState.settings, tp.activeFrom || '', customRange);
           activeStmt = customRes;
-          document.getElementById('lv-meta-line').textContent = `Period: ${customRange.fdate} – ${customRange.tdate} · ${(customRes.tr || []).length} entries`;
+          document.getElementById('lv-meta-line').textContent = formatStmtPeriodBanner(customRes);
           document.getElementById('lv-tbody').innerHTML = renderRows(customRes);
         } else {
           const customStmt = isCash
             ? await GSTPremiumApi.fetchCashLedgerStatement(selectedFy, AppState.settings, customRange, tp.activeFrom || '')
             : await GSTPremiumApi.fetchCreditLedgerStatement(selectedFy, AppState.settings, customRange, tp.activeFrom || '');
           activeStmt = customStmt;
-          document.getElementById('lv-meta-line').textContent = `Period: ${customRange.fdate} – ${customRange.tdate} · ${(customStmt.tr || []).length} entries`;
+          document.getElementById('lv-meta-line').textContent = formatStmtPeriodBanner(customStmt);
           document.getElementById('lv-tbody').innerHTML = renderRows(customStmt);
         }
       } catch (err) {
@@ -2496,11 +2772,12 @@
   }
 
   function bindClientReturnRowHandlers(tp, returns, selectedFy, prefs) {
+    const sortedReturns = sortClientReturnsAprMar(returns);
     const refreshAfterCache = () => updateClientDetailFyInPlace(tp.gstin, selectedFy);
 
     document.querySelectorAll('[data-cd-ret-pdf]').forEach((btn) => {
       btn.onclick = () => {
-        const retRow = returns[Number(btn.dataset.cdRetPdf)];
+        const retRow = sortedReturns[Number(btn.dataset.cdRetPdf)];
         if (!retRow) return;
         const shareMode = btn.dataset.share === '1';
         const qKey = GSTEngine.getMonthMeta(retRow.periodKey).quarter;
@@ -2519,7 +2796,7 @@
 
     document.querySelectorAll('[data-cd-ret-sum]').forEach((btn) => {
       btn.onclick = () => {
-        const retRow = returns[Number(btn.dataset.cdRetSum)];
+        const retRow = sortedReturns[Number(btn.dataset.cdRetSum)];
         if (!retRow) return;
         const qKey = GSTEngine.getMonthMeta(retRow.periodKey).quarter;
         const uPref = (prefs && prefs[qKey]) || 'M';
@@ -2585,11 +2862,14 @@
     const prefs = fyPrefsMap[gstin] || {};
     const fyLabel = `${selectedFy}-${String(Number(selectedFy) + 1).slice(-2)}`;
     const isLoggedThis = AppState.activeSession && AppState.activeSession.gstin === tp.gstin;
-    const fyEligible = global.GSTPremiumUI ? GSTPremiumUI.isFyPdfEligible(selectedFy) : Number(selectedFy) >= 2025;
+    const fyEligible = global.GSTPremiumUI ? GSTPremiumUI.isFyPdfEligible(selectedFy) : Number(selectedFy) >= 2017;
     const isProActive = Boolean(global.GSTPremiumLicense && GSTPremiumLicense.isFyUnlocked(selectedFy));
 
     const fyBtnSpan = document.querySelector('#cd-fy-btn span');
     if (fyBtnSpan) fyBtnSpan.textContent = `FY ${fyLabel}`;
+
+    const chlnFyBtnSpan = document.querySelector('#cd-chln-fy-btn span');
+    if (chlnFyBtnSpan) chlnFyBtnSpan.textContent = `FY ${fyLabel}`;
 
     const ltFyBtnSpan = document.querySelector('#cd-lt-fy-btn span');
     if (ltFyBtnSpan) ltFyBtnSpan.textContent = `FY ${fyLabel}`;
@@ -2731,7 +3011,7 @@
     const prefs = fyPrefsMap[gstin] || {};
     const isLoggedThis = AppState.activeSession && AppState.activeSession.gstin === tp.gstin;
     const fyLabel = `${selectedFy}-${String(Number(selectedFy) + 1).slice(-2)}`;
-    const fyEligible = global.GSTPremiumUI ? GSTPremiumUI.isFyPdfEligible(selectedFy) : Number(selectedFy) >= 2025;
+    const fyEligible = global.GSTPremiumUI ? GSTPremiumUI.isFyPdfEligible(selectedFy) : Number(selectedFy) >= 2017;
     const isProActive = Boolean(global.GSTPremiumLicense && GSTPremiumLicense.isFyUnlocked(selectedFy));
 
     const defP = tp.gstType === 'COMPOSITION' ? 'C' : 'M';
@@ -2808,10 +3088,7 @@
       <div class="auth-card">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px">
           <div style="min-width:0">
-            <div style="display:flex; align-items:center; gap:6px">
-              <span class="meta-cell-label">GST Portal Access</span>
-              ${isLoggedThis ? `<span class="session-active-pill" style="padding:1px 7px; font-size:9.5px"><span class="mode-dot live"></span>Session Active</span>` : ''}
-            </div>
+            <span class="meta-cell-label">GST Portal Access</span>
             <div style="font-size:13px; font-weight:700; margin-top:1px; overflow:hidden; text-overflow:ellipsis">${credStatusLabel}</div>
           </div>
           <div style="display:flex; align-items:center; gap:7px; flex-shrink:0">
@@ -2827,9 +3104,18 @@
         <button type="button" class="btn btn-lg btn-primary btn-full" id="cd-portal-login">
           ${GSTUI.ICONS.key} ${isLoggedThis ? `Refresh Auth Data (${fyLabel})` : `Portal Login & Sync (${fyLabel})`}
         </button>
-        <button type="button" class="btn btn-full" id="cd-open-webview" style="min-height:40px; margin-top:8px">
-          ${GSTUI.ICONS.globe} Open GST Portal (In-App)
-        </button>
+        <div class="${isLoggedThis ? 'btn-grid' : ''}" style="margin-top:8px">
+          <button type="button" class="btn btn-full" id="cd-open-webview" style="min-height:40px">
+            ${GSTUI.ICONS.globe} Open Portal
+          </button>
+          ${
+            isLoggedThis
+              ? `<button type="button" class="btn btn-danger btn-full" id="cd-end-session" style="min-height:40px">
+                  End Session
+                </button>`
+              : ''
+          }
+        </div>
       </div>
 
       <div class="auth-card">
@@ -3023,10 +3309,10 @@
       <button type="button" class="btn btn-lg btn-danger btn-full" id="cd-delete" style="margin-top:12px">${GSTUI.ICONS.trash} Remove Taxpayer</button>
     `;
 
-    // TAB 2: RETURNS & PDFs
+    // TAB 2: RETURNS & PDFs (April -> March sorted, fixed-height scrollable)
     const retRows = buildClientReturnsRowsHtml(returns, selectedFy, fyLabel, cachedKeysSet, isProActive);
     const returnsTabHtml = `
-      <div class="section-bar" style="margin-top:2px">
+      <div class="section-bar client-sub-sticky">
         <button type="button" class="picker-btn compact" id="cd-fy-btn">
           <span>FY ${GSTUI.esc(fyLabel)}</span>
           ${GSTUI.ICONS.chevDown}
@@ -3041,16 +3327,35 @@
         </div>
       </div>
 
-      <table class="hist-table">
-        <thead><tr><th>Return / ARN</th><th>Period</th><th>Date</th><th style="text-align:right">Actions</th></tr></thead>
-        <tbody id="cd-returns-tbody">${retRows}</tbody>
-      </table>
+      <div class="sticky-table-box">
+        <table class="hist-table">
+          <thead><tr><th>Return / ARN</th><th>Period</th><th>Date</th><th style="text-align:right">Actions</th></tr></thead>
+          <tbody id="cd-returns-tbody">${retRows}</tbody>
+        </table>
+      </div>
     `;
 
-    // TAB 3: LEDGER
+    // TAB 3: CHALLAN (Dedicated PMT-06 Challan History tab with fixed-height scrollable table)
+    const challanTabHtml = `
+      <div class="section-bar client-sub-sticky">
+        <button type="button" class="picker-btn compact" id="cd-chln-fy-btn">
+          <span>FY ${GSTUI.esc(fyLabel)}</span>
+          ${GSTUI.ICONS.chevDown}
+        </button>
+        <div style="display:flex; align-items:center; gap:6px">
+          <button type="button" class="btn btn-sm" id="cd-chln-range-btn" title="Custom Date Range">Range</button>
+          <button type="button" class="btn btn-sm btn-primary" id="cd-fetch-challans-btn">
+            ${GSTUI.ICONS.refresh} Sync FY
+          </button>
+        </div>
+      </div>
+      <div class="sticky-table-box" id="cd-challans-body">${GSTPremiumUI.renderChallanCardsHtml(cachedChallans, fyLabel, isProActive)}</div>
+    `;
+
+    // TAB 4: LEDGER
     const ltBodyHtml = buildClientLedgerTurnoverHtml(authSnap, selectedFy, fyLabel, Boolean(cashStmt), Boolean(creditStmt), isProActive);
     const ledgerTabHtml = `
-      <div class="section-bar" style="margin-top:2px">
+      <div class="section-bar client-sub-sticky">
         <button type="button" class="picker-btn compact" id="cd-lt-fy-btn">
           <span>FY ${GSTUI.esc(fyLabel)}</span>
           ${GSTUI.ICONS.chevDown}
@@ -3060,17 +3365,6 @@
         </button>
       </div>
       <div id="cd-lt-body">${ltBodyHtml}</div>
-
-      <div class="section-bar" style="margin-top:12px">
-        <span class="section-bar-title">PMT-06 Challan History</span>
-        <div style="display:flex; align-items:center; gap:6px">
-          <button type="button" class="btn btn-sm" id="cd-chln-range-btn" title="Custom Date Range">Range</button>
-          <button type="button" class="btn btn-sm btn-primary" id="cd-fetch-challans-btn">
-            ${GSTUI.ICONS.refresh} Sync FY
-          </button>
-        </div>
-      </div>
-      <div id="cd-challans-body">${GSTPremiumUI.renderChallanCardsHtml(cachedChallans, fyLabel, isProActive)}</div>
     `;
 
     const moreTabHtml = `
@@ -3109,15 +3403,17 @@
     if (!main) return;
     main.innerHTML = `
       <div class="client-detail-view">
-        <div class="client-tabs-4">
+        <div class="client-tabs-5">
           <button type="button" class="client-tab-btn ${activeTab === 'profile' ? 'active' : ''}" data-cd-tab="profile">Profile</button>
           <button type="button" class="client-tab-btn ${activeTab === 'returns' ? 'active' : ''}" data-cd-tab="returns">Returns</button>
+          <button type="button" class="client-tab-btn ${activeTab === 'challan' ? 'active' : ''}" data-cd-tab="challan">Challan</button>
           <button type="button" class="client-tab-btn ${activeTab === 'ledger' ? 'active' : ''}" data-cd-tab="ledger">Ledger</button>
           <button type="button" class="client-tab-btn ${activeTab === 'more' ? 'active' : ''}" data-cd-tab="more">More</button>
         </div>
 
         <div id="cd-pane-profile" class="${activeTab === 'profile' ? '' : 'hidden'}">${profileTabHtml}</div>
         <div id="cd-pane-returns" class="${activeTab === 'returns' ? '' : 'hidden'}">${returnsTabHtml}</div>
+        <div id="cd-pane-challan" class="${activeTab === 'challan' ? '' : 'hidden'}">${challanTabHtml}</div>
         <div id="cd-pane-ledger" class="${activeTab === 'ledger' ? '' : 'hidden'}">${ledgerTabHtml}</div>
         <div id="cd-pane-more" class="${activeTab === 'more' ? '' : 'hidden'}">${moreTabHtml}</div>
       </div>
@@ -3128,7 +3424,7 @@
       document.querySelectorAll('[data-cd-tab]').forEach((b) => {
         b.classList.toggle('active', b.dataset.cdTab === nextSub);
       });
-      ['profile', 'returns', 'ledger', 'more'].forEach((paneName) => {
+      ['profile', 'returns', 'challan', 'ledger', 'more'].forEach((paneName) => {
         const p = document.getElementById(`cd-pane-${paneName}`);
         if (p) p.classList.toggle('hidden', paneName !== nextSub);
       });
@@ -3168,7 +3464,7 @@
       );
     document.getElementById('cd-edit').onclick = () => openEditClientSheet(tp);
     const editContactsBtn = document.getElementById('cd-edit-contacts');
-    if (editContactsBtn) editContactsBtn.onclick = () => openEditClientSheet(tp);
+    if (editContactsBtn) editContactsBtn.onclick = () => openEditCommunicationSheet(tp);
 
     const fetchCertsBtn = document.getElementById('cd-fetch-certs-btn');
     if (fetchCertsBtn) {
@@ -3225,6 +3521,22 @@
         `${tp.alias || tp.tradeName} · GST Portal`
       );
     };
+
+    const endSessBtn = document.getElementById('cd-end-session');
+    if (endSessBtn) {
+      endSessBtn.onclick = async () => {
+        await GSTVault.clearSessionToken(tp.gstin);
+        await GSTVault.clearAuthTokenCookie();
+        AppState.activeSession = null;
+        AppState.sessionBubbleMinimized = false;
+        const nextList = GSTVault.getCachedSessionsList ? GSTVault.getCachedSessionsList() : [];
+        if (nextList.length > 0) {
+          await ensureValidPortalSession(nextList[0].gstin);
+        }
+        render();
+        GSTUI.toast('Portal session ended.', 'info');
+      };
+    }
 
     document.getElementById('cd-fy-btn').onclick = () => openModalFyPickerSheet(tp);
 
@@ -3284,6 +3596,8 @@
       GSTUI.toast('Taxpayer removed.', 'success');
     };
 
+    const chlnFyBtn = document.getElementById('cd-chln-fy-btn');
+    if (chlnFyBtn) chlnFyBtn.onclick = () => openModalFyPickerSheet(tp);
     document.getElementById('cd-lt-fy-btn').onclick = () => openModalFyPickerSheet(tp);
     document.getElementById('cd-lt-sync-btn').onclick = () => {
       const activeClientFy = (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy;
@@ -3434,6 +3748,37 @@
     };
 
     loadRpCaptcha();
+  }
+
+  function openEditCommunicationSheet(tp) {
+    GSTUI.openSheet(
+      `Client Communication · ${tp.alias || tp.tradeName || tp.gstin}`,
+      `
+        <div class="field">
+          <label for="comm-whatsapp">WhatsApp Number</label>
+          <input type="tel" class="input tabular" id="comm-whatsapp" value="${GSTUI.esc(tp.whatsapp || '')}" placeholder="e.g. 9876543210" />
+        </div>
+        <div class="field">
+          <label for="comm-email">Email Master</label>
+          <input type="email" class="input" id="comm-email" value="${GSTUI.esc(tp.emailMaster || '')}" placeholder="client@example.com" />
+        </div>
+        <button type="button" class="btn btn-primary btn-full" id="btn-save-comm" style="margin-top:8px">Save Communication</button>
+      `
+    );
+
+    document.getElementById('btn-save-comm').onclick = async () => {
+      const whatsapp = document.getElementById('comm-whatsapp').value.trim();
+      const emailMaster = document.getElementById('comm-email').value.trim();
+      await GSTDB.upsertTaxpayer({
+        gstin: tp.gstin,
+        whatsapp,
+        emailMaster,
+      });
+      GSTUI.closeSheet();
+      await loadData();
+      render();
+      GSTUI.toast('Communication details updated.', 'success');
+    };
   }
 
   async function openEditClientSheet(tp) {
