@@ -1145,6 +1145,13 @@
     };
   }
 
+  async function fetchAuthReturnStatusForFy(gstin, fy, settings) {
+    return callWithRetry(
+      () => GSTApi.fetchAuthReturnStatus(gstin, String(fy), settings),
+      { retries: 1, retryDelayMs: 2400 }
+    );
+  }
+
   async function fetchRoleStatus(rtnPrd, settings) {
     const cleanPrd = String(rtnPrd || '').trim();
     const res = await callWithRetry(
@@ -1540,6 +1547,7 @@
     fetchRcmLedgerStatement,
     fetchGstr7PdfBundle,
     fetchReturnsDropdown,
+    fetchAuthReturnStatusForFy,
     fetchRoleStatus,
     generateGstr1OfflineJson,
     downloadAndMergeGstr1Zips,

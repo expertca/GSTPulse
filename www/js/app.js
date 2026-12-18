@@ -3154,7 +3154,7 @@
     AppState.gstr1View = {
       gstin: tp.gstin,
       fy: String(fy || AppState.fy),
-      activeTab: 'json',
+      activeTab: 'matrix',
       dropdown: null,
       rowsByFy: {},
       running: false,
@@ -3172,11 +3172,12 @@
     AppState.gstr3bView = {
       gstin: tp.gstin,
       fy: String(fy || AppState.fy),
-      activeTab: 'pull',
+      activeTab: 'matrix',
       dropdown: null,
       statusByFy: {},
       selectedPrds: new Set(),
       includeAutoPop: true,
+      forcePull: false,
       running: false,
       cancelRequested: false,
       progressText: '',
@@ -3184,6 +3185,167 @@
     AppState.tab = 'gstr3b_view';
     render('right');
     if (main) main.scrollTop = 0;
+  }
+
+  async function loadSyncedFyMetaMap(gstin) {
+    const raw = await GSTDB.getAllReturnDataByType(gstin, 'MATRIX_SYNC_META');
+    const out = {};
+    for (const row of Object.values(raw || {})) {
+      if (row && row.fy) out[String(row.fy)] = row.data || { fy: String(row.fy), syncedAt: row.updatedAt };
+    }
+    return out;
+  }
+
+  async function saveSyncedFyRowsToDb(gstin, targetFy, rows) {
+    const byFy = {};
+    for (const r of rows || []) {
+      const f = String((r && r.fy) || targetFy);
+      if (!byFy[f]) byFy[f] = [];
+      byFy[f].push(r);
+    }
+    for (const [f, list] of Object.entries(byFy)) {
+      if (list.length > 0) {
+        await GSTDB.mergeReturnsForFY(gstin, f, list, { pruneMissingFiled: false });
+      }
+    }
+    await GSTDB.saveReturnData(gstin, String(targetFy), 'MATRIX_SYNC_META', 'ALL', {
+      fy: String(targetFy),
+      syncedAt: new Date().toISOString(),
+      count: Array.isArray(rows) ? rows.length : 0,
+    });
+  }
+
+  function periodValueToReturnKey(rtnPrd) {
+    const s = String(rtnPrd || '').trim();
+    const mm = s.slice(0, 2);
+    if (mm === '13') return 'Q1';
+    if (mm === '14') return 'Q2';
+    if (mm === '15') return 'Q3';
+    if (mm === '16') return 'Q4';
+    return mm;
+  }
+
+  async function syncFormDetailsIntoReturns(tp, fy, rtnPrd, formDetails) {
+    if (!formDetails) return;
+    const st = String(formDetails.status || '').toUpperCase();
+    if (st !== 'FIL') return;
+    const periodKey = periodValueToReturnKey(rtnPrd);
+    const fyStr = String(fy);
+    const normRec = {
+      id: `${tp.gstin}_${fyStr}_GSTR3B_${periodKey}`,
+      gstin: tp.gstin,
+      fy: fyStr,
+      returnType: 'GSTR3B',
+      periodKey,
+      taxp: String(formDetails.fm || formatRtnPrdShort(rtnPrd)),
+      dof: String(formDetails.fil_dt || '').replace(/-/g, '/'),
+      arn: formDetails.arn && formDetails.arn !== 'NA' ? String(formDetails.arn).trim() : '',
+      mof: 'ONLINE',
+      status: 'Filed',
+      source: 'auth',
+    };
+    await GSTDB.mergeReturnsForFY(tp.gstin, fyStr, [normRec], { pruneMissingFiled: false });
+  }
+
+  async function runMatrixReturnStatusSync(kind, tp, gv, forceAll = false) {
+    if (gv.running) return;
+    const valid = await requireClientPortalSession(tp, gv.fy);
+    if (!valid) return;
+
+    const reRender = kind === 'gstr1' ? renderGstr1Workspace : renderGstr3bWorkspace;
+    const ptId = kind === 'gstr1' ? 'g1-progress-text' : 'g3b-progress-text';
+    const currentFyNum = Number(GSTConfig.getCurrentFY());
+
+    gv.running = true;
+    gv.cancelRequested = false;
+    gv.progressText = forceAll ? 'Force syncing all FYs...' : 'Preparing FY sync...';
+    reRender();
+
+    let syncedCnt = 0;
+    let skippedCnt = 0;
+    let failedCnt = 0;
+
+    try {
+      if (!gv.dropdown || forceAll) {
+        gv.progressText = 'Fetching FY list (/dropdown)...';
+        const ptDd = document.getElementById(ptId);
+        if (ptDd) ptDd.textContent = gv.progressText;
+        const dd = await GSTPremiumApi.fetchReturnsDropdown(AppState.settings);
+        gv.dropdown = dd;
+        await GSTDB.saveReturnData(tp.gstin, 'ALL', 'DROPDOWN', 'ALL', dd);
+      }
+
+      const allReturnsNow = await GSTDB.db.returns.where('gstin').equals(tp.gstin).toArray();
+      const syncedMap = await loadSyncedFyMetaMap(tp.gstin);
+      const years = resolveMatrixYearsOffline(gv.dropdown, tp, allReturnsNow);
+
+      const targets = [];
+      for (const yr of years) {
+        const fyNum = Number(yr.fy);
+        if (fyNum > currentFyNum) continue;
+        // Option B: skip every past FY already refreshed once (or marked allComp) unless Force Refresh is tapped
+        if (!forceAll && fyNum < currentFyNum && (yr.allComp || Boolean(syncedMap[String(yr.fy)]))) {
+          skippedCnt++;
+          continue;
+        }
+        targets.push(yr);
+      }
+
+      if (targets.length === 0) {
+        GSTUI.toast(`All ${skippedCnt} past FY(s) already synced locally (tap Force to re-check).`, 'info', 2600);
+        return;
+      }
+
+      for (let i = 0; i < targets.length; i++) {
+        if (gv.cancelRequested) {
+          GSTUI.toast('Matrix sync stopped.', 'info', 2000);
+          break;
+        }
+        const yr = targets[i];
+        gv.progressText = `Syncing FY ${yr.year} (${i + 1}/${targets.length})...`;
+        const pt = document.getElementById(ptId);
+        if (pt) pt.textContent = gv.progressText;
+
+        try {
+          const rows = await GSTPremiumApi.fetchAuthReturnStatusForFy(tp.gstin, yr.fy, AppState.settings);
+          await saveSyncedFyRowsToDb(tp.gstin, yr.fy, rows);
+          if (gv.rowsByFy) delete gv.rowsByFy[String(yr.fy)];
+          if (gv.statusByFy) delete gv.statusByFy[String(yr.fy)];
+          syncedCnt++;
+        } catch (err) {
+          failedCnt++;
+          if (err && err.isAuthExpired) {
+            AppState.activeSession = null;
+            GSTUI.toast('Session expired — Matrix sync stopped.', 'warning', 3200);
+            break;
+          }
+          GSTUI.toast(`FY ${yr.year}: ${err.message || 'Sync failed'}`, 'warning', 2600);
+        }
+
+        if (i < targets.length - 1 && !gv.cancelRequested) {
+          await waitMs(getPacedDelayMs());
+        }
+      }
+
+      await loadData();
+      if (!gv.cancelRequested) {
+        const parts = [`Synced ${syncedCnt} FY(s)`];
+        if (skippedCnt > 0) parts.push(`Skipped ${skippedCnt} cached`);
+        if (failedCnt > 0) parts.push(`${failedCnt} failed`);
+        GSTUI.toast(parts.join(' · '), failedCnt ? 'warning' : 'success', 3000);
+      }
+    } catch (err) {
+      if (err && err.isAuthExpired) {
+        AppState.activeSession = null;
+        await requireClientPortalSession(tp, gv.fy);
+      } else {
+        GSTUI.toast(err.message || 'Matrix refresh failed.', 'error', 3500);
+      }
+    } finally {
+      gv.running = false;
+      gv.progressText = '';
+      reRender();
+    }
   }
 
   function getPacedDelayMs() {
@@ -3298,7 +3460,7 @@
     return Array.from(byFy.values()).sort((a, b) => Number(b.startFy || b.fy) - Number(a.startFy || a.fy));
   }
 
-  function buildGstrMatrixHtml(returnType, tp, dropdown, allReturnsRows, pulledMap = {}) {
+  function buildGstrMatrixHtml(returnType, tp, dropdown, allReturnsRows, pulledMap = {}, syncedFysMap = {}) {
     const years = resolveMatrixYearsOffline(dropdown, tp, allReturnsRows);
     const retLookup = {};
     for (const r of allReturnsRows || []) {
@@ -3374,6 +3536,9 @@
             } else if (hasDropdownMonths && !monthMap[mo.key]) {
               stateCode = 'NA';
               badgeHtml = `<span class="m-cell m-na-txt" title="N/A">N/A</span>`;
+            } else if (syncedFysMap && syncedFysMap[String(yr.fy)]) {
+              stateCode = 'NOT_FILED';
+              badgeHtml = `<span class="m-cell m-not" title="Not Filed">✕</span>`;
             }
 
             return `<td><button type="button" class="m-cell-btn" data-gmx-cell="1" data-gmx-fy="${GSTUI.esc(yr.fy)}" data-gmx-mk="${GSTUI.esc(mo.key)}" data-gmx-prd="${GSTUI.esc(rtnPrd)}" data-gmx-st="${stateCode}">${badgeHtml}</button></td>`;
@@ -3541,7 +3706,10 @@
     const selectedFy = String(gv.fy);
     const fyLabel = `${selectedFy}-${String(Number(selectedFy) + 1).slice(-2)}`;
     const cachedMetaMap = await GSTDB.getReturnDataForFY(tp.gstin, selectedFy, 'GSTR1_JSON_META');
+    const syncedFysMap = await loadSyncedFyMetaMap(tp.gstin);
     const allReturns = await GSTDB.db.returns.where('gstin').equals(tp.gstin).toArray();
+    const currentFyNum = Number(GSTConfig.getCurrentFY());
+    const isCompletedFy = Number(selectedFy) < currentFyNum;
     const fyObj = (gv.dropdown && gv.dropdown.years && gv.dropdown.years.find((y) => String(y.fy) === selectedFy)) || null;
     const fyOptions = buildGstrFyOptions(gv.dropdown, tp);
 
@@ -3645,9 +3813,12 @@
             <span>FY ${GSTUI.esc(fyLabel)}</span>
             ${GSTUI.ICONS.chevDown}
           </button>
-          <button type="button" class="btn btn-sm btn-primary" id="g1-refresh-btn" ${gv.running ? 'disabled' : ''}>
-            ${GSTUI.ICONS.refresh} Refresh
-          </button>
+          <div style="display:flex; align-items:center; gap:6px">
+            <button type="button" class="btn btn-sm" id="g1-force-refresh-btn" ${gv.running ? 'disabled' : ''} title="Re-sync even cached completed FY(s)">Force</button>
+            <button type="button" class="btn btn-sm btn-primary" id="g1-refresh-btn" ${gv.running ? 'disabled' : ''}>
+              ${GSTUI.ICONS.refresh} Refresh
+            </button>
+          </div>
         </div>
 
         ${
@@ -3660,7 +3831,7 @@
         }
 
         <div id="g1-pane-matrix" class="${gv.activeTab === 'matrix' ? '' : 'hidden'}">
-          ${buildGstrMatrixHtml('GSTR1', tp, gv.dropdown, allReturns)}
+          ${buildGstrMatrixHtml('GSTR1', tp, gv.dropdown, allReturns, {}, syncedFysMap)}
         </div>
 
         <div id="g1-pane-json" class="${gv.activeTab === 'json' ? '' : 'hidden'}">
@@ -3882,9 +4053,15 @@
       });
     };
 
-    // Row-by-row paced Refresh (flag=0) with live DOM updates & Stop button
-    document.getElementById('g1-refresh-btn').onclick = async () => {
+    // Refresh handler: Matrix -> 1 returnstatus call per FY (Option B skips past synced FYs);
+    // GSTR-1 JSON -> reuses cached dropdown/MATRIX_SYNC_META on completed FYs + 1 returnstatus call + paced flag=0 checks
+    const runG1Refresh = async (forceRefresh = false) => {
       if (gv.running) return;
+      if (gv.activeTab === 'matrix') {
+        await runMatrixReturnStatusSync('gstr1', tp, gv, forceRefresh);
+        return;
+      }
+
       const valid = await requireClientPortalSession(tp, selectedFy);
       if (!valid) return;
 
@@ -3894,11 +4071,16 @@
       renderGstr1Workspace();
 
       try {
-        const dd = await GSTPremiumApi.fetchReturnsDropdown(AppState.settings);
-        gv.dropdown = dd;
-        await GSTDB.saveReturnData(tp.gstin, 'ALL', 'DROPDOWN', 'ALL', dd);
+        const hasCachedFyInDd = Boolean(
+          gv.dropdown && Array.isArray(gv.dropdown.years) && gv.dropdown.years.some((y) => String(y.fy) === selectedFy)
+        );
+        if (!hasCachedFyInDd || !isCompletedFy || forceRefresh) {
+          const dd = await GSTPremiumApi.fetchReturnsDropdown(AppState.settings);
+          gv.dropdown = dd;
+          await GSTDB.saveReturnData(tp.gstin, 'ALL', 'DROPDOWN', 'ALL', dd);
+        }
 
-        const targetYearObj = dd.years.find((y) => y.fy === selectedFy);
+        const targetYearObj = gv.dropdown && gv.dropdown.years && gv.dropdown.years.find((y) => String(y.fy) === selectedFy);
         if (!targetYearObj || targetYearObj.allComp) {
           gv.rowsByFy[selectedFy] = [];
           GSTUI.toast(
@@ -3908,48 +4090,65 @@
           return;
         }
 
-        const outRows = targetYearObj.months.map((m) => ({
-          rtnPrd: m.value,
-          label: m.month,
-          isComp: m.rt === 'CO',
-          filingStatus: m.rt === 'CO' ? 'NA' : '',
-          expired: false,
-          gen: m.rt === 'CO' ? null : (cachedMetaMap[m.value] && cachedMetaMap[m.value].data) || null,
-          errMsg: '',
-          busy: false,
-        }));
+        let latestReturns = await GSTDB.db.returns.where('gstin').equals(tp.gstin).toArray();
+        const syncedNow = await loadSyncedFyMetaMap(tp.gstin);
+        if (!isCompletedFy || forceRefresh || !syncedNow[selectedFy]) {
+          gv.progressText = `Checking FY ${fyLabel} filing status...`;
+          const ptSt = document.getElementById('g1-progress-text');
+          if (ptSt) ptSt.textContent = gv.progressText;
+          const retRows = await GSTPremiumApi.fetchAuthReturnStatusForFy(tp.gstin, selectedFy, AppState.settings);
+          await saveSyncedFyRowsToDb(tp.gstin, selectedFy, retRows);
+          await loadData();
+          latestReturns = await GSTDB.db.returns.where('gstin').equals(tp.gstin).toArray();
+        }
+
+        const retLookup = {};
+        for (const r of latestReturns) {
+          if (String(r.returnType || '').toUpperCase() === 'GSTR1' && String(r.fy) === selectedFy) {
+            retLookup[r.periodKey] = r;
+          }
+        }
+
+        const outRows = targetYearObj.months.map((m) => {
+          if (m.rt === 'CO') {
+            return { rtnPrd: m.value, label: m.month, isComp: true, filingStatus: 'NA', expired: false, gen: null, errMsg: '', busy: false };
+          }
+          const mm = String(m.value).slice(0, 2);
+          const moMeta = GSTConfig.MONTHS_FY.find((x) => x.key === mm);
+          const savedRec = retLookup[mm] || (moMeta ? retLookup[moMeta.quarter] : null);
+          const isFiled = savedRec && String(savedRec.status || '').toLowerCase() === 'filed';
+          return {
+            rtnPrd: m.value,
+            label: m.month,
+            isComp: false,
+            filingStatus: isFiled ? 'FIL' : 'NF',
+            expired: false,
+            gen: (cachedMetaMap[m.value] && cachedMetaMap[m.value].data) || null,
+            errMsg: '',
+            busy: false,
+          };
+        });
         gv.rowsByFy[selectedFy] = outRows;
         renderGstr1Workspace();
 
-        const total = outRows.length;
-        for (let i = 0; i < total; i++) {
+        const filedToCheck = outRows.filter((x) => !x.isComp && x.filingStatus === 'FIL' && !x.expired);
+        for (let i = 0; i < filedToCheck.length; i++) {
           if (gv.cancelRequested) {
             GSTUI.toast('Refresh stopped.', 'info', 2000);
             break;
           }
-          const r = outRows[i];
-          if (r.isComp) continue;
-
+          const r = filedToCheck[i];
           r.busy = true;
-          gv.progressText = `Checking ${r.label} (${i + 1}/${total})...`;
+          gv.progressText = `Checking ${r.label} JSON (${i + 1}/${filedToCheck.length})...`;
           const pt = document.getElementById('g1-progress-text');
           if (pt) pt.textContent = gv.progressText;
           const trEl = document.querySelector(`[data-g1-row="${r.rtnPrd}"]`);
           if (trEl) trEl.outerHTML = buildRowHtml(r);
 
           try {
-            const rs = await GSTPremiumApi.fetchRoleStatus(r.rtnPrd, AppState.settings);
-            const r1Meta = rs.returnsMap.GSTR1;
-            if (r1Meta) {
-              r.filingStatus = r1Meta.status;
-              r.expired = Boolean(r1Meta.expiryFlag);
-            }
-            if (r.filingStatus === 'FIL' && !r.expired && !gv.cancelRequested) {
-              await waitMs(450);
-              const gen = await GSTPremiumApi.generateGstr1OfflineJson(r.rtnPrd, 0, AppState.settings);
-              r.gen = gen;
-              await GSTDB.saveReturnData(tp.gstin, selectedFy, 'GSTR1_JSON_META', r.rtnPrd, gen);
-            }
+            const gen = await GSTPremiumApi.generateGstr1OfflineJson(r.rtnPrd, 0, AppState.settings);
+            r.gen = gen;
+            await GSTDB.saveReturnData(tp.gstin, selectedFy, 'GSTR1_JSON_META', r.rtnPrd, gen);
             r.errMsg = '';
           } catch (rowErr) {
             r.errMsg = rowErr.message || 'Status failed';
@@ -3969,7 +4168,7 @@
             bindRowEvents();
           }
 
-          if (i < total - 1 && !gv.cancelRequested) {
+          if (i < filedToCheck.length - 1 && !gv.cancelRequested) {
             await waitMs(getPacedDelayMs());
           }
         }
@@ -3989,6 +4188,10 @@
         renderGstr1Workspace();
       }
     };
+
+    document.getElementById('g1-refresh-btn').onclick = () => runG1Refresh(false);
+    const g1ForceBtn = document.getElementById('g1-force-refresh-btn');
+    if (g1ForceBtn) g1ForceBtn.onclick = () => runG1Refresh(true);
 
     const genAllBtn = document.getElementById('g1-gen-all');
     if (genAllBtn) {
@@ -4190,7 +4393,10 @@
     const fyLabel = `${selectedFy}-${String(Number(selectedFy) + 1).slice(-2)}`;
     const pulledFyMap = await GSTDB.getReturnDataForFY(tp.gstin, selectedFy, 'GSTR3B_DATA');
     const allPulled3b = await GSTDB.getAllReturnDataByType(tp.gstin, 'GSTR3B_DATA');
+    const syncedFysMap = await loadSyncedFyMetaMap(tp.gstin);
     const allReturns = await GSTDB.db.returns.where('gstin').equals(tp.gstin).toArray();
+    const currentFyNum = Number(GSTConfig.getCurrentFY());
+    const isCompletedFy = Number(selectedFy) < currentFyNum;
     const fyObj = (gv.dropdown && gv.dropdown.years && gv.dropdown.years.find((y) => String(y.fy) === selectedFy)) || null;
     const fyOptions = buildGstrFyOptions(gv.dropdown, tp);
 
@@ -4222,7 +4428,8 @@
         `;
       }
       const pulledRow = pulledFyMap[r.rtnPrd] || null;
-      const checked = gv.selectedPrds.has(r.rtnPrd);
+      const isEligible = r.filingStatus === 'FIL' || Boolean(pulledRow);
+      const checked = isEligible && gv.selectedPrds.has(r.rtnPrd);
       const chipCls = r.busy ? 'warn' : r.errMsg ? 'err' : pulledRow ? 'ok' : r.filingStatus === 'FIL' ? 'ok' : 'muted';
       const chipText = r.busy
         ? 'Pulling...'
@@ -4236,22 +4443,26 @@
 
       return `
         <tr data-g3b-row="${GSTUI.esc(r.rtnPrd)}">
-          <td style="width:26px"><input type="checkbox" data-g3b-chk="${GSTUI.esc(r.rtnPrd)}" ${checked ? 'checked' : ''} ${gv.running ? 'disabled' : ''} style="width:15px; height:15px; accent-color:var(--primary)" /></td>
+          <td style="width:26px">${isEligible ? `<input type="checkbox" data-g3b-chk="${GSTUI.esc(r.rtnPrd)}" ${checked ? 'checked' : ''} ${gv.running ? 'disabled' : ''} style="width:15px; height:15px; accent-color:var(--primary)" />` : ''}</td>
           <td><strong>${GSTUI.esc(r.label)}</strong><div class="mono" style="font-size:9.5px; color:var(--text-muted)">${GSTUI.esc(r.rtnPrd)}</div></td>
           <td>
             <button type="button" class="gstr-status-chip ${chipCls}" data-g3b-msg="${GSTUI.esc(r.rtnPrd)}">${GSTUI.esc(chipText)}</button>
             ${pulledRow && !r.errMsg ? `<div class="gstr-msg-line">${GSTUI.esc(GSTEngine.formatShortDate(String(pulledRow.updatedAt || '').slice(0, 10)))} · ${GSTUI.esc((pulledRow.data && pulledRow.data.source) || 'summary')}</div>` : ''}
           </td>
           <td style="text-align:right">
-            <div style="display:inline-flex; align-items:center; gap:4px; flex-wrap:wrap; justify-content:flex-end">
-              ${
-                pulledRow
-                  ? `<button type="button" class="copy-pill" data-g3b-view="${GSTUI.esc(r.rtnPrd)}" style="padding:3px 6px; font-size:10px">View</button>
-                     <button type="button" class="copy-pill" data-g3b-json="${GSTUI.esc(r.rtnPrd)}" style="padding:3px 6px; font-size:10px" title="Save JSON">JSON</button>`
-                  : ''
-              }
-              <button type="button" class="copy-pill" data-g3b-pull="${GSTUI.esc(r.rtnPrd)}" ${gv.running ? 'disabled' : ''} style="padding:3px 7px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">${pulledRow ? 'Re-pull' : 'Pull'}</button>
-            </div>
+            ${
+              isEligible
+                ? `<div style="display:inline-flex; align-items:center; gap:4px; flex-wrap:wrap; justify-content:flex-end">
+                    ${
+                      pulledRow
+                        ? `<button type="button" class="copy-pill" data-g3b-view="${GSTUI.esc(r.rtnPrd)}" style="padding:3px 6px; font-size:10px">View</button>
+                           <button type="button" class="copy-pill" data-g3b-json="${GSTUI.esc(r.rtnPrd)}" style="padding:3px 6px; font-size:10px" title="Save JSON">JSON</button>`
+                        : ''
+                    }
+                    <button type="button" class="copy-pill" data-g3b-pull="${GSTUI.esc(r.rtnPrd)}" ${gv.running ? 'disabled' : ''} style="padding:3px 7px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">${pulledRow ? 'Re-pull' : 'Pull'}</button>
+                  </div>`
+                : `<span style="font-size:10px; color:var(--text-muted)">—</span>`
+            }
           </td>
         </tr>
       `;
@@ -4268,7 +4479,7 @@
     };
 
     const pullableRows = Array.isArray(statusRows)
-      ? statusRows.filter((r) => !r.isComp && !r.expired && r.filingStatus !== 'NF')
+      ? statusRows.filter((r) => !r.isComp && !r.expired && (r.filingStatus === 'FIL' || Boolean(pulledFyMap[r.rtnPrd])))
       : [];
     const selectedCount = pullableRows.filter((r) => gv.selectedPrds.has(r.rtnPrd)).length;
     const pulledList = Object.values(pulledFyMap || {}).map((x) => x.data).filter(Boolean);
@@ -4287,9 +4498,12 @@
             <span>FY ${GSTUI.esc(fyLabel)}</span>
             ${GSTUI.ICONS.chevDown}
           </button>
-          <button type="button" class="btn btn-sm btn-primary" id="g3b-refresh-btn" ${gv.running ? 'disabled' : ''}>
-            ${GSTUI.ICONS.refresh} Refresh
-          </button>
+          <div style="display:flex; align-items:center; gap:6px">
+            <button type="button" class="btn btn-sm" id="g3b-force-refresh-btn" ${gv.running ? 'disabled' : ''} title="Re-sync even cached completed FY(s)">Force</button>
+            <button type="button" class="btn btn-sm btn-primary" id="g3b-refresh-btn" ${gv.running ? 'disabled' : ''}>
+              ${GSTUI.ICONS.refresh} Refresh
+            </button>
+          </div>
         </div>
 
         ${
@@ -4302,13 +4516,17 @@
         }
 
         <div id="g3b-pane-matrix" class="${gv.activeTab === 'matrix' ? '' : 'hidden'}">
-          ${buildGstrMatrixHtml('GSTR3B', tp, gv.dropdown, allReturns, allPulled3b)}
+          ${buildGstrMatrixHtml('GSTR3B', tp, gv.dropdown, allReturns, allPulled3b, syncedFysMap)}
         </div>
 
         <div id="g3b-pane-pull" class="${gv.activeTab === 'pull' ? '' : 'hidden'}">
-          <label class="option-row" style="cursor:pointer; margin-bottom:8px; padding:8px 11px">
+          <label class="option-row" style="cursor:pointer; margin-bottom:6px; padding:8px 11px">
             <span style="font-size:11.5px; font-weight:600">Include R1/2B Auto-Pop <span style="color:var(--text-muted); font-weight:500">(getr1r3bliab)</span></span>
             <input type="checkbox" id="g3b-inc-autopop" ${gv.includeAutoPop ? 'checked' : ''} style="width:16px; height:16px; accent-color:var(--primary)" />
+          </label>
+          <label class="option-row" style="cursor:pointer; margin-bottom:8px; padding:8px 11px">
+            <span style="font-size:11.5px; font-weight:600">Force Pull <span style="color:var(--text-muted); font-weight:500">(overwrite already-pulled periods)</span></span>
+            <input type="checkbox" id="g3b-force-pull" ${gv.forcePull ? 'checked' : ''} style="width:16px; height:16px; accent-color:var(--primary)" />
           </label>
 
           <div class="sticky-table-box tall">
@@ -4372,9 +4590,19 @@
         };
       });
       document.querySelectorAll('[data-g3b-pull]').forEach((btn) => {
-        btn.onclick = () => {
+        btn.onclick = async () => {
           const r = (gv.statusByFy[selectedFy] || []).find((x) => x.rtnPrd === btn.dataset.g3bPull);
-          if (r) pullBatch([r]);
+          if (!r) return;
+          if (!gv.forcePull && isCompletedFy && pulledFyMap[r.rtnPrd]) {
+            const ok = await GSTUI.confirmDialog({
+              title: 'Overwrite Saved Data?',
+              message: `FY ${fyLabel} is completed and ${r.label} is already pulled locally. Re-pull and overwrite saved data?`,
+              confirmText: 'Force Pull',
+              cancelText: 'Cancel',
+            });
+            if (!ok) return;
+          }
+          pullBatch([r], true);
         };
       });
       document.querySelectorAll('[data-g3b-view]').forEach((btn) => {
@@ -4393,10 +4621,21 @@
       });
     };
 
-    const pullBatch = async (rowsToPull) => {
+    const pullBatch = async (rowsToPull, isSingleAction = false) => {
       if (gv.running || !rowsToPull || rowsToPull.length === 0) return;
       const valid = await requireClientPortalSession(tp, selectedFy);
       if (!valid) return;
+
+      let actualTargets = rowsToPull;
+      let skippedCnt = 0;
+      if (!isSingleAction && !gv.forcePull) {
+        actualTargets = rowsToPull.filter((r) => !pulledFyMap[r.rtnPrd]);
+        skippedCnt = rowsToPull.length - actualTargets.length;
+        if (actualTargets.length === 0) {
+          GSTUI.toast(`All ${skippedCnt} selected period(s) already pulled. Enable Force Pull to overwrite.`, 'info', 3000);
+          return;
+        }
+      }
 
       gv.running = true;
       gv.cancelRequested = false;
@@ -4405,14 +4644,14 @@
       renderGstr3bWorkspace();
 
       try {
-        for (let i = 0; i < rowsToPull.length; i++) {
+        for (let i = 0; i < actualTargets.length; i++) {
           if (gv.cancelRequested) {
             GSTUI.toast('Pull stopped.', 'info', 2000);
             break;
           }
-          const r = rowsToPull[i];
+          const r = actualTargets[i];
           r.busy = true;
-          gv.progressText = `Pulling ${r.label} (${i + 1}/${rowsToPull.length})...`;
+          gv.progressText = `Pulling ${r.label} (${i + 1}/${actualTargets.length})...`;
           const pt = document.getElementById('g3b-progress-text');
           if (pt) pt.textContent = gv.progressText;
           const trEl = document.querySelector(`[data-g3b-row="${r.rtnPrd}"]`);
@@ -4423,6 +4662,9 @@
               includeAutoPop: gv.includeAutoPop,
             });
             await GSTDB.saveReturnData(tp.gstin, selectedFy, 'GSTR3B_DATA', r.rtnPrd, bundle);
+            if (bundle && bundle.formDetails) {
+              await syncFormDetailsIntoReturns(tp, selectedFy, r.rtnPrd, bundle.formDetails);
+            }
             pulledFyMap[r.rtnPrd] = { data: bundle, updatedAt: bundle.pulledAt };
             r.errMsg = '';
             r.filingStatus = 'FIL';
@@ -4446,16 +4688,16 @@
             bind3bRowEvents();
           }
 
-          if (i < rowsToPull.length - 1 && !gv.cancelRequested) {
+          if (i < actualTargets.length - 1 && !gv.cancelRequested) {
             await waitMs(getPacedDelayMs());
           }
         }
+        if (okCnt > 0) await loadData();
         if (!gv.cancelRequested) {
-          GSTUI.toast(
-            `Pulled ${okCnt} GSTR-3B period(s)${failCnt ? ` · ${failCnt} failed` : ''}.`,
-            failCnt ? 'warning' : 'success',
-            3200
-          );
+          const msgParts = [`Pulled ${okCnt}`];
+          if (skippedCnt > 0) msgParts.push(`Skipped ${skippedCnt} cached`);
+          if (failCnt > 0) msgParts.push(`${failCnt} failed`);
+          GSTUI.toast(msgParts.join(' · '), failCnt ? 'warning' : 'success', 3400);
         }
       } finally {
         gv.running = false;
@@ -4503,23 +4745,41 @@
         gv.includeAutoPop = Boolean(autoPopEl.checked);
       };
     }
+    const forcePullEl = document.getElementById('g3b-force-pull');
+    if (forcePullEl) {
+      forcePullEl.onchange = () => {
+        gv.forcePull = Boolean(forcePullEl.checked);
+      };
+    }
 
-    document.getElementById('g3b-refresh-btn').onclick = async () => {
+    // Refresh handler: Matrix -> 1 returnstatus call per FY (Option B skips past synced FYs);
+    // Pull -> reuses cached dropdown/MATRIX_SYNC_META for completed FYs, else 1 returnstatus call
+    const runG3bRefresh = async (forceRefresh = false) => {
       if (gv.running) return;
+      if (gv.activeTab === 'matrix') {
+        await runMatrixReturnStatusSync('gstr3b', tp, gv, forceRefresh);
+        return;
+      }
+
       const valid = await requireClientPortalSession(tp, selectedFy);
       if (!valid) return;
 
       gv.running = true;
       gv.cancelRequested = false;
-      gv.progressText = `Loading FY ${fyLabel} periods...`;
+      gv.progressText = `Checking FY ${fyLabel} GSTR-3B status...`;
       renderGstr3bWorkspace();
 
       try {
-        const dd = await GSTPremiumApi.fetchReturnsDropdown(AppState.settings);
-        gv.dropdown = dd;
-        await GSTDB.saveReturnData(tp.gstin, 'ALL', 'DROPDOWN', 'ALL', dd);
+        const hasCachedFyInDd = Boolean(
+          gv.dropdown && Array.isArray(gv.dropdown.years) && gv.dropdown.years.some((y) => String(y.fy) === selectedFy)
+        );
+        if (!hasCachedFyInDd || !isCompletedFy || forceRefresh) {
+          const dd = await GSTPremiumApi.fetchReturnsDropdown(AppState.settings);
+          gv.dropdown = dd;
+          await GSTDB.saveReturnData(tp.gstin, 'ALL', 'DROPDOWN', 'ALL', dd);
+        }
 
-        const targetYearObj = dd.years.find((y) => y.fy === selectedFy);
+        const targetYearObj = gv.dropdown && gv.dropdown.years && gv.dropdown.years.find((y) => String(y.fy) === selectedFy);
         if (!targetYearObj || targetYearObj.allComp) {
           gv.statusByFy[selectedFy] = [];
           GSTUI.toast(
@@ -4529,67 +4789,48 @@
           return;
         }
 
-        const outRows = targetYearObj.months.map((m) => ({
-          rtnPrd: m.value,
-          label: m.month,
-          isComp: m.rt === 'CO',
-          filingStatus: m.rt === 'CO' ? 'NA' : '',
-          expired: false,
-          errMsg: '',
-          busy: false,
-        }));
+        const syncedNow = await loadSyncedFyMetaMap(tp.gstin);
+        const usedCache = isCompletedFy && !forceRefresh && Boolean(syncedNow[selectedFy]);
+        if (!usedCache) {
+          const retRows = await GSTPremiumApi.fetchAuthReturnStatusForFy(tp.gstin, selectedFy, AppState.settings);
+          await saveSyncedFyRowsToDb(tp.gstin, selectedFy, retRows);
+          await loadData();
+        }
+
+        const latestReturns = await GSTDB.db.returns.where('gstin').equals(tp.gstin).toArray();
+        const retLookup = {};
+        for (const r of latestReturns) {
+          if (String(r.returnType || '').toUpperCase() === 'GSTR3B' && String(r.fy) === selectedFy) {
+            retLookup[r.periodKey] = r;
+          }
+        }
+
+        const outRows = targetYearObj.months.map((m) => {
+          if (m.rt === 'CO') {
+            return { rtnPrd: m.value, label: m.month, isComp: true, filingStatus: 'NA', expired: false, errMsg: '', busy: false };
+          }
+          const mm = String(m.value).slice(0, 2);
+          const moMeta = GSTConfig.MONTHS_FY.find((x) => x.key === mm);
+          const savedRec = retLookup[mm] || (moMeta ? retLookup[moMeta.quarter] : null);
+          const isFiled = savedRec && String(savedRec.status || '').toLowerCase() === 'filed';
+          return {
+            rtnPrd: m.value,
+            label: m.month,
+            isComp: false,
+            filingStatus: isFiled ? 'FIL' : 'NF',
+            expired: false,
+            errMsg: '',
+            busy: false,
+          };
+        });
         gv.statusByFy[selectedFy] = outRows;
-        renderGstr3bWorkspace();
-
-        const total = outRows.length;
-        for (let i = 0; i < total; i++) {
-          if (gv.cancelRequested) {
-            GSTUI.toast('Refresh stopped.', 'info', 2000);
-            break;
-          }
-          const r = outRows[i];
-          if (r.isComp) continue;
-
-          r.busy = true;
-          gv.progressText = `Checking ${r.label} (${i + 1}/${total})...`;
-          const pt = document.getElementById('g3b-progress-text');
-          if (pt) pt.textContent = gv.progressText;
-          const trEl = document.querySelector(`[data-g3b-row="${r.rtnPrd}"]`);
-          if (trEl) trEl.outerHTML = buildRowHtml(r);
-
-          try {
-            const rs = await GSTPremiumApi.fetchRoleStatus(r.rtnPrd, AppState.settings);
-            const r3bMeta = rs.returnsMap.GSTR3B;
-            if (r3bMeta) {
-              r.filingStatus = r3bMeta.status;
-              r.expired = Boolean(r3bMeta.expiryFlag);
-            }
-            r.errMsg = '';
-          } catch (rowErr) {
-            r.errMsg = rowErr.message || 'Status failed';
-            if (rowErr && rowErr.isAuthExpired) {
-              r.busy = false;
-              AppState.activeSession = null;
-              GSTUI.toast('Session expired — refresh stopped.', 'warning', 3200);
-              break;
-            }
-          } finally {
-            r.busy = false;
-          }
-
-          const trDone = document.querySelector(`[data-g3b-row="${r.rtnPrd}"]`);
-          if (trDone) {
-            trDone.outerHTML = buildRowHtml(r);
-            bind3bRowEvents();
-          }
-
-          if (i < total - 1 && !gv.cancelRequested) {
-            await waitMs(getPacedDelayMs());
-          }
-        }
-        if (!gv.cancelRequested) {
-          GSTUI.toast(`Refreshed FY ${fyLabel} GSTR-3B status.`, 'success', 2200);
-        }
+        GSTUI.toast(
+          usedCache
+            ? `Loaded FY ${fyLabel} from local cache (tap Force to re-check).`
+            : `Refreshed FY ${fyLabel} GSTR-3B status (1 API call).`,
+          usedCache ? 'info' : 'success',
+          2600
+        );
       } catch (err) {
         if (err && err.isAuthExpired) {
           AppState.activeSession = null;
@@ -4603,6 +4844,10 @@
         renderGstr3bWorkspace();
       }
     };
+
+    document.getElementById('g3b-refresh-btn').onclick = () => runG3bRefresh(false);
+    const g3bForceBtn = document.getElementById('g3b-force-refresh-btn');
+    if (g3bForceBtn) g3bForceBtn.onclick = () => runG3bRefresh(true);
 
     const selAllBtn = document.getElementById('g3b-sel-all');
     if (selAllBtn) {

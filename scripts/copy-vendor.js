@@ -29,7 +29,7 @@ for (const pmFile of ['pdfmake.min.js', 'vfs_fonts.js']) {
 
 // 2. Sync versionName, versionCode & output APK filename (GSTPulse-v<version>-debug.apk) into android/app/build.gradle
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const versionName = String(pkg.version || '2.0.15').trim();
+const versionName = String(pkg.version || '2.0.16').trim();
 const parts = versionName.split('.').map((n) => parseInt(n, 10) || 0);
 const versionCode = (parts[0] || 1) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
 const archiveBase = `GSTPulse-v${versionName}`;
@@ -49,16 +49,16 @@ if (fs.existsSync(buildGradlePath)) {
     gradle = gradle.trimEnd() + `\n\n${baseBlock}\n`;
   }
 
-  // Enable R8 code & resource shrinking on debug + release builds for smaller APK & faster startup
+  // Disable R8 code obfuscation & resource shrinking to test Play Protect warning reduction
   const buildTypesBlock = `buildTypes {
         debug {
-            minifyEnabled true
-            shrinkResources true
+            minifyEnabled false
+            shrinkResources false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
         release {
-            minifyEnabled true
-            shrinkResources true
+            minifyEnabled false
+            shrinkResources false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }`;
@@ -85,7 +85,7 @@ if (fs.existsSync(buildGradlePath)) {
   }
 
   fs.writeFileSync(buildGradlePath, gradle, 'utf8');
-  console.log(`[sync-meta] Updated Android versionName="${versionName}", versionCode=${versionCode}, archivesName="${archiveBase}" (R8 enabled)`);
+  console.log(`[sync-meta] Updated Android versionName="${versionName}", versionCode=${versionCode}, archivesName="${archiveBase}" (R8 disabled)`);
 }
 
 // 2a. Write Capacitor + GSTVaultPlugin + GSTPremiumPlugin ProGuard keep rules

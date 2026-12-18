@@ -135,11 +135,11 @@ jobs:
           name: GSTPulse v${{ steps.meta.outputs.version }}
           make_latest: true
           body: |
-            - Play Protect & native hardening: replaced hardcoded Chrome/131 UA with system WebSettings.getDefaultUserAgent, added stream cleanup & cancelable download progress events
-            - Portal timeout & rate-limit resilience: per-request timeouts, 1x retry on timeout/429/502-504, immediate stop on 401 session expiry, and jittered concurrency-1 foreground queue with Stop button
-            - More -> GSTR-1 & GSTR-3B Matrix: strictly offline using saved db.returns/dropdown with 4 clear statuses (Filed, Not, N/A, Not Available) & tap-to-inspect sheet
-            - More -> GSTR-1 JSON: zero auto-fetch on open/switch, row-by-row Refresh (flag=0), Generate enabled on every single filed period (including cached/ready rows), trimmed statuses (Available/Pending/Queued/Error) with tap-to-view full message
-            - More -> GSTR-3B: exact portal flow (formdetails -> getgenpdf/summary fallback -> sysint -> taxpayble -> optional getr1r3bliab), calculateSummary() totals in View sheet, single .json & bulk .zip JSON export
-            - Login Required confirmation popup before live More workspace actions when session is missing or switched
+            - Disabled R8 minification/shrinking (minifyEnabled false, shrinkResources false) to test reducing Play Protect false positives while preserving REQUEST_INSTALL_PACKAGES and ANDROID_KEYSTORE_BASE64
+            - Set Matrix as default tab in both More -> GSTR-1 and More -> GSTR-3B workspaces
+            - Fixed stale Matrix/ARN return status bug: Matrix Refresh uses 1 returnstatus call per FY, merges into db.returns, updates Tracker/Matrix/Client View immediately, and skips already-refreshed past FYs (Option B) with a Force button to re-check all FYs
+            - Added local caching for completed FYs (/dropdown, MATRIX_SYNC_META) and Force Pull (Overwrite) toggle for GSTR-3B batch pulls
+            - Replaced 12x per-FY rolestatus calls with 1 returnstatus call during GSTR-1 JSON and GSTR-3B Pull Refresh; synced formdetails ARN/filing date into db.returns on GSTR-3B Pull
+            - Fixed GSTR-3B "Not Available" rows showing checkboxes and Pull buttons (now shown only for confirmed Filed or already-pulled rows)
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false
