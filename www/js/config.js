@@ -104,7 +104,7 @@
   };
 
   global.GSTConfig = {
-    APP_VERSION: '2.0.14',
+    APP_VERSION: '2.0.15',
     GITHUB_REPO: 'expertca/GSTPulse',
     ENDPOINTS: {
       WWW_BASE: 'https://www.gst.gov.in',

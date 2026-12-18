@@ -14,12 +14,15 @@ import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Base64;
 import android.webkit.CookieManager;
+import android.webkit.WebSettings;
 import android.util.TypedValue;
 import android.graphics.drawable.GradientDrawable;
 import android.view.GestureDetector;
@@ -74,7 +77,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.net.SocketTimeoutException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -1100,16 +1108,68 @@ public class GSTPremiumPlugin extends Plugin {
         cm.flush();
     }
 
-    private String extractAkBmscOnly(String cookieHeader) {
-        if (cookieHeader == null || cookieHeader.isEmpty()) return "";
-        String[] parts = cookieHeader.split(";");
-        for (String p : parts) {
-            String trimmed = p.trim();
-            if (trimmed.startsWith("ak_bmsc=")) {
-                return trimmed;
-            }
+    private final AtomicBoolean gstr1CancelRequested = new AtomicBoolean(false);
+
+    private String resolveSystemUserAgent(Context context) {
+        final AtomicReference<String> ref = new AtomicReference<>("");
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            try {
+                String ua = WebSettings.getDefaultUserAgent(context);
+                if (ua != null && !ua.trim().isEmpty()) return ua;
+            } catch (Exception ignored) {}
+        } else {
+            final CountDownLatch latch = new CountDownLatch(1);
+            new Handler(Looper.getMainLooper()).post(() -> {
+                try {
+                    String ua = WebSettings.getDefaultUserAgent(context);
+                    if (ua != null) ref.set(ua);
+                } catch (Exception ignored) {
+                } finally {
+                    latch.countDown();
+                }
+            });
+            try {
+                latch.await(2, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {}
+            String got = ref.get();
+            if (got != null && !got.trim().isEmpty()) return got;
         }
-        return "";
+        String fallback = System.getProperty("http.agent");
+        return (fallback != null && !fallback.trim().isEmpty()) ? fallback : "Android";
+    }
+
+    private void drainQuietly(HttpURLConnection conn) {
+        if (conn == null) return;
+        try {
+            InputStream es = conn.getErrorStream();
+            if (es != null) {
+                byte[] sink = new byte[1024];
+                while (es.read(sink) != -1) {
+                    // discard error body to free socket cleanly
+                }
+                es.close();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void emitGstr1Progress(int current, int total, String rtnPrd, int fileNum, String status) {
+        try {
+            JSObject evt = new JSObject();
+            evt.put("current", current);
+            evt.put("total", total);
+            evt.put("rtnPrd", rtnPrd);
+            evt.put("fileNum", fileNum);
+            evt.put("status", status);
+            notifyListeners("gstr1DownloadProgress", evt);
+        } catch (Exception ignored) {}
+    }
+
+    @PluginMethod
+    public void cancelGstr1Download(PluginCall call) {
+        gstr1CancelRequested.set(true);
+        JSObject res = new JSObject();
+        res.put("cancelled", true);
+        call.resolve(res);
     }
 
     @PluginMethod
@@ -1138,6 +1198,10 @@ public class GSTPremiumPlugin extends Plugin {
             return;
         }
 
+        gstr1CancelRequested.set(false);
+        final String systemUa = resolveSystemUserAgent(context);
+        final int totalItems = items.length();
+
         Executors.newSingleThreadExecutor().execute(() -> {
             File exportDir = new File(context.getCacheDir(), "exports");
             if (!exportDir.exists()) {
@@ -1151,141 +1215,200 @@ public class GSTPremiumPlugin extends Plugin {
             JSArray failedArr = new JSArray();
             int filesMerged = 0;
             int jsonEntries = 0;
+            boolean cancelled = false;
 
             CookieManager cm = CookieManager.getInstance();
-            String defaultUa = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
             try (FileOutputStream fos = new FileOutputStream(outFile);
                  ZipOutputStream zos = new ZipOutputStream(fos)) {
 
                 byte[] buf = new byte[16384];
 
-                for (int i = 0; i < items.length(); i++) {
+                for (int i = 0; i < totalItems; i++) {
+                    if (gstr1CancelRequested.get()) {
+                        cancelled = true;
+                        break;
+                    }
+
                     JSONObject item = items.getJSONObject(i);
                     String rtnPrd = item.optString("rtnPrd", "").trim();
                     int fileNum = Math.max(1, item.optInt("fileNum", 1));
                     int totalParts = Math.max(1, item.optInt("totalParts", 1));
                     if (rtnPrd.isEmpty()) continue;
 
+                    emitGstr1Progress(i + 1, totalItems, rtnPrd, fileNum, "Downloading " + rtnPrd + " (" + (i + 1) + "/" + totalItems + ")");
+
                     String hop1Url = "https://return.gst.gov.in/returns/auth/api/offline/download/url?rtn_prd="
                         + java.net.URLEncoder.encode(rtnPrd, "UTF-8")
                         + "&rtn_typ=" + java.net.URLEncoder.encode(rtnTyp, "UTF-8")
                         + "&file_num=" + fileNum;
 
-                    HttpURLConnection c1 = null;
-                    HttpURLConnection c2 = null;
-                    try {
-                        String returnCookies = cm.getCookie("https://return.gst.gov.in");
-                        c1 = (HttpURLConnection) new URL(hop1Url).openConnection();
-                        c1.setRequestMethod("GET");
-                        c1.setInstanceFollowRedirects(false);
-                        c1.setConnectTimeout(20000);
-                        c1.setReadTimeout(25000);
-                        c1.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
-                        c1.setRequestProperty("Referer", "https://return.gst.gov.in/returns/auth/gstr/offlinedownload");
-                        c1.setRequestProperty("User-Agent", defaultUa);
-                        if (returnCookies != null && !returnCookies.isEmpty()) {
-                            c1.setRequestProperty("Cookie", returnCookies);
+                    boolean partSuccess = false;
+                    Exception lastErr = null;
+
+                    for (int attempt = 0; attempt < 2 && !partSuccess; attempt++) {
+                        if (gstr1CancelRequested.get()) {
+                            cancelled = true;
+                            break;
+                        }
+                        if (attempt > 0) {
+                            emitGstr1Progress(i + 1, totalItems, rtnPrd, fileNum, "Retrying " + rtnPrd + " after timeout...");
+                            try {
+                                Thread.sleep(2200);
+                            } catch (InterruptedException ignored) {}
                         }
 
-                        int code1 = c1.getResponseCode();
-                        persistSetCookies(cm, "https://return.gst.gov.in", c1);
-
-                        if (code1 != 301 && code1 != 302 && code1 != 303 && code1 != 307 && code1 != 308) {
-                            throw new Exception("Redirect failed (HTTP " + code1 + "). Regenerate or refresh status.");
-                        }
-
-                        String loc = getHeaderIgnoreCase(c1, "Location");
-                        if (loc == null || loc.trim().isEmpty()) {
-                            throw new Exception("Missing download redirect URL.");
-                        }
-                        loc = loc.trim();
-                        URL hop2Url = new URL(loc);
-                        String host2 = hop2Url.getHost() != null ? hop2Url.getHost().toLowerCase(Locale.ROOT) : "";
-                        if (!"https".equalsIgnoreCase(hop2Url.getProtocol()) || (!host2.equals("gst.gov.in") && !host2.endsWith(".gst.gov.in"))) {
-                            throw new Exception("Unexpected download host: " + host2);
-                        }
-
-                        // Hop 2: immediately stream signed ZIP from files.gst.gov.in without AuthToken/TS* cookies
-                        String akCookie = extractAkBmscOnly(cm.getCookie("https://files.gst.gov.in"));
-                        if (akCookie.isEmpty()) {
-                            akCookie = extractAkBmscOnly(returnCookies);
-                        }
-
-                        c2 = (HttpURLConnection) hop2Url.openConnection();
-                        c2.setRequestMethod("GET");
-                        c2.setInstanceFollowRedirects(true);
-                        c2.setConnectTimeout(20000);
-                        c2.setReadTimeout(40000);
-                        c2.setRequestProperty("Accept", "application/zip,application/octet-stream,*/*");
-                        c2.setRequestProperty("Referer", "https://return.gst.gov.in/");
-                        c2.setRequestProperty("User-Agent", defaultUa);
-                        if (!akCookie.isEmpty()) {
-                            c2.setRequestProperty("Cookie", akCookie);
-                        }
-
-                        int code2 = c2.getResponseCode();
-                        if (code2 < 200 || code2 >= 300) {
-                            if (code2 == 410) {
-                                throw new Exception("HTTP 410 Gone (signed URL expired). Tap Refresh/Generate and retry.");
+                        HttpURLConnection c1 = null;
+                        HttpURLConnection c2 = null;
+                        try {
+                            String returnCookies = cm.getCookie("https://return.gst.gov.in");
+                            c1 = (HttpURLConnection) new URL(hop1Url).openConnection();
+                            c1.setRequestMethod("GET");
+                            c1.setInstanceFollowRedirects(false);
+                            c1.setConnectTimeout(15000);
+                            c1.setReadTimeout(20000);
+                            c1.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+                            c1.setRequestProperty("Referer", "https://return.gst.gov.in/returns/auth/gstr/offlinedownload");
+                            c1.setRequestProperty("User-Agent", systemUa);
+                            if (returnCookies != null && !returnCookies.isEmpty()) {
+                                c1.setRequestProperty("Cookie", returnCookies);
                             }
-                            throw new Exception("File server returned HTTP " + code2);
-                        }
 
-                        int extractedFromPart = 0;
-                        try (InputStream rawIn = new BufferedInputStream(c2.getInputStream());
-                             ZipInputStream zis = new ZipInputStream(rawIn)) {
-                            ZipEntry ze;
-                            while ((ze = zis.getNextEntry()) != null) {
-                                if (ze.isDirectory()) {
-                                    zis.closeEntry();
-                                    continue;
+                            int code1 = c1.getResponseCode();
+                            persistSetCookies(cm, "https://return.gst.gov.in", c1);
+
+                            if (code1 == 401) {
+                                drainQuietly(c1);
+                                throw new Exception("AUTH_EXPIRED: Session expired (HTTP 401). Please log in again.");
+                            }
+                            if (code1 == 429 || code1 == 502 || code1 == 503 || code1 == 504) {
+                                drainQuietly(c1);
+                                throw new SocketTimeoutException("GST Portal busy (HTTP " + code1 + ")");
+                            }
+                            if (code1 != 301 && code1 != 302 && code1 != 303 && code1 != 307 && code1 != 308) {
+                                drainQuietly(c1);
+                                throw new Exception("Not available for download (HTTP " + code1 + "). Regenerate or refresh.");
+                            }
+
+                            String loc = getHeaderIgnoreCase(c1, "Location");
+                            if (loc == null || loc.trim().isEmpty()) {
+                                throw new Exception("Missing download redirect URL.");
+                            }
+                            loc = loc.trim();
+                            URL hop2Url = new URL(loc);
+                            String host2 = hop2Url.getHost() != null ? hop2Url.getHost().toLowerCase(Locale.ROOT) : "";
+                            if (!"https".equalsIgnoreCase(hop2Url.getProtocol()) || (!host2.equals("gst.gov.in") && !host2.endsWith(".gst.gov.in"))) {
+                                throw new Exception("Unexpected download host: " + host2);
+                            }
+
+                            // Hop 2: stream signed ZIP immediately from files.gst.gov.in without AuthToken cookies
+                            c2 = (HttpURLConnection) hop2Url.openConnection();
+                            c2.setRequestMethod("GET");
+                            c2.setInstanceFollowRedirects(true);
+                            c2.setConnectTimeout(15000);
+                            c2.setReadTimeout(30000);
+                            c2.setRequestProperty("Accept", "application/zip,application/octet-stream,*/*");
+                            c2.setRequestProperty("Referer", "https://return.gst.gov.in/");
+                            c2.setRequestProperty("User-Agent", systemUa);
+
+                            int code2 = c2.getResponseCode();
+                            if (code2 == 429 || code2 == 502 || code2 == 503 || code2 == 504) {
+                                drainQuietly(c2);
+                                throw new SocketTimeoutException("File server busy (HTTP " + code2 + ")");
+                            }
+                            if (code2 < 200 || code2 >= 300) {
+                                drainQuietly(c2);
+                                if (code2 == 410) {
+                                    throw new Exception("Link expired (HTTP 410). Tap Refresh or Generate.");
                                 }
-                                String rawEntryName = ze.getName() != null ? ze.getName() : "data.json";
-                                int slash = Math.max(rawEntryName.lastIndexOf('/'), rawEntryName.lastIndexOf('\\'));
-                                String baseName = sanitizeFileName(slash >= 0 ? rawEntryName.substring(slash + 1) : rawEntryName);
-                                if (baseName.isEmpty()) baseName = "data.json";
+                                throw new Exception("File server returned HTTP " + code2);
+                            }
 
-                                String prefix = totalParts > 1 ? (rtnPrd + "_p" + fileNum + "_") : (rtnPrd + "_");
-                                String candidate = baseName.startsWith(rtnPrd) ? baseName : (prefix + baseName);
-                                String uniqueName = candidate;
-                                int dupIdx = 1;
-                                while (usedEntryNames.contains(uniqueName)) {
-                                    int dot = candidate.lastIndexOf('.');
-                                    if (dot > 0) {
-                                        uniqueName = candidate.substring(0, dot) + "_" + dupIdx + candidate.substring(dot);
-                                    } else {
-                                        uniqueName = candidate + "_" + dupIdx;
+                            int extractedFromPart = 0;
+                            try (InputStream rawIn = new BufferedInputStream(c2.getInputStream());
+                                 ZipInputStream zis = new ZipInputStream(rawIn)) {
+                                ZipEntry ze;
+                                while ((ze = zis.getNextEntry()) != null) {
+                                    if (gstr1CancelRequested.get()) {
+                                        cancelled = true;
+                                        break;
                                     }
-                                    dupIdx++;
-                                }
-                                usedEntryNames.add(uniqueName);
+                                    if (ze.isDirectory()) {
+                                        zis.closeEntry();
+                                        continue;
+                                    }
+                                    String rawEntryName = ze.getName() != null ? ze.getName() : "data.json";
+                                    int slash = Math.max(rawEntryName.lastIndexOf('/'), rawEntryName.lastIndexOf('\\'));
+                                    String baseName = sanitizeFileName(slash >= 0 ? rawEntryName.substring(slash + 1) : rawEntryName);
+                                    if (baseName.isEmpty()) baseName = "data.json";
 
-                                zos.putNextEntry(new ZipEntry(uniqueName));
-                                int n;
-                                while ((n = zis.read(buf)) != -1) {
-                                    zos.write(buf, 0, n);
+                                    String prefix = totalParts > 1 ? (rtnPrd + "_p" + fileNum + "_") : (rtnPrd + "_");
+                                    String candidate = baseName.startsWith(rtnPrd) ? baseName : (prefix + baseName);
+                                    String uniqueName = candidate;
+                                    int dupIdx = 1;
+                                    while (usedEntryNames.contains(uniqueName)) {
+                                        int dot = candidate.lastIndexOf('.');
+                                        if (dot > 0) {
+                                            uniqueName = candidate.substring(0, dot) + "_" + dupIdx + candidate.substring(dot);
+                                        } else {
+                                            uniqueName = candidate + "_" + dupIdx;
+                                        }
+                                        dupIdx++;
+                                    }
+                                    usedEntryNames.add(uniqueName);
+
+                                    zos.putNextEntry(new ZipEntry(uniqueName));
+                                    int n;
+                                    while ((n = zis.read(buf)) != -1) {
+                                        if (gstr1CancelRequested.get()) {
+                                            cancelled = true;
+                                            break;
+                                        }
+                                        zos.write(buf, 0, n);
+                                    }
+                                    zos.closeEntry();
+                                    zis.closeEntry();
+                                    if (cancelled) break;
+                                    extractedFromPart++;
+                                    jsonEntries++;
                                 }
-                                zos.closeEntry();
-                                zis.closeEntry();
-                                extractedFromPart++;
-                                jsonEntries++;
                             }
-                        }
 
-                        if (extractedFromPart == 0) {
-                            throw new Exception("Downloaded archive contained no files.");
+                            if (cancelled) break;
+                            if (extractedFromPart == 0) {
+                                throw new Exception("Downloaded archive contained no files.");
+                            }
+                            filesMerged++;
+                            partSuccess = true;
+                        } catch (SocketTimeoutException toErr) {
+                            lastErr = new Exception("Timed out contacting GST Portal (" + toErr.getMessage() + ")");
+                        } catch (Exception itemErr) {
+                            lastErr = itemErr;
+                            if (itemErr.getMessage() != null && itemErr.getMessage().startsWith("AUTH_EXPIRED")) {
+                                break;
+                            }
+                            break;
+                        } finally {
+                            if (c2 != null) c2.disconnect();
+                            if (c1 != null) c1.disconnect();
                         }
-                        filesMerged++;
-                    } catch (Exception itemErr) {
+                    }
+
+                    if (cancelled) break;
+                    if (!partSuccess && lastErr != null) {
                         JSObject errObj = new JSObject();
                         errObj.put("rtnPrd", rtnPrd);
                         errObj.put("fileNum", fileNum);
-                        errObj.put("error", itemErr.getMessage() != null ? itemErr.getMessage() : "Download failed");
+                        errObj.put("error", lastErr.getMessage() != null ? lastErr.getMessage() : "Download failed");
                         failedArr.put(errObj);
-                    } finally {
-                        if (c2 != null) c2.disconnect();
-                        if (c1 != null) c1.disconnect();
+                        if (lastErr.getMessage() != null && lastErr.getMessage().startsWith("AUTH_EXPIRED")) {
+                            break;
+                        }
+                    }
+                    if (i < totalItems - 1 && !gstr1CancelRequested.get()) {
+                        try {
+                            Thread.sleep(650);
+                        } catch (InterruptedException ignored) {}
                     }
                 }
                 zos.flush();
@@ -1295,6 +1418,15 @@ public class GSTPremiumPlugin extends Plugin {
                     outFile.delete();
                 }
                 call.reject("ZIP merge failed: " + fatal.getMessage());
+                return;
+            }
+
+            if (cancelled && jsonEntries == 0) {
+                if (outFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    outFile.delete();
+                }
+                call.reject("Download cancelled.");
                 return;
             }
 
@@ -1341,6 +1473,7 @@ public class GSTPremiumPlugin extends Plugin {
                 res.put("fileName", finalZipName);
                 res.put("filesMerged", filesMerged);
                 res.put("jsonCount", jsonEntries);
+                res.put("cancelled", cancelled);
                 res.put("failed", failedArr);
                 res.put("savedToDownloads", saveToDownloads);
                 res.put("shared", shared);

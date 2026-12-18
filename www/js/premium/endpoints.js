@@ -917,14 +917,191 @@
     };
   }
 
-  // -------------------- RETURNS DROPDOWN, ROLE STATUS, GSTR-1 JSON & GSTR-3B PULL --------------------
+  // -------------------- RETURNS DROPDOWN, ROLE STATUS, GSTR-1 JSON & GSTR-3B LIVE FLOW --------------------
+  function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function callWithRetry(fn, options = {}) {
+    const retries = Number(options.retries ?? 1);
+    const retryDelayMs = Number(options.retryDelayMs ?? 2400);
+    let lastErr = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        return await fn();
+      } catch (err) {
+        lastErr = err;
+        const retryable = Boolean(err && (err.isTimeout || err.isRateLimit || err.isServerBusy));
+        if (!retryable || (err && err.isAuthExpired) || attempt >= retries) {
+          throw err;
+        }
+        await sleepMs(retryDelayMs * (attempt + 1));
+      }
+    }
+    throw lastErr || new Error('GST Portal request failed.');
+  }
+
+  function trimGstr1Status(genObj, rowMeta = {}) {
+    if (rowMeta.isComp) return { chip: 'CMP · N/A', cls: 'cmp', shortMsg: 'Composition' };
+    if (rowMeta.expired) return { chip: 'Expired', cls: 'muted', shortMsg: 'Barred/expired' };
+    if (rowMeta.filingStatus && rowMeta.filingStatus !== 'FIL') {
+      return { chip: 'Not Filed', cls: 'muted', shortMsg: 'Not filed yet' };
+    }
+    const g = genObj || {};
+    const st = String(g.state || '').toUpperCase();
+    if (st === 'READY') {
+      const filesTag = `${Math.max(1, Number(g.rc || 1))} file${Number(g.rc || 1) > 1 ? 's' : ''}`;
+      return {
+        chip: 'Available',
+        cls: 'ok',
+        shortMsg: g.date ? `${filesTag} · ${g.date}${g.time ? ` ${g.time}` : ''}` : filesTag,
+      };
+    }
+    if (st === 'IN_PROGRESS') {
+      return { chip: 'Pending', cls: 'warn', shortMsg: 'Generating (~20 min)' };
+    }
+    if (st === 'QUEUED') {
+      return { chip: 'Queued', cls: 'warn', shortMsg: 'Request sent (~20 min)' };
+    }
+    if (st === 'ERROR') {
+      const isTo = /time\s*out|504|502|503|429/i.test(String(g.msg || ''));
+      return {
+        chip: isTo ? 'Timed Out' : 'Error',
+        cls: 'err',
+        shortMsg: isTo ? 'Portal timed out' : String(g.msg || 'Failed').slice(0, 38),
+      };
+    }
+    return { chip: 'Not Available', cls: 'muted', shortMsg: 'Tap Refresh or Generate' };
+  }
+
+  function numVal(v) {
+    const n = parseFloat(v);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  // Exact formulas from official portal calculateSummary() (more_2.js)
+  function calculateGstr3bSummaryTotals(r3b) {
+    const s = r3b || {};
+    const sup = s.sup_details || {};
+    const osupDet = sup.osup_det || {};
+    const osupZero = sup.osup_zero || {};
+    const isupRev = sup.isup_rev || {};
+
+    // 3.1
+    const totalItx_iosup = numVal(osupDet.iamt) + numVal(osupZero.iamt) + numVal(isupRev.iamt);
+    const totalCtx_iosup = numVal(osupDet.camt) + numVal(isupRev.camt);
+    const totalStx_iosup = numVal(osupDet.samt) + numVal(isupRev.samt);
+    const totalCs_iosup = numVal(osupDet.csamt) + numVal(osupZero.csamt) + numVal(isupRev.csamt);
+
+    // 3.1.1(a)
+    const ecoSup = (s.eco_dtls && s.eco_dtls.eco_sup) || {};
+    const totalItx_ecosup = numVal(ecoSup.iamt);
+    const totalCtx_ecosup = numVal(ecoSup.camt);
+    const totalStx_ecosup = numVal(ecoSup.samt);
+    const totalCs_ecosup = numVal(ecoSup.csamt);
+
+    // 3.2
+    let totalTxVal_intersup = 0;
+    let totalItx_intersup = 0;
+    if (s.inter_sup && typeof s.inter_sup === 'object') {
+      for (const arr of Object.values(s.inter_sup)) {
+        if (Array.isArray(arr)) {
+          for (const row of arr) {
+            if (row && typeof row === 'object') {
+              totalTxVal_intersup += numVal(row.txval);
+              totalItx_intersup += numVal(row.iamt);
+            }
+          }
+        }
+      }
+    }
+
+    // 4 (itc_avl minus itc_rev; excludes itc_inelg)
+    let totalItx_elgITC = 0;
+    let totalCtx_elgITC = 0;
+    let totalStx_elgITC = 0;
+    let totalCs_elgITC = 0;
+    if (s.itc_elg && typeof s.itc_elg === 'object') {
+      if (Array.isArray(s.itc_elg.itc_avl)) {
+        for (const obj of s.itc_elg.itc_avl) {
+          if (!obj) continue;
+          totalItx_elgITC += numVal(obj.iamt);
+          totalCtx_elgITC += numVal(obj.camt);
+          totalStx_elgITC += numVal(obj.samt);
+          totalCs_elgITC += numVal(obj.csamt);
+        }
+      }
+      if (Array.isArray(s.itc_elg.itc_rev)) {
+        for (const obj of s.itc_elg.itc_rev) {
+          if (!obj) continue;
+          totalItx_elgITC -= numVal(obj.iamt);
+          totalCtx_elgITC -= numVal(obj.camt);
+          totalStx_elgITC -= numVal(obj.samt);
+          totalCs_elgITC -= numVal(obj.csamt);
+        }
+      }
+    }
+
+    // 5
+    let totalTxInterSS_inwsup = 0;
+    let totalIntraSS_inwsup = 0;
+    const isupDetails = s.inward_sup && Array.isArray(s.inward_sup.isup_details) ? s.inward_sup.isup_details : [];
+    for (const obj of isupDetails) {
+      if (!obj) continue;
+      totalTxInterSS_inwsup += numVal(obj.inter);
+      totalIntraSS_inwsup += numVal(obj.intra);
+    }
+
+    // 5.1
+    const intrObj = (s.intr_ltfee && s.intr_ltfee.intr_details) || {};
+    const feeObj = (s.intr_ltfee && s.intr_ltfee.ltfee_details) || {};
+    const totalItx_interestLtfee = numVal(intrObj.iamt);
+    const totalCtx_interestLtfee = numVal(intrObj.camt) + numVal(feeObj.camt);
+    const totalStx_interestLtfee = numVal(intrObj.samt) + numVal(feeObj.samt);
+    const totalCs_interestLtfee = numVal(intrObj.csamt);
+
+    // 6
+    const tt = s.tt_val || {};
+    return {
+      outwardTxVal: numVal(osupDet.txval),
+      totalItx_iosup,
+      totalCtx_iosup,
+      totalStx_iosup,
+      totalCs_iosup,
+      totalItx_ecosup,
+      totalCtx_ecosup,
+      totalStx_ecosup,
+      totalCs_ecosup,
+      totalTxVal_intersup,
+      totalItx_intersup,
+      totalItx_elgITC,
+      totalCtx_elgITC,
+      totalStx_elgITC,
+      totalCs_elgITC,
+      totalTxInterSS_inwsup,
+      totalIntraSS_inwsup,
+      totalItx_interestLtfee,
+      totalCtx_interestLtfee,
+      totalStx_interestLtfee,
+      totalCs_interestLtfee,
+      totalTxlib_pmt: numVal(tt.tt_pay),
+      totalCashpd_pmt: numVal(tt.tt_csh_pd),
+      totalITCpd_pmt: numVal(tt.tt_itc_pd),
+    };
+  }
+
   async function fetchReturnsDropdown(settings) {
-    const res = await GSTHttp.requestJson({
-      hostType: 'return',
-      path: V2_ENDPOINTS.RETURNS_DROPDOWN,
-      method: 'GET',
-      settings,
-    });
+    const res = await callWithRetry(
+      () =>
+        GSTHttp.requestJson({
+          hostType: 'return',
+          path: V2_ENDPOINTS.RETURNS_DROPDOWN,
+          method: 'GET',
+          timeoutMs: 15000,
+          settings,
+        }),
+      { retries: 1, retryDelayMs: 2400 }
+    );
     if (!res.ok || !res.data || Number(res.data.status) !== 1 || !res.data.data) {
       throw new Error(
         (res.data && res.data.error && res.data.error.message) ||
@@ -970,12 +1147,17 @@
 
   async function fetchRoleStatus(rtnPrd, settings) {
     const cleanPrd = String(rtnPrd || '').trim();
-    const res = await GSTHttp.requestJson({
-      hostType: 'return',
-      path: `${V2_ENDPOINTS.ROLE_STATUS}?rtn_prd=${encodeURIComponent(cleanPrd)}`,
-      method: 'GET',
-      settings,
-    });
+    const res = await callWithRetry(
+      () =>
+        GSTHttp.requestJson({
+          hostType: 'return',
+          path: `${V2_ENDPOINTS.ROLE_STATUS}?rtn_prd=${encodeURIComponent(cleanPrd)}`,
+          method: 'GET',
+          timeoutMs: 15000,
+          settings,
+        }),
+      { retries: 1, retryDelayMs: 2200 }
+    );
     if (!res.ok || !res.data || Number(res.data.status) !== 1 || !res.data.data) {
       throw new Error(
         (res.data && res.data.error && res.data.error.message) ||
@@ -1011,12 +1193,31 @@
   async function generateGstr1OfflineJson(rtnPrd, flag, settings) {
     const cleanPrd = String(rtnPrd || '').trim();
     const cleanFlag = Number(flag) === 1 ? 1 : 0;
-    const res = await GSTHttp.requestJson({
-      hostType: 'return',
-      path: `${V2_ENDPOINTS.GSTR1_OFFLINE_GEN}?flag=${cleanFlag}&rtn_prd=${encodeURIComponent(cleanPrd)}&rtn_typ=GSTR1`,
-      method: 'GET',
-      settings,
-    });
+    let res;
+    try {
+      res = await callWithRetry(
+        () =>
+          GSTHttp.requestJson({
+            hostType: 'return',
+            path: `${V2_ENDPOINTS.GSTR1_OFFLINE_GEN}?flag=${cleanFlag}&rtn_prd=${encodeURIComponent(cleanPrd)}&rtn_typ=GSTR1`,
+            method: 'GET',
+            timeoutMs: 16000,
+            settings,
+          }),
+        { retries: 1, retryDelayMs: 2500 }
+      );
+    } catch (err) {
+      if (err && err.isAuthExpired) throw err;
+      return {
+        state: 'ERROR',
+        errorCode: err && err.isTimeout ? 'TIMEOUT' : String((err && err.status) || ''),
+        msg: (err && err.message) || 'Portal timed out or failed.',
+        urls: [],
+        rc: 0,
+        checkedAt: new Date().toISOString(),
+      };
+    }
+
     const body = (res && res.data) || {};
     if (Number(body.status) === 1 && body.data) {
       const d = body.data;
@@ -1082,6 +1283,26 @@
     });
   }
 
+  async function cancelGstr1Download() {
+    const plugins = GSTHttp.getPlugins();
+    if (GSTHttp.isNativeCapacitor() && plugins.GSTPremium && typeof plugins.GSTPremium.cancelGstr1Download === 'function') {
+      try {
+        return await plugins.GSTPremium.cancelGstr1Download();
+      } catch {}
+    }
+    return { cancelled: false };
+  }
+
+  function addGstr1ProgressListener(callback) {
+    const plugins = GSTHttp.getPlugins();
+    if (GSTHttp.isNativeCapacitor() && plugins.GSTPremium && typeof plugins.GSTPremium.addListener === 'function') {
+      try {
+        return plugins.GSTPremium.addListener('gstr1DownloadProgress', callback);
+      } catch {}
+    }
+    return null;
+  }
+
   function extractTrancdPair(arr) {
     const list = Array.isArray(arr) ? arr : [];
     return {
@@ -1090,53 +1311,160 @@
     };
   }
 
+  // Exact official portal downloadGSTR3Bpdf() live flow (more_2.js) + taxpayble + optional getr1r3bliab
   async function fetchGstr3bDataBundle(tp, rtnPrd, settings, options = {}) {
     const cleanPrd = String(rtnPrd || '').trim();
     const includeAutoPop = Boolean(options.includeAutoPop);
+    const mm = parseInt(cleanPrd.slice(0, 2), 10) || 4;
+    const yyyy = parseInt(cleanPrd.slice(2, 6), 10) || 2026;
+    const prdNum = yyyy * 100 + mm;
+    const setlStr = String((global.GSTConfig && GSTConfig.getConstant('SETL_1_06_STRT_PRD')) || '082022');
+    const setlNum = (parseInt(setlStr.slice(2, 6), 10) || 2022) * 100 + (parseInt(setlStr.slice(0, 2), 10) || 8);
+    const useGenPdfPrimary = prdNum >= 202008 || prdNum >= setlNum;
 
-    const sumRes = await GSTHttp.requestJson({
-      hostType: 'return',
-      path: `${V2_ENDPOINTS.GSTR3B_SUMMARY}?rtn_prd=${encodeURIComponent(cleanPrd)}`,
-      method: 'GET',
-      settings,
-    });
-    const sumBody = (sumRes && sumRes.data) || {};
-    if (!sumRes.ok || Number(sumBody.status) !== 1 || !sumBody.data) {
+    // 1. formdetails gate
+    const formDetails = await callWithRetry(
+      () => fetchFormDetails(cleanPrd, 'GSTR3B', settings),
+      { retries: 1, retryDelayMs: 2200 }
+    );
+    assertReturnIsFiled(formDetails, 'GSTR-3B');
+
+    // 2. Primary payload: getgenpdf (modern) with fallback to summary (legacy or unavailable)
+    let source = '';
+    let genPdfMeta = null;
+    let r3b = null;
+
+    const tryGetGenPdf = async () => {
+      const pdfRes = await callWithRetry(
+        () =>
+          GSTHttp.requestJson({
+            hostType: 'return',
+            path: `${V2_ENDPOINTS.GSTR3B_GET_PDF}?rtn_prd=${encodeURIComponent(cleanPrd)}`,
+            method: 'GET',
+            timeoutMs: 16000,
+            settings,
+          }),
+        { retries: 1, retryDelayMs: 2400 }
+      );
+      if (pdfRes.ok && pdfRes.data && Number(pdfRes.data.status) === 1 && pdfRes.data.data && pdfRes.data.data.r3b) {
+        const p = pdfRes.data.data;
+        genPdfMeta = {
+          lglnm: p.lglnm || '',
+          trdnm: p.trdnm || '',
+          arn: p.arn || formDetails.arn || '',
+          arnDt: String(p.arnDt || formDetails.fil_dt || '').replace(/-/g, '/'),
+          authSig: p.authSig || '',
+          desig: p.desig || '',
+        };
+        r3b = p.r3b;
+        source = 'getgenpdf';
+        return true;
+      }
+      return false;
+    };
+
+    const trySummary = async () => {
+      const sumRes = await callWithRetry(
+        () =>
+          GSTHttp.requestJson({
+            hostType: 'return',
+            path: `${V2_ENDPOINTS.GSTR3B_SUMMARY}?rtn_prd=${encodeURIComponent(cleanPrd)}`,
+            method: 'GET',
+            timeoutMs: 16000,
+            settings,
+          }),
+        { retries: 1, retryDelayMs: 2400 }
+      );
+      const sumBody = (sumRes && sumRes.data) || {};
+      if (sumRes.ok && Number(sumBody.status) === 1 && sumBody.data) {
+        r3b = sumBody.data;
+        source = 'summary';
+        return true;
+      }
       const errObj = sumBody.error || {};
       const errCode = String(errObj.error_cd || errObj.errorCode || '');
-      const errMsg = String(errObj.message || sumBody.message || `Failed to fetch GSTR-3B summary for ${cleanPrd}.`);
-      const err = new Error(errCode ? `${errMsg} (${errCode})` : errMsg);
-      err.code = errCode;
-      throw err;
+      const errMsg = String(errObj.message || sumBody.message || '');
+      if (errCode) {
+        const e = new Error(`${errMsg || 'GSTR-3B summary unavailable'} (${errCode})`);
+        e.code = errCode;
+        throw e;
+      }
+      return false;
+    };
+
+    if (useGenPdfPrimary) {
+      let ok = false;
+      try {
+        ok = await tryGetGenPdf();
+      } catch (e) {
+        if (e && e.isAuthExpired) throw e;
+      }
+      if (!ok) ok = await trySummary();
+      if (!ok) throw new Error(`GSTR-3B live data unavailable for ${cleanPrd}.`);
+    } else {
+      let ok = false;
+      try {
+        ok = await trySummary();
+      } catch (e) {
+        if (e && e.isAuthExpired) throw e;
+      }
+      if (!ok) ok = await tryGetGenPdf();
+      if (!ok) throw new Error(`GSTR-3B live data unavailable for ${cleanPrd}.`);
     }
 
-    const summary = sumBody.data;
-    const isNil = Boolean(summary.qn && summary.qn.q1 === 'Y');
+    const isNil = Boolean(r3b && r3b.qn && r3b.qn.q1 === 'Y');
 
+    // 3. Parallel secondary fetches (sysint + taxpayble + optional getr1r3bliab) with safe timeout fallback
     const [tpRes, sysIntRes, autoPopRes] = await Promise.allSettled([
       isNil
         ? Promise.resolve(null)
-        : GSTHttp.requestJson({
+        : callWithRetry(
+            () =>
+              GSTHttp.requestJson({
+                hostType: 'return',
+                path: `${V2_ENDPOINTS.GSTR3B_TAXPAYABLE}?rtn_prd=${encodeURIComponent(cleanPrd)}`,
+                method: 'GET',
+                timeoutMs: 15000,
+                settings,
+              }),
+            { retries: 1, retryDelayMs: 2200 }
+          ),
+      callWithRetry(
+        () =>
+          GSTHttp.requestJson({
             hostType: 'return',
-            path: `${V2_ENDPOINTS.GSTR3B_TAXPAYABLE}?rtn_prd=${encodeURIComponent(cleanPrd)}`,
+            path: `${V2_ENDPOINTS.GSTR3B_SYSINT}?gstin=${encodeURIComponent(tp.gstin)}&rtn_prd=${encodeURIComponent(cleanPrd)}`,
             method: 'GET',
+            timeoutMs: 15000,
             settings,
           }),
-      GSTHttp.requestJson({
-        hostType: 'return',
-        path: `${V2_ENDPOINTS.GSTR3B_SYSINT}?gstin=${encodeURIComponent(tp.gstin)}&rtn_prd=${encodeURIComponent(cleanPrd)}`,
-        method: 'GET',
-        settings,
-      }),
+        { retries: 1, retryDelayMs: 2200 }
+      ),
       includeAutoPop
-        ? GSTHttp.requestJson({
-            hostType: 'return',
-            path: `${V2_ENDPOINTS.GSTR3B_AUTOPOP}?gstin=${encodeURIComponent(tp.gstin)}&retPeriod=${encodeURIComponent(cleanPrd)}`,
-            method: 'GET',
-            settings,
-          })
+        ? callWithRetry(
+            () =>
+              GSTHttp.requestJson({
+                hostType: 'return',
+                path: `${V2_ENDPOINTS.GSTR3B_AUTOPOP}?gstin=${encodeURIComponent(tp.gstin)}&retPeriod=${encodeURIComponent(cleanPrd)}`,
+                method: 'GET',
+                timeoutMs: 16000,
+                settings,
+              }),
+            { retries: 1, retryDelayMs: 2200 }
+          )
         : Promise.resolve(null),
     ]);
+
+    if (
+      (tpRes.status === 'rejected' && tpRes.reason && tpRes.reason.isAuthExpired) ||
+      (sysIntRes.status === 'rejected' && sysIntRes.reason && sysIntRes.reason.isAuthExpired) ||
+      (autoPopRes.status === 'rejected' && autoPopRes.reason && autoPopRes.reason.isAuthExpired)
+    ) {
+      const ae = new Error('GST Portal session expired. Please log in again.');
+      ae.isAuthExpired = true;
+      ae.status = 401;
+      throw ae;
+    }
 
     let taxPayable = null;
     let offsetSummary = null;
@@ -1171,12 +1499,18 @@
         ? autoPopRes.value.data.data || null
         : null;
 
+    const computedSummary = calculateGstr3bSummaryTotals(r3b);
+
     return {
       gstin: tp.gstin,
       rtnPrd: cleanPrd,
+      source,
       isNil,
       pulledAt: new Date().toISOString(),
-      summary,
+      formDetails,
+      genPdfMeta,
+      summary: r3b,
+      computedSummary,
       taxPayable,
       offsetSummary,
       sysInt,
@@ -1210,5 +1544,9 @@
     generateGstr1OfflineJson,
     downloadAndMergeGstr1Zips,
     fetchGstr3bDataBundle,
+    trimGstr1Status,
+    calculateGstr3bSummaryTotals,
+    cancelGstr1Download,
+    addGstr1ProgressListener,
   };
 })(window);

@@ -85,6 +85,45 @@
     }
   }
 
+  function buildHttpError(status, json, fallbackMsg) {
+    const rawSnippet = json && json.raw ? String(json.raw).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) : '';
+    const st = Number(status || 0);
+    const isTimeout = st === 408 || st === 504;
+    const isRateLimit = st === 429;
+    const isServerBusy = st === 502 || st === 503 || st === 504;
+    const isAuthExpired = st === 401;
+    let msg = fallbackMsg || '';
+    if (isTimeout) {
+      msg = `GST Portal timed out (HTTP ${st}). Please retry in a moment.`;
+    } else if (isRateLimit) {
+      msg = 'GST Portal rate-limited requests (HTTP 429). Please slow down and retry.';
+    } else if (isAuthExpired) {
+      msg = 'GST Portal session expired (HTTP 401). Please log in again.';
+    } else if (isServerBusy) {
+      msg = `GST Portal is temporarily busy (HTTP ${st}). Please retry.`;
+    } else {
+      msg =
+        (json && (json.error && typeof json.error === 'object' ? json.error.message : json.error)) ||
+        (json && (json.message || json.detail)) ||
+        (rawSnippet ? `HTTP ${st}: ${rawSnippet}` : `HTTP ${st}`);
+    }
+    const err = new Error(msg);
+    err.status = st;
+    err.isTimeout = isTimeout;
+    err.isRateLimit = isRateLimit;
+    err.isServerBusy = isServerBusy;
+    err.isAuthExpired = isAuthExpired;
+    err.payload = json;
+    return err;
+  }
+
+  function looksLikeHtmlLoginPage(path, json) {
+    if (!json || typeof json.raw !== 'string') return false;
+    if (!/\/auth\//i.test(String(path || ''))) return false;
+    const low = json.raw.toLowerCase();
+    return low.includes('<html') && (low.includes('login') || low.includes('session') || low.includes('sign in') || low.includes('access denied'));
+  }
+
   async function requestJson({
     hostType = 'services',
     path,
@@ -92,6 +131,7 @@
     body = null,
     useCaptchaCookie = false,
     extraHeaders = {},
+    timeoutMs: customTimeoutMs = 0,
     settings,
   }) {
     const mode = resolveEffectiveMode(settings);
@@ -116,7 +156,7 @@
       headers['Origin'] = hostType === 'public' ? 'https://www.gst.gov.in' : remoteOrigin;
     }
 
-    const timeoutMs = hostType === 'public' ? 26000 : 18000;
+    const timeoutMs = Number(customTimeoutMs) > 0 ? Number(customTimeoutMs) : (hostType === 'public' ? 26000 : 18000);
     const plugins = getPlugins();
 
     // Direct native bridge call on Android: bypasses WebView _capacitor_http_interceptor_
@@ -135,8 +175,8 @@
         });
       } catch (err) {
         const msg = (err && err.message) || 'Network request failed';
-        const isTimeout = /timeout|timed out/i.test(msg);
-        const netErr = new Error(isTimeout ? 'GST portal timed out. Please retry in a moment.' : msg);
+        const isTimeout = /timeout|timed out|sockettimeout|abort/i.test(msg);
+        const netErr = new Error(isTimeout ? 'GST Portal timed out. Please retry in a moment.' : msg);
         netErr.isTimeout = isTimeout;
         netErr.status = isTimeout ? 504 : 0;
         throw netErr;
@@ -157,22 +197,15 @@
         }
       }
 
-      if (status === 504) {
-        const err = new Error('GST portal timed out. Please retry in a moment.');
-        err.isTimeout = true;
-        err.status = 504;
-        throw err;
+      if (status < 200 || status >= 300) {
+        throw buildHttpError(status, json);
       }
 
-      if (status < 200 || status >= 300) {
-        const rawSnippet = json && json.raw ? String(json.raw).replace(/<[^>]*>/g, ' ').trim().slice(0, 90) : '';
-        const msg =
-          (json && (json.error || json.message || json.detail)) ||
-          (rawSnippet ? `HTTP ${status}: ${rawSnippet}` : `HTTP ${status}`);
-        const err = new Error(msg);
-        err.status = status;
-        err.payload = json;
-        throw err;
+      if (looksLikeHtmlLoginPage(path, json)) {
+        const authErr = new Error('GST Portal session expired or redirected to login. Please sign in again.');
+        authErr.status = 401;
+        authErr.isAuthExpired = true;
+        throw authErr;
       }
 
       return { ok: true, status, data: json };
@@ -203,19 +236,15 @@
       json = { raw: text };
     }
 
-    if (res.status === 504) {
-      const err = new Error('GST portal timed out. Please retry in a moment.');
-      err.isTimeout = true;
-      err.status = 504;
-      throw err;
+    if (!res.ok) {
+      throw buildHttpError(res.status, json);
     }
 
-    if (!res.ok) {
-      const msg = (json && (json.error || json.message || json.detail)) || `HTTP ${res.status}`;
-      const err = new Error(msg);
-      err.status = res.status;
-      err.payload = json;
-      throw err;
+    if (looksLikeHtmlLoginPage(path, json)) {
+      const authErr = new Error('GST Portal session expired or redirected to login. Please sign in again.');
+      authErr.status = 401;
+      authErr.isAuthExpired = true;
+      throw authErr;
     }
 
     return { ok: true, status: res.status, data: json };
