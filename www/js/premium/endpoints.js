@@ -1275,40 +1275,157 @@
     };
   }
 
-  async function downloadAndMergeGstr1Zips({ items, zipFileName, share = false, saveToDownloads = true, title, subFolder = '' }) {
+  let gstr1JsCancelFlag = false;
+  let gstr1JsProgressCb = null;
+
+  async function fetchGstr1SingleZipBase64(rtnPrd, fileNum, settings) {
+    const cleanPrd = String(rtnPrd || '').trim();
+    const fn = Math.max(1, Number(fileNum || 1));
+    const url = `https://return.gst.gov.in/returns/auth/api/offline/download/url?rtn_prd=${encodeURIComponent(cleanPrd)}&rtn_typ=GSTR1&file_num=${fn}`;
     const plugins = GSTHttp.getPlugins();
-    if (!GSTHttp.isNativeCapacitor() || !plugins.GSTPremium || typeof plugins.GSTPremium.downloadAndMergeGstr1Zips !== 'function') {
-      throw new Error('GSTR-1 merged ZIP download requires the Android GSTPulse app.');
+
+    if (GSTHttp.isNativeCapacitor() && plugins.CapacitorHttp && typeof plugins.CapacitorHttp.request === 'function') {
+      const res = await plugins.CapacitorHttp.request({
+        url,
+        method: 'GET',
+        headers: {
+          Accept: 'application/zip,application/octet-stream,*/*',
+          Referer: 'https://return.gst.gov.in/returns/auth/gstr/offlinedownload',
+        },
+        connectTimeout: 18000,
+        readTimeout: 30000,
+        responseType: 'blob',
+      });
+      const st = Number(res.status || 0);
+      if (st === 401) {
+        const ae = new Error('AUTH_EXPIRED: Session expired (HTTP 401). Please log in again.');
+        ae.isAuthExpired = true;
+        throw ae;
+      }
+      if (st === 410) {
+        throw new Error('Link expired (HTTP 410). Tap Refresh or Gen.');
+      }
+      if (st < 200 || st >= 300) {
+        throw new Error(`Download failed (HTTP ${st}).`);
+      }
+      const b64 = typeof res.data === 'string' ? res.data.trim() : '';
+      if (!b64) throw new Error('Empty ZIP file returned by GST Portal.');
+      return b64;
     }
-    return plugins.GSTPremium.downloadAndMergeGstr1Zips({
-      items,
-      rtnTyp: 'GSTR1',
-      zipFileName,
-      share: Boolean(share),
-      saveToDownloads: Boolean(saveToDownloads),
-      title: title || zipFileName,
-      subFolder: String(subFolder || ''),
+
+    const proxyUrl = GSTHttp.buildTargetUrl('return', `/returns/auth/api/offline/download/url?rtn_prd=${encodeURIComponent(cleanPrd)}&rtn_typ=GSTR1&file_num=${fn}`, settings);
+    const resp = await fetch(proxyUrl, {
+      method: 'GET',
+      credentials: 'omit',
+      headers: {
+        Accept: 'application/zip,application/octet-stream,*/*',
+        'X-Target-Host': 'return.gst.gov.in',
+      },
+    });
+    if (!resp.ok) throw new Error(`Download failed (HTTP ${resp.status}).`);
+    const blob = await resp.blob();
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => {
+        const s = String(fr.result || '');
+        const comma = s.indexOf(',');
+        resolve(comma >= 0 ? s.slice(comma + 1) : s);
+      };
+      fr.onerror = () => reject(new Error('Could not read downloaded ZIP blob.'));
+      fr.readAsDataURL(blob);
     });
   }
 
-  async function cancelGstr1Download() {
-    const plugins = GSTHttp.getPlugins();
-    if (GSTHttp.isNativeCapacitor() && plugins.GSTPremium && typeof plugins.GSTPremium.cancelGstr1Download === 'function') {
-      try {
-        return await plugins.GSTPremium.cancelGstr1Download();
-      } catch {}
+  async function downloadAndMergeGstr1Zips({ items, zipFileName, share = false, saveToDownloads = true, title, subFolder = '', gstin = 'GSTR1', settings }) {
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new Error('No GSTR-1 files selected for download.');
     }
-    return { cancelled: false };
+    gstr1JsCancelFlag = false;
+    const plugins = GSTHttp.getPlugins();
+    const total = items.length;
+    const failed = [];
+    let filesMerged = 0;
+
+    for (let i = 0; i < total; i++) {
+      if (gstr1JsCancelFlag) break;
+      const it = items[i];
+      const rtnPrd = String((it && it.rtnPrd) || '').trim();
+      const fileNum = Math.max(1, Number((it && it.fileNum) || 1));
+      const totalParts = Math.max(1, Number((it && it.totalParts) || 1));
+      if (!rtnPrd) continue;
+
+      if (typeof gstr1JsProgressCb === 'function') {
+        try {
+          gstr1JsProgressCb({ current: i + 1, total, rtnPrd, fileNum, status: `Downloading ${rtnPrd} (${i + 1}/${total})...` });
+        } catch {}
+      }
+
+      try {
+        const base64 = await fetchGstr1SingleZipBase64(rtnPrd, fileNum, settings);
+        const partTag = totalParts > 1 ? `_p${fileNum}` : '';
+        const outName = total === 1 && zipFileName ? zipFileName : `GSTR1_${gstin}_${rtnPrd}${partTag}.zip`;
+
+        if (GSTHttp.isNativeCapacitor() && plugins.GSTPremium && typeof plugins.GSTPremium.saveAndShareFile === 'function') {
+          await plugins.GSTPremium.saveAndShareFile({
+            base64,
+            fileName: outName,
+            mimeType: 'application/zip',
+            share: Boolean(share),
+            saveToDownloads: Boolean(saveToDownloads),
+            title: title || outName,
+            subFolder: String(subFolder || ''),
+          });
+        } else {
+          const bin = atob(base64);
+          const bytes = new Uint8Array(bin.length);
+          for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+          const blob = new Blob([bytes], { type: 'application/zip' });
+          const blobUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = outName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+        }
+        filesMerged++;
+      } catch (err) {
+        if (err && err.isAuthExpired) throw err;
+        failed.push({ rtnPrd, fileNum, error: (err && err.message) || 'Download failed' });
+      }
+
+      if (i < total - 1 && !gstr1JsCancelFlag) {
+        await sleepMs(600);
+      }
+    }
+
+    if (filesMerged === 0 && !gstr1JsCancelFlag) {
+      throw new Error((failed[0] && `${failed[0].rtnPrd}: ${failed[0].error}`) || 'No GSTR-1 files could be downloaded.');
+    }
+
+    return {
+      ok: true,
+      fileName: filesMerged === 1 ? (zipFileName || 'GSTR1.zip') : `${filesMerged} ZIP files`,
+      filesMerged,
+      jsonCount: filesMerged,
+      cancelled: gstr1JsCancelFlag,
+      failed,
+    };
+  }
+
+  async function cancelGstr1Download() {
+    gstr1JsCancelFlag = true;
+    return { cancelled: true };
   }
 
   function addGstr1ProgressListener(callback) {
-    const plugins = GSTHttp.getPlugins();
-    if (GSTHttp.isNativeCapacitor() && plugins.GSTPremium && typeof plugins.GSTPremium.addListener === 'function') {
-      try {
-        return plugins.GSTPremium.addListener('gstr1DownloadProgress', callback);
-      } catch {}
-    }
-    return null;
+    gstr1JsProgressCb = typeof callback === 'function' ? callback : null;
+    return {
+      remove() {
+        gstr1JsProgressCb = null;
+      },
+    };
   }
 
   function extractTrancdPair(arr) {

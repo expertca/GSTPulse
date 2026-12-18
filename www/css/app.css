@@ -3472,18 +3472,16 @@ button:disabled {
 }
 
 .gstr-bottom-bar {
-  position: sticky;
-  bottom: calc(var(--nav-h) + var(--safe-bottom) + 8px);
-  z-index: 18;
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 10px;
+  margin-top: 8px;
   padding: 7px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 12px;
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-xs);
+  flex-shrink: 0;
 }
 .gstr-bottom-bar .btn {
   flex: 1 1 0;
@@ -3495,4 +3493,14 @@ button:disabled {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* v2.0.18: 6-State Matrix Not Due Badge */
+.m-cell.m-notdue {
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  border: 1px dashed var(--border-strong);
+  font-size: 8.5px;
+  font-weight: 700;
+  width: 28px;
 }

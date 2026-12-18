@@ -1175,7 +1175,21 @@
       </section>
 
       ${devSectionHtml}
-    `;
+    
+      <div class="auth-card">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px">
+          <div class="meta-cell-label">Error &amp; Crash Log</div>
+          <input type="checkbox" id="toggle-error-log" data-action="toggle-error-log" ${settings.errorLogEnabled ? 'checked' : ''} style="width:17px; height:17px; accent-color:var(--primary)" />
+        </div>
+        <div style="font-size:11.5px; color:var(--text-secondary); line-height:1.4; margin-bottom:8px">
+          Optional local log for troubleshooting errors. Passwords, tokens, cookies, and raw credentials are automatically filtered out.
+        </div>
+        <div class="btn-grid">
+          <button type="button" class="btn btn-sm" data-action="view-error-log">View Log</button>
+          <button type="button" class="btn btn-sm btn-danger" data-action="clear-error-log">Clear Log</button>
+        </div>
+      </div>
+`;
 
     return `
       <div class="settings-sticky-tabs">

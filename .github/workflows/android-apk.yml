@@ -135,11 +135,11 @@ jobs:
           name: GSTPulse v${{ steps.meta.outputs.version }}
           make_latest: true
           body: |
-            - Fixed GSTR-1 & GSTR-3B table overflow/wrap with fixed-width columns, single-line ellipsis status text, nowrap compact action buttons & single-line bottom bars
-            - Standardized More workspace tabs (Matrix | Files | Pull) with sticky header, FY/Force/Refresh controls & live progress/Stop banner
-            - Removed row checkboxes and Select All from GSTR-3B Pull (using per-row Pull/Re-pull and bottom Pull All / JSON ZIP) and enabled R1/2B Auto-Pop (getr1r3bliab) by default
-            - Added CMP-08 and GSTR-7 Matrix workspaces in More sharing the 1-call-per-FY returnstatus sync (Option B skip + Force)
-            - Organized saved ZIP/JSON exports into Download/GSTPulse/<GSTIN>_<Name>/<YYYY-YY>/ folders
-            - Hardened Backup Now / Auto Backup to prune stale Keystore credentials and warn clearly if passwords are not encrypted/included
+            - Full-screen Matrix views for CMP-08 and GSTR-7 inside the More tab, tailored by taxpayer type
+            - Cleaner GSTR-1 & GSTR-3B workspaces: bottom action bars stay fixed beneath the table, concise row status dates, and faster Refresh / Full Refresh controls
+            - Added confirmation choices for Generate All (Pending or Force All) and Pull All (Pending or Force All)
+            - Improved GSTR-1 file downloads to run smoothly in the app without blocking alerts
+            - Added session protection to prevent accidentally logging out while a pull or download is active
+            - Added an optional Error Log toggle in Settings → About (automatically filters out sensitive login details)
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false
