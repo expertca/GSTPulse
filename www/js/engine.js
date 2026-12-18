@@ -203,7 +203,14 @@
       }
     }
 
-    const appCheck = checkApplicability(taxpayer, fy, effectivePeriodKey);
+    const isCompNonQEnd =
+      effectiveGstType === 'COMPOSITION' &&
+      requiredTypes.includes('CMP08') &&
+      monthMeta.key !== monthMeta.qEndMonth;
+
+    const appCheck = isCompNonQEnd
+      ? { applicable: false, reason: 'Quarterly (Q-end)' }
+      : checkApplicability(taxpayer, fy, effectivePeriodKey);
     const range = getPeriodDateRange(fy, effectivePeriodKey);
     const items = [];
 

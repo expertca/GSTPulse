@@ -216,10 +216,14 @@
     const isAnnualMode = typeFilter === 'ANNUAL';
     const sourceList = isAnnualMode ? annualEvaluations : evaluations;
 
+    const isNonQEndMonth = mMeta.key !== mMeta.qEndMonth;
     const filtered = sourceList.filter((ev) => {
       const tp = ev.taxpayer;
       const effType = ev.effectiveGstType || tp.gstType;
       if (!isAnnualMode) {
+        if (isNonQEndMonth && effType === 'COMPOSITION' && !ev.applicable) {
+          if (typeFilter === 'COMPOSITION' || !search) return false;
+        }
         if (kpiFilter === 'FILED' && ev.overall !== 'FILED') return false;
         if (kpiFilter === 'PENDING' && !(ev.hasPending || ev.overall === 'PENDING')) return false;
         if (kpiFilter === 'OVERDUE' && !(ev.hasOverdue || ev.overall === 'OVERDUE')) return false;
@@ -255,12 +259,23 @@
       return na.localeCompare(nb);
     });
 
+    const qEndMeta = GSTEngine.getMonthMeta(mMeta.qEndMonth);
+    const qEndYear = GSTEngine.calendarYearFor(fy, qEndMeta.num);
+    const showCompJumpEmpty = !isAnnualMode && typeFilter === 'COMPOSITION' && isNonQEndMonth && sorted.length === 0;
     const cardsHtml =
       sorted.length === 0
-        ? `<div class="empty-state">
-            <h3>${evaluations.length === 0 ? 'No GSTINs Added Yet' : 'No Matching Clients'}</h3>
-            <p>${evaluations.length === 0 ? 'Tap + Add GSTIN to fetch live taxpayer details or quick-add a client.' : 'Adjust your search, KPI filter, or GST type filter.'}</p>
-          </div>`
+        ? showCompJumpEmpty
+          ? `<div class="empty-state">
+              <h3>No CMP-08 Due for ${esc(mMeta.name)} ${mYear}</h3>
+              <p>Composition returns (CMP-08) are filed quarterly and shown on quarter-end months (${esc(qEndMeta.name)} ${qEndYear} for ${esc(mMeta.quarter)}).</p>
+              <button type="button" class="btn btn-primary btn-sm" style="margin-top:10px" data-action="jump-month" data-val="${esc(mMeta.qEndMonth)}">
+                Jump to ${esc(qEndMeta.short)} ${qEndYear} (${esc(mMeta.quarter)})
+              </button>
+            </div>`
+          : `<div class="empty-state">
+              <h3>${evaluations.length === 0 ? 'No GSTINs Added Yet' : 'No Matching Clients'}</h3>
+              <p>${evaluations.length === 0 ? 'Tap + Add GSTIN to fetch live taxpayer details or quick-add a client.' : 'Adjust your search, KPI filter, or GST type filter.'}</p>
+            </div>`
         : sorted
             .map((ev) => {
               const tp = ev.taxpayer;
@@ -551,7 +566,7 @@
                       </button>
                       ${
                         tp.portalUsername
-                          ? `<span class="copy-pill" title="Portal login saved" style="padding:3px 6px; color:var(--primary); background:var(--primary-soft); border-color:var(--primary-border)">${ICONS.lock}</span>`
+                          ? `<span class="copy-pill" title="Portal login saved" style="padding:3px 6px; color:var(--primary); background:var(--primary-soft); border-color:var(--primary-border)">${ICONS.key}</span>`
                           : ''
                       }
                     </div>

@@ -40,6 +40,19 @@
     settings: 'key',
   });
 
+  db.version(5).stores({
+    taxpayers: 'gstin, gstType, status, tradeName, updatedAt',
+    filingPrefs: 'id, gstin, fy',
+    returns: 'id, gstin, fy, [gstin+fy], returnType, periodKey',
+    arns: 'arn, status, arnDate, lastSynced, updatedAt',
+    authSnapshots: 'gstin, updatedAt',
+    returnPayloads: 'id, gstin, fy, [gstin+fy], returnType, periodKey, savedAt',
+    returnData: 'id, gstin, fy, [gstin+fy], returnType, periodKey, updatedAt',
+    challans: 'id, gstin, fy, [gstin+fy], cpin, pymntDt',
+    ledgerStatements: 'id, gstin, fy, [gstin+fy], type, updatedAt',
+    settings: 'key',
+  });
+
   async function getSettings() {
     const rows = await db.settings.toArray();
     const map = Object.assign({}, GSTConfig.DEFAULT_SETTINGS);
@@ -115,13 +128,14 @@
   async function deleteTaxpayer(gstin) {
     await db.transaction(
       'rw',
-      [db.taxpayers, db.filingPrefs, db.returns, db.authSnapshots, db.returnPayloads, db.challans, db.ledgerStatements],
+      [db.taxpayers, db.filingPrefs, db.returns, db.authSnapshots, db.returnPayloads, db.returnData, db.challans, db.ledgerStatements],
       async () => {
         await db.taxpayers.delete(gstin);
         await db.filingPrefs.where('gstin').equals(gstin).delete();
         await db.returns.where('gstin').equals(gstin).delete();
         await db.authSnapshots.delete(gstin);
         await db.returnPayloads.where('gstin').equals(gstin).delete();
+        await db.returnData.where('gstin').equals(gstin).delete();
         await db.challans.where('gstin').equals(gstin).delete();
         await db.ledgerStatements.where('gstin').equals(gstin).delete();
       }
@@ -140,13 +154,16 @@
 
     await db.transaction(
       'rw',
-      [db.taxpayers, db.filingPrefs, db.returns, db.authSnapshots, db.returnPayloads, db.challans, db.ledgerStatements],
+      [db.taxpayers, db.filingPrefs, db.returns, db.authSnapshots, db.returnPayloads, db.returnData, db.challans, db.ledgerStatements],
       async () => {
         if (options.returns) {
           await db.returns.where('gstin').equals(cleanGstin).delete();
         }
         if (options.returnPayloads) {
           await db.returnPayloads.where('gstin').equals(cleanGstin).delete();
+        }
+        if (options.returnData) {
+          await db.returnData.where('gstin').equals(cleanGstin).delete();
         }
         if (options.authSnapshots) {
           await db.authSnapshots.delete(cleanGstin);
@@ -343,6 +360,64 @@
       set.add(`${r.returnType}_${r.periodKey}`);
     }
     return set;
+  }
+
+  // ------------------ STRUCTURED RETURN DATA (GSTR-3B PULL, GSTR-1 JSON META, DROPDOWN) ------------------
+  function returnDataId(gstin, fy, returnType, periodKey) {
+    return `${String(gstin).toUpperCase()}_${String(fy)}_${String(returnType).toUpperCase()}_${String(periodKey).toUpperCase()}`;
+  }
+
+  async function saveReturnData(gstin, fy, returnType, periodKey, data) {
+    const cleanGstin = String(gstin || '').trim().toUpperCase();
+    const fyStr = String(fy || 'ALL');
+    const rt = String(returnType || '').toUpperCase();
+    const pk = String(periodKey || 'ALL').toUpperCase();
+    const id = returnDataId(cleanGstin, fyStr, rt, pk);
+    await db.returnData.put({
+      id,
+      gstin: cleanGstin,
+      fy: fyStr,
+      returnType: rt,
+      periodKey: pk,
+      data,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  async function getReturnData(gstin, fy, returnType, periodKey) {
+    const id = returnDataId(gstin, fy, returnType, periodKey);
+    const row = await db.returnData.get(id);
+    return row ? row.data : null;
+  }
+
+  async function getReturnDataForFY(gstin, fy, returnType) {
+    const cleanGstin = String(gstin || '').trim().toUpperCase();
+    const fyStr = String(fy || 'ALL');
+    const rt = String(returnType || '').toUpperCase();
+    const rows = await db.returnData
+      .where('[gstin+fy]')
+      .equals([cleanGstin, fyStr])
+      .toArray();
+    const map = {};
+    for (const r of rows) {
+      if (!rt || r.returnType === rt) {
+        map[r.periodKey] = r;
+      }
+    }
+    return map;
+  }
+
+  async function getAllReturnDataByType(gstin, returnType) {
+    const cleanGstin = String(gstin || '').trim().toUpperCase();
+    const rt = String(returnType || '').toUpperCase();
+    const rows = await db.returnData.where('gstin').equals(cleanGstin).toArray();
+    const out = {};
+    for (const r of rows) {
+      if (r.returnType === rt) {
+        out[`${r.fy}_${r.periodKey}`] = r;
+      }
+    }
+    return out;
   }
 
   async function upsertChallans(gstin, fy, list) {
@@ -542,8 +617,9 @@
   }
 
   async function getPayloadCacheStats() {
-    const [payloads, statements, challans, snapshots, returns] = await Promise.all([
+    const [payloads, retData, statements, challans, snapshots, returns] = await Promise.all([
       db.returnPayloads.toArray(),
+      db.returnData.toArray(),
       db.ledgerStatements.toArray(),
       db.challans.toArray(),
       db.authSnapshots.toArray(),
@@ -551,6 +627,7 @@
     ]);
     let approxBytes = 0;
     for (const item of payloads) approxBytes += JSON.stringify(item).length;
+    for (const item of retData) approxBytes += JSON.stringify(item).length;
     for (const item of statements) approxBytes += JSON.stringify(item).length;
     for (const item of challans) approxBytes += JSON.stringify(item).length;
     for (const item of snapshots) approxBytes += JSON.stringify(item).length;
@@ -560,6 +637,7 @@
         : 0;
     return {
       payloadCount: payloads.length,
+      returnDataCount: retData.length,
       statementCount: statements.length,
       challanCount: challans.length,
       snapshotCount: snapshots.length,
@@ -572,10 +650,11 @@
   async function clearSelectedCaches(options = {}) {
     await db.transaction(
       'rw',
-      [db.returnPayloads, db.ledgerStatements, db.challans, db.authSnapshots, db.returns],
+      [db.returnPayloads, db.returnData, db.ledgerStatements, db.challans, db.authSnapshots, db.returns],
       async () => {
         const tasks = [];
         if (options.returnPayloads) tasks.push(db.returnPayloads.clear());
+        if (options.returnData) tasks.push(db.returnData.clear());
         if (options.ledgerStatements) tasks.push(db.ledgerStatements.clear());
         if (options.challans) tasks.push(db.challans.clear());
         if (options.authSnapshots) tasks.push(db.authSnapshots.clear());
@@ -674,7 +753,7 @@
   async function clearAllData() {
     await db.transaction(
       'rw',
-      [db.taxpayers, db.filingPrefs, db.returns, db.arns, db.authSnapshots, db.returnPayloads, db.challans, db.ledgerStatements],
+      [db.taxpayers, db.filingPrefs, db.returns, db.arns, db.authSnapshots, db.returnPayloads, db.returnData, db.challans, db.ledgerStatements],
       async () => {
         await Promise.all([
           db.taxpayers.clear(),
@@ -683,6 +762,7 @@
           db.arns.clear(),
           db.authSnapshots.clear(),
           db.returnPayloads.clear(),
+          db.returnData.clear(),
           db.challans.clear(),
           db.ledgerStatements.clear(),
         ]);
@@ -762,6 +842,10 @@
     saveReturnPayload,
     getReturnPayload,
     getCachedPayloadKeysForFY,
+    saveReturnData,
+    getReturnData,
+    getReturnDataForFY,
+    getAllReturnDataByType,
     upsertChallans,
     getChallansForFY,
     saveChallanReceipt,

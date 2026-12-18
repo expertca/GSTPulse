@@ -23,6 +23,11 @@
     CHALLAN_SUMMARY: '/payment/auth/challan/getSummary',
     CHALLAN_RECEIPT: '/payment/auth/challan/getReceipt',
     ALL_STATES: '/master/allstates',
+    RETURNS_DROPDOWN: '/returns/auth/api/dropdown',
+    ROLE_STATUS: '/returns/auth/api/rolestatus',
+    GSTR3B_SUMMARY: '/returns/auth/api/gstr3b/summary',
+    GSTR1_OFFLINE_GEN: '/returns/auth/api/offline/download/generate',
+    GSTR1_OFFLINE_URL: '/returns/auth/api/offline/download/url',
   };
 
   let cachedStatesMap = null;
@@ -912,6 +917,273 @@
     };
   }
 
+  // -------------------- RETURNS DROPDOWN, ROLE STATUS, GSTR-1 JSON & GSTR-3B PULL --------------------
+  async function fetchReturnsDropdown(settings) {
+    const res = await GSTHttp.requestJson({
+      hostType: 'return',
+      path: V2_ENDPOINTS.RETURNS_DROPDOWN,
+      method: 'GET',
+      settings,
+    });
+    if (!res.ok || !res.data || Number(res.data.status) !== 1 || !res.data.data) {
+      throw new Error(
+        (res.data && res.data.error && res.data.error.message) ||
+          'Failed to fetch returns FY/period dropdown from GST portal.'
+      );
+    }
+    const rawData = res.data.data;
+    const rawYears = Array.isArray(rawData.Years) ? rawData.Years : [];
+    const defaultFlag = String(rawData.flag || '').toUpperCase();
+
+    const years = rawYears
+      .map((y) => {
+        const yearStr = String((y && y.year) || '').trim();
+        const startFy = parseInt(yearStr.split('-')[0], 10) || 0;
+        const rawMonths = Array.isArray(y && y.months) ? y.months : [];
+        const months = rawMonths
+          .filter((m) => m && m.value)
+          .map((m) => ({
+            month: String(m.month || m.value).trim(),
+            value: String(m.value).trim(),
+            rt: String(m.rt || defaultFlag || '').trim().toUpperCase(),
+          }));
+        const allComp = months.length > 0 && months.every((m) => m.rt === 'CO');
+        const hasNt = months.some((m) => m.rt !== 'CO');
+        return {
+          year: yearStr,
+          fy: startFy ? String(startFy) : '',
+          startFy,
+          months,
+          allComp,
+          hasNt,
+        };
+      })
+      .filter((y) => y.fy)
+      .sort((a, b) => b.startFy - a.startFy);
+
+    return {
+      flag: defaultFlag,
+      years,
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  async function fetchRoleStatus(rtnPrd, settings) {
+    const cleanPrd = String(rtnPrd || '').trim();
+    const res = await GSTHttp.requestJson({
+      hostType: 'return',
+      path: `${V2_ENDPOINTS.ROLE_STATUS}?rtn_prd=${encodeURIComponent(cleanPrd)}`,
+      method: 'GET',
+      settings,
+    });
+    if (!res.ok || !res.data || Number(res.data.status) !== 1 || !res.data.data) {
+      throw new Error(
+        (res.data && res.data.error && res.data.error.message) ||
+          `Unable to fetch role status for ${cleanPrd}.`
+      );
+    }
+    const d = res.data.data;
+    const returnsMap = {};
+    const groups = Array.isArray(d.user) ? d.user : [];
+    for (const grp of groups) {
+      const list = Array.isArray(grp && grp.returns) ? grp.returns : [];
+      for (const r of list) {
+        if (r && r.return_ty) {
+          returnsMap[String(r.return_ty).toUpperCase()] = {
+            return_ty: String(r.return_ty).toUpperCase(),
+            due_dt: String(r.due_dt || ''),
+            status: String(r.status || '').toUpperCase(),
+            tileDisable: Boolean(r.tileDisable),
+            expiryFlag: Boolean(r.expiryFlag),
+          };
+        }
+      }
+    }
+    return {
+      rtnPrd: cleanPrd,
+      userType: String(d.userType || ''),
+      userPref: String(d.userPref || '').toUpperCase(),
+      barredYearsLimit: String(d.barredYearsLimit || ''),
+      returnsMap,
+    };
+  }
+
+  async function generateGstr1OfflineJson(rtnPrd, flag, settings) {
+    const cleanPrd = String(rtnPrd || '').trim();
+    const cleanFlag = Number(flag) === 1 ? 1 : 0;
+    const res = await GSTHttp.requestJson({
+      hostType: 'return',
+      path: `${V2_ENDPOINTS.GSTR1_OFFLINE_GEN}?flag=${cleanFlag}&rtn_prd=${encodeURIComponent(cleanPrd)}&rtn_typ=GSTR1`,
+      method: 'GET',
+      settings,
+    });
+    const body = (res && res.data) || {};
+    if (Number(body.status) === 1 && body.data) {
+      const d = body.data;
+      const innerSt = Number(d.status);
+      const urls = Array.isArray(d.url) ? d.url.map((u) => String(u || '')) : [];
+      if (innerSt === 0 && urls.length > 0) {
+        return {
+          state: 'READY',
+          msg: String(d.msg || 'File ready to download.'),
+          urls,
+          date: String(d.date || ''),
+          time: String(d.time || ''),
+          timeStamp: String(d.timeStamp || ''),
+          rc: Math.max(1, Number(d.rc || urls.length || 1)),
+          checkedAt: new Date().toISOString(),
+        };
+      }
+      return {
+        state: 'QUEUED',
+        msg: String(d.msg || 'Generation request acknowledged. May take up to 20 minutes.'),
+        token: String(d.token || ''),
+        urls: [],
+        rc: 0,
+        checkedAt: new Date().toISOString(),
+      };
+    }
+
+    const err = body.error || {};
+    const errCode = String(err.errorCode || err.error_cd || '');
+    const errMsg = String(err.message || err.detailMessage || body.message || 'Unable to generate GSTR-1 JSON.');
+    if (errCode === 'RTN_24_1_3B') {
+      return {
+        state: 'IN_PROGRESS',
+        errorCode: errCode,
+        msg: errMsg,
+        urls: [],
+        rc: 0,
+        checkedAt: new Date().toISOString(),
+      };
+    }
+    return {
+      state: 'ERROR',
+      errorCode: errCode,
+      msg: errMsg,
+      urls: [],
+      rc: 0,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  async function downloadAndMergeGstr1Zips({ items, zipFileName, share = false, saveToDownloads = true, title }) {
+    const plugins = GSTHttp.getPlugins();
+    if (!GSTHttp.isNativeCapacitor() || !plugins.GSTPremium || typeof plugins.GSTPremium.downloadAndMergeGstr1Zips !== 'function') {
+      throw new Error('GSTR-1 merged ZIP download requires the Android GSTPulse app.');
+    }
+    return plugins.GSTPremium.downloadAndMergeGstr1Zips({
+      items,
+      rtnTyp: 'GSTR1',
+      zipFileName,
+      share: Boolean(share),
+      saveToDownloads: Boolean(saveToDownloads),
+      title: title || zipFileName,
+    });
+  }
+
+  function extractTrancdPair(arr) {
+    const list = Array.isArray(arr) ? arr : [];
+    return {
+      nonRev: list.find((x) => x && Number(x.trancd) === 30002) || {},
+      rev: list.find((x) => x && Number(x.trancd) === 30003) || {},
+    };
+  }
+
+  async function fetchGstr3bDataBundle(tp, rtnPrd, settings, options = {}) {
+    const cleanPrd = String(rtnPrd || '').trim();
+    const includeAutoPop = Boolean(options.includeAutoPop);
+
+    const sumRes = await GSTHttp.requestJson({
+      hostType: 'return',
+      path: `${V2_ENDPOINTS.GSTR3B_SUMMARY}?rtn_prd=${encodeURIComponent(cleanPrd)}`,
+      method: 'GET',
+      settings,
+    });
+    const sumBody = (sumRes && sumRes.data) || {};
+    if (!sumRes.ok || Number(sumBody.status) !== 1 || !sumBody.data) {
+      const errObj = sumBody.error || {};
+      const errCode = String(errObj.error_cd || errObj.errorCode || '');
+      const errMsg = String(errObj.message || sumBody.message || `Failed to fetch GSTR-3B summary for ${cleanPrd}.`);
+      const err = new Error(errCode ? `${errMsg} (${errCode})` : errMsg);
+      err.code = errCode;
+      throw err;
+    }
+
+    const summary = sumBody.data;
+    const isNil = Boolean(summary.qn && summary.qn.q1 === 'Y');
+
+    const [tpRes, sysIntRes, autoPopRes] = await Promise.allSettled([
+      isNil
+        ? Promise.resolve(null)
+        : GSTHttp.requestJson({
+            hostType: 'return',
+            path: `${V2_ENDPOINTS.GSTR3B_TAXPAYABLE}?rtn_prd=${encodeURIComponent(cleanPrd)}`,
+            method: 'GET',
+            settings,
+          }),
+      GSTHttp.requestJson({
+        hostType: 'return',
+        path: `${V2_ENDPOINTS.GSTR3B_SYSINT}?gstin=${encodeURIComponent(tp.gstin)}&rtn_prd=${encodeURIComponent(cleanPrd)}`,
+        method: 'GET',
+        settings,
+      }),
+      includeAutoPop
+        ? GSTHttp.requestJson({
+            hostType: 'return',
+            path: `${V2_ENDPOINTS.GSTR3B_AUTOPOP}?gstin=${encodeURIComponent(tp.gstin)}&retPeriod=${encodeURIComponent(cleanPrd)}`,
+            method: 'GET',
+            settings,
+          })
+        : Promise.resolve(null),
+    ]);
+
+    let taxPayable = null;
+    let offsetSummary = null;
+    if (tpRes.status === 'fulfilled' && tpRes.value && tpRes.value.ok && tpRes.value.data && Number(tpRes.value.data.status) === 1) {
+      taxPayable = tpRes.value.data.data || null;
+      const dbCr = (taxPayable && taxPayable.returnsDbCdredList) || {};
+      const taxPaid = dbCr.tax_paid || {};
+      offsetSummary = {
+        taxPay: extractTrancdPair(dbCr.tax_pay),
+        netTaxPay: extractTrancdPair(dbCr.net_tax_pay),
+        pdByCash: extractTrancdPair(taxPaid.pd_by_cash),
+        pdByItc: extractTrancdPair(taxPaid.pd_by_itc),
+        pdByNls: extractTrancdPair(taxPaid.pd_by_nls),
+      };
+    }
+
+    const sysInt =
+      sysIntRes.status === 'fulfilled' &&
+      sysIntRes.value &&
+      sysIntRes.value.ok &&
+      sysIntRes.value.data &&
+      Number(sysIntRes.value.data.status) === 1
+        ? sysIntRes.value.data.data || null
+        : null;
+
+    const autoPop =
+      autoPopRes.status === 'fulfilled' &&
+      autoPopRes.value &&
+      autoPopRes.value.ok &&
+      autoPopRes.value.data &&
+      Number(autoPopRes.value.data.status) === 1
+        ? autoPopRes.value.data.data || null
+        : null;
+
+    return {
+      gstin: tp.gstin,
+      rtnPrd: cleanPrd,
+      isNil,
+      pulledAt: new Date().toISOString(),
+      summary,
+      taxPayable,
+      offsetSummary,
+      sysInt,
+      autoPop,
+    };
+  }
+
   global.GSTPremiumApi = {
     V2_ENDPOINTS,
     periodKeyToRtnPrd,
@@ -933,5 +1205,10 @@
     fetchRcmClosingBalance,
     fetchRcmLedgerStatement,
     fetchGstr7PdfBundle,
+    fetchReturnsDropdown,
+    fetchRoleStatus,
+    generateGstr1OfflineJson,
+    downloadAndMergeGstr1Zips,
+    fetchGstr3bDataBundle,
   };
 })(window);

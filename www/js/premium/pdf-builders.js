@@ -935,23 +935,23 @@
 
     const dbCr = tpData.returnsDbCdredList || {};
     const taxPayList = Array.isArray(dbCr.tax_pay) ? dbCr.tax_pay : [];
-    const payNonRev = taxPayList.find((x) => Number(x.trancd) === 30002) || taxPayList[0] || {};
-    const payRev = taxPayList.find((x) => Number(x.trancd) === 30003) || taxPayList[1] || {};
+    const payNonRev = taxPayList.find((x) => Number(x.trancd) === 30002) || {};
+    const payRev = taxPayList.find((x) => Number(x.trancd) === 30003) || {};
 
     const taxPaid = dbCr.tax_paid || {};
     const cashList = Array.isArray(taxPaid.pd_by_cash) ? taxPaid.pd_by_cash : [];
     const cashNonRev = cashList.find((x) => Number(x.trancd) === 30002) || {};
     const cashRev = cashList.find((x) => Number(x.trancd) === 30003) || {};
 
-    const itcPaid = (Array.isArray(taxPaid.pd_by_itc) && (taxPaid.pd_by_itc.find((x) => Number(x.trancd) === 30002) || taxPaid.pd_by_itc[0])) || {};
+    const itcPaid = (Array.isArray(taxPaid.pd_by_itc) && taxPaid.pd_by_itc.find((x) => Number(x.trancd) === 30002)) || {};
 
     const nlsList = Array.isArray(taxPaid.pd_by_nls) ? taxPaid.pd_by_nls : [];
     const nlsNonRev = nlsList.find((x) => Number(x.trancd) === 30002) || {};
     const nlsRev = nlsList.find((x) => Number(x.trancd) === 30003) || {};
 
     const netPayList = Array.isArray(dbCr.net_tax_pay) ? dbCr.net_tax_pay : [];
-    const netNonRev = netPayList.find((x) => Number(x.trancd) === 30002) || payNonRev;
-    const netRev = netPayList.find((x) => Number(x.trancd) === 30003) || payRev;
+    const netNonRev = netPayList.find((x) => Number(x.trancd) === 30002) || {};
+    const netRev = netPayList.find((x) => Number(x.trancd) === 30003) || {};
 
     const othRevI = num(payNonRev.igst && payNonRev.igst.tx) || num(osup.iamt) + num(zero.iamt);
     const othRevC = num(payNonRev.cgst && payNonRev.cgst.tx) || num(osup.camt);

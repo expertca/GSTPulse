@@ -104,7 +104,7 @@
   };
 
   global.GSTConfig = {
-    APP_VERSION: '2.0.13',
+    APP_VERSION: '2.0.14',
     GITHUB_REPO: 'expertca/GSTPulse',
     ENDPOINTS: {
       WWW_BASE: 'https://www.gst.gov.in',
@@ -131,6 +131,11 @@
       RCM_CLS_BAL: '/returns/auth/internalapi/getRcmAvl',
       RCM_DETAILS: '/returns/auth/internalapi/getRcmDetls',
       GSTR7_SUMMARY: '/returns2/auth/api/gstr7/summary',
+      RETURNS_DROPDOWN: '/returns/auth/api/dropdown',
+      ROLE_STATUS: '/returns/auth/api/rolestatus',
+      GSTR3B_SUMMARY: '/returns/auth/api/gstr3b/summary',
+      GSTR1_OFFLINE_GEN: '/returns/auth/api/offline/download/generate',
+      GSTR1_OFFLINE_URL: '/returns/auth/api/offline/download/url',
       PORTAL_DASHBOARD: 'https://www.gst.gov.in/',
       PORTAL_CHANGE_PASS: 'https://www.gst.gov.in/',
     },

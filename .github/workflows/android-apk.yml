@@ -135,10 +135,11 @@ jobs:
           name: GSTPulse v${{ steps.meta.outputs.version }}
           make_latest: true
           body: |
-            - Verified GSTIN via /services/api/ustatus on portal login & credential save to block cross-client credential saves and session data bleed
-            - Locked Composition taxpayers to CMP-08 unless explicitly overridden and isolated Composition sync from stray GSTR-1/3B rows
-            - Added multi-option Clear Cache sheet in Settings -> Backup with live item counts (Select All Cache + individual categories)
-            - Fixed ReferenceError in Login & Add Client flow, RCM closing balance endpoint URL, and developer Provisional/Blocked ITC fetcher
-            - Includes R8/ProGuard shrinking, esbuild web minification, Challan gstin query fix & CMP-08 quarter-period PDF fix
+            - Added More -> GSTR-1 workspace (Matrix, GSTR-1 JSON with manual FY + Refresh, single/bulk force Generate, 2-hop native download & merged single-ZIP extracted JSON export)
+            - Added More -> GSTR-3B workspace (Matrix with pulled badges, manual FY + Refresh, immediate single/multi-period Pull with summary, taxpayble, sysint & optional getr1r3bliab)
+            - Replaced floating session bubble with flush-left edge-docked arrow handle (swipe left / auto-hide after inactivity)
+            - Made Verify & Save via /services/api/ustatus mandatory in Portal Credentials with 1-tap mismatch recovery (existing or unlisted GSTIN)
+            - Fixed Composition CMP-08 showing on non-quarter-end months (hidden with Jump-to-Q-end prompt; zero KPI impact)
+            - Replaced padlock icons with key icons on Clients list and Client Profile login button; fixed strict trancd matching in GSTR-3B PDF builder
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

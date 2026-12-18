@@ -19,6 +19,7 @@ import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Base64;
+import android.webkit.CookieManager;
 import android.util.TypedValue;
 import android.graphics.drawable.GradientDrawable;
 import android.view.GestureDetector;
@@ -53,18 +54,29 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.X509EncodedKeySpec;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Executors;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 @CapacitorPlugin(name = "GSTPremium")
@@ -1008,5 +1020,334 @@ public class GSTPremiumPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("ZIP creation failed: " + e.getMessage());
         }
+    }
+
+    private void saveFileToPublicDownloads(Context context, File sourceFile, String fileName, String mimeType) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/GSTPulse");
+                ContentResolver resolver = context.getContentResolver();
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri != null) {
+                    try (InputStream is = new FileInputStream(sourceFile);
+                         OutputStream os = resolver.openOutputStream(uri)) {
+                        if (os != null) {
+                            byte[] buf = new byte[16384];
+                            int n;
+                            while ((n = is.read(buf)) != -1) {
+                                os.write(buf, 0, n);
+                            }
+                            os.flush();
+                        }
+                    }
+                }
+            } else {
+                File dir = new File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "GSTPulse"
+                );
+                if (!dir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dir.mkdirs();
+                }
+                File out = new File(dir, fileName);
+                try (InputStream is = new FileInputStream(sourceFile);
+                     FileOutputStream fos = new FileOutputStream(out)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        fos.write(buf, 0, n);
+                    }
+                    fos.flush();
+                }
+            }
+        } catch (Exception ignored) {
+            // Cache FileProvider copy still succeeds even if Downloads write is restricted
+        }
+    }
+
+    private String getHeaderIgnoreCase(HttpURLConnection conn, String targetName) {
+        if (conn == null || targetName == null) return null;
+        Map<String, List<String>> hdrs = conn.getHeaderFields();
+        if (hdrs == null) return null;
+        for (Map.Entry<String, List<String>> e : hdrs.entrySet()) {
+            if (e.getKey() != null && e.getKey().equalsIgnoreCase(targetName)) {
+                List<String> vals = e.getValue();
+                if (vals != null && !vals.isEmpty()) {
+                    return vals.get(0);
+                }
+            }
+        }
+        return null;
+    }
+
+    private void persistSetCookies(CookieManager cm, String url, HttpURLConnection conn) {
+        if (cm == null || conn == null) return;
+        Map<String, List<String>> hdrs = conn.getHeaderFields();
+        if (hdrs == null) return;
+        for (Map.Entry<String, List<String>> e : hdrs.entrySet()) {
+            if (e.getKey() != null && e.getKey().equalsIgnoreCase("Set-Cookie") && e.getValue() != null) {
+                for (String sc : e.getValue()) {
+                    if (sc != null && !sc.trim().isEmpty()) {
+                        cm.setCookie(url, sc);
+                    }
+                }
+            }
+        }
+        cm.flush();
+    }
+
+    private String extractAkBmscOnly(String cookieHeader) {
+        if (cookieHeader == null || cookieHeader.isEmpty()) return "";
+        String[] parts = cookieHeader.split(";");
+        for (String p : parts) {
+            String trimmed = p.trim();
+            if (trimmed.startsWith("ak_bmsc=")) {
+                return trimmed;
+            }
+        }
+        return "";
+    }
+
+    @PluginMethod
+    public void downloadAndMergeGstr1Zips(PluginCall call) {
+        final JSArray items = call.getArray("items");
+        final String rtnTyp = call.getString("rtnTyp", "GSTR1");
+        String zipFileName = sanitizeFileName(call.getString("zipFileName", "GSTR1_JSON_Bundle.zip"));
+        if (!zipFileName.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+            zipFileName = zipFileName + ".zip";
+        }
+        final String finalZipName = zipFileName;
+        Boolean shareObj = call.getBoolean("share", false);
+        final boolean share = shareObj != null && shareObj;
+        Boolean dlObj = call.getBoolean("saveToDownloads", !share);
+        final boolean saveToDownloads = dlObj != null && dlObj;
+        final String title = call.getString("title", finalZipName);
+
+        if (items == null || items.length() == 0) {
+            call.reject("No GSTR-1 files selected for download.");
+            return;
+        }
+
+        final Context context = getContext();
+        if (context == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+
+        Executors.newSingleThreadExecutor().execute(() -> {
+            File exportDir = new File(context.getCacheDir(), "exports");
+            if (!exportDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                exportDir.mkdirs();
+            }
+            cleanupOldTempExports(exportDir);
+            File outFile = new File(exportDir, finalZipName);
+
+            Set<String> usedEntryNames = new HashSet<>();
+            JSArray failedArr = new JSArray();
+            int filesMerged = 0;
+            int jsonEntries = 0;
+
+            CookieManager cm = CookieManager.getInstance();
+            String defaultUa = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+            try (FileOutputStream fos = new FileOutputStream(outFile);
+                 ZipOutputStream zos = new ZipOutputStream(fos)) {
+
+                byte[] buf = new byte[16384];
+
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject item = items.getJSONObject(i);
+                    String rtnPrd = item.optString("rtnPrd", "").trim();
+                    int fileNum = Math.max(1, item.optInt("fileNum", 1));
+                    int totalParts = Math.max(1, item.optInt("totalParts", 1));
+                    if (rtnPrd.isEmpty()) continue;
+
+                    String hop1Url = "https://return.gst.gov.in/returns/auth/api/offline/download/url?rtn_prd="
+                        + java.net.URLEncoder.encode(rtnPrd, "UTF-8")
+                        + "&rtn_typ=" + java.net.URLEncoder.encode(rtnTyp, "UTF-8")
+                        + "&file_num=" + fileNum;
+
+                    HttpURLConnection c1 = null;
+                    HttpURLConnection c2 = null;
+                    try {
+                        String returnCookies = cm.getCookie("https://return.gst.gov.in");
+                        c1 = (HttpURLConnection) new URL(hop1Url).openConnection();
+                        c1.setRequestMethod("GET");
+                        c1.setInstanceFollowRedirects(false);
+                        c1.setConnectTimeout(20000);
+                        c1.setReadTimeout(25000);
+                        c1.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+                        c1.setRequestProperty("Referer", "https://return.gst.gov.in/returns/auth/gstr/offlinedownload");
+                        c1.setRequestProperty("User-Agent", defaultUa);
+                        if (returnCookies != null && !returnCookies.isEmpty()) {
+                            c1.setRequestProperty("Cookie", returnCookies);
+                        }
+
+                        int code1 = c1.getResponseCode();
+                        persistSetCookies(cm, "https://return.gst.gov.in", c1);
+
+                        if (code1 != 301 && code1 != 302 && code1 != 303 && code1 != 307 && code1 != 308) {
+                            throw new Exception("Redirect failed (HTTP " + code1 + "). Regenerate or refresh status.");
+                        }
+
+                        String loc = getHeaderIgnoreCase(c1, "Location");
+                        if (loc == null || loc.trim().isEmpty()) {
+                            throw new Exception("Missing download redirect URL.");
+                        }
+                        loc = loc.trim();
+                        URL hop2Url = new URL(loc);
+                        String host2 = hop2Url.getHost() != null ? hop2Url.getHost().toLowerCase(Locale.ROOT) : "";
+                        if (!"https".equalsIgnoreCase(hop2Url.getProtocol()) || (!host2.equals("gst.gov.in") && !host2.endsWith(".gst.gov.in"))) {
+                            throw new Exception("Unexpected download host: " + host2);
+                        }
+
+                        // Hop 2: immediately stream signed ZIP from files.gst.gov.in without AuthToken/TS* cookies
+                        String akCookie = extractAkBmscOnly(cm.getCookie("https://files.gst.gov.in"));
+                        if (akCookie.isEmpty()) {
+                            akCookie = extractAkBmscOnly(returnCookies);
+                        }
+
+                        c2 = (HttpURLConnection) hop2Url.openConnection();
+                        c2.setRequestMethod("GET");
+                        c2.setInstanceFollowRedirects(true);
+                        c2.setConnectTimeout(20000);
+                        c2.setReadTimeout(40000);
+                        c2.setRequestProperty("Accept", "application/zip,application/octet-stream,*/*");
+                        c2.setRequestProperty("Referer", "https://return.gst.gov.in/");
+                        c2.setRequestProperty("User-Agent", defaultUa);
+                        if (!akCookie.isEmpty()) {
+                            c2.setRequestProperty("Cookie", akCookie);
+                        }
+
+                        int code2 = c2.getResponseCode();
+                        if (code2 < 200 || code2 >= 300) {
+                            if (code2 == 410) {
+                                throw new Exception("HTTP 410 Gone (signed URL expired). Tap Refresh/Generate and retry.");
+                            }
+                            throw new Exception("File server returned HTTP " + code2);
+                        }
+
+                        int extractedFromPart = 0;
+                        try (InputStream rawIn = new BufferedInputStream(c2.getInputStream());
+                             ZipInputStream zis = new ZipInputStream(rawIn)) {
+                            ZipEntry ze;
+                            while ((ze = zis.getNextEntry()) != null) {
+                                if (ze.isDirectory()) {
+                                    zis.closeEntry();
+                                    continue;
+                                }
+                                String rawEntryName = ze.getName() != null ? ze.getName() : "data.json";
+                                int slash = Math.max(rawEntryName.lastIndexOf('/'), rawEntryName.lastIndexOf('\\'));
+                                String baseName = sanitizeFileName(slash >= 0 ? rawEntryName.substring(slash + 1) : rawEntryName);
+                                if (baseName.isEmpty()) baseName = "data.json";
+
+                                String prefix = totalParts > 1 ? (rtnPrd + "_p" + fileNum + "_") : (rtnPrd + "_");
+                                String candidate = baseName.startsWith(rtnPrd) ? baseName : (prefix + baseName);
+                                String uniqueName = candidate;
+                                int dupIdx = 1;
+                                while (usedEntryNames.contains(uniqueName)) {
+                                    int dot = candidate.lastIndexOf('.');
+                                    if (dot > 0) {
+                                        uniqueName = candidate.substring(0, dot) + "_" + dupIdx + candidate.substring(dot);
+                                    } else {
+                                        uniqueName = candidate + "_" + dupIdx;
+                                    }
+                                    dupIdx++;
+                                }
+                                usedEntryNames.add(uniqueName);
+
+                                zos.putNextEntry(new ZipEntry(uniqueName));
+                                int n;
+                                while ((n = zis.read(buf)) != -1) {
+                                    zos.write(buf, 0, n);
+                                }
+                                zos.closeEntry();
+                                zis.closeEntry();
+                                extractedFromPart++;
+                                jsonEntries++;
+                            }
+                        }
+
+                        if (extractedFromPart == 0) {
+                            throw new Exception("Downloaded archive contained no files.");
+                        }
+                        filesMerged++;
+                    } catch (Exception itemErr) {
+                        JSObject errObj = new JSObject();
+                        errObj.put("rtnPrd", rtnPrd);
+                        errObj.put("fileNum", fileNum);
+                        errObj.put("error", itemErr.getMessage() != null ? itemErr.getMessage() : "Download failed");
+                        failedArr.put(errObj);
+                    } finally {
+                        if (c2 != null) c2.disconnect();
+                        if (c1 != null) c1.disconnect();
+                    }
+                }
+                zos.flush();
+            } catch (Exception fatal) {
+                if (outFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    outFile.delete();
+                }
+                call.reject("ZIP merge failed: " + fatal.getMessage());
+                return;
+            }
+
+            if (jsonEntries == 0) {
+                if (outFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    outFile.delete();
+                }
+                String firstErr = "No GSTR-1 JSON files could be downloaded.";
+                try {
+                    if (failedArr.length() > 0) {
+                        JSONObject fo = failedArr.getJSONObject(0);
+                        firstErr = fo.optString("rtnPrd") + ": " + fo.optString("error");
+                    }
+                } catch (Exception ignored) {}
+                call.reject(firstErr);
+                return;
+            }
+
+            try {
+                if (saveToDownloads) {
+                    saveFileToPublicDownloads(context, outFile, finalZipName, "application/zip");
+                }
+                boolean shared = false;
+                if (share) {
+                    Uri contentUri = FileProvider.getUriForFile(
+                        context,
+                        context.getPackageName() + ".fileprovider",
+                        outFile
+                    );
+                    Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                    sendIntent.setType("application/zip");
+                    sendIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                    sendIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+                    sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Intent chooser = Intent.createChooser(sendIntent, title);
+                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    context.startActivity(chooser);
+                    shared = true;
+                }
+
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                res.put("fileName", finalZipName);
+                res.put("filesMerged", filesMerged);
+                res.put("jsonCount", jsonEntries);
+                res.put("failed", failedArr);
+                res.put("savedToDownloads", saveToDownloads);
+                res.put("shared", shared);
+                call.resolve(res);
+            } catch (Exception dispatchErr) {
+                call.reject("Saved archive failed to open/share: " + dispatchErr.getMessage());
+            }
+        });
     }
 }
