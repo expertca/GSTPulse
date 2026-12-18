@@ -3134,6 +3134,129 @@
   }
 
   // ------------------ MORE -> GSTR-1 & GSTR-3B DEDICATED WORKSPACES ------------------
+  function buildClientExportSubFolder(tp, fyLabel) {
+    const cleanGstin = String((tp && tp.gstin) || 'UNKNOWN').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const rawName = String((tp && (tp.alias || tp.tradeName || tp.legalName)) || 'Client').trim();
+    const safeName = rawName.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32) || 'Client';
+    const cleanFy = String(fyLabel || '').replace(/[^0-9-]/g, '');
+    return cleanFy ? `${cleanGstin}_${safeName}/${cleanFy}` : `${cleanGstin}_${safeName}`;
+  }
+
+  async function openSimpleReturnMatrixSheet(tp, returnType, selectedFy) {
+    const label = returnType === 'CMP08' ? 'CMP-08' : 'GSTR-7';
+    const allReturns = await GSTDB.db.returns.where('gstin').equals(tp.gstin).toArray();
+    const dropdown = (await GSTDB.getReturnData(tp.gstin, 'ALL', 'DROPDOWN', 'ALL')) || null;
+    const syncedFysMap = await loadSyncedFyMetaMap(tp.gstin);
+
+    const years = resolveMatrixYearsOffline(dropdown, tp, allReturns);
+    const months = GSTConfig.MONTHS_FY;
+    const retLookup = {};
+    for (const r of allReturns || []) {
+      if (String(r.returnType || '').toUpperCase() === returnType) {
+        retLookup[`${r.fy}_${r.periodKey}`] = r;
+      }
+    }
+
+    const buildTableHtml = () => {
+      const rowsHtml = years
+        .map((yr) => {
+          const compQuarters = new Set();
+          const hasDd = Array.isArray(yr.months) && yr.months.length > 0;
+          if (hasDd) {
+            for (const m of yr.months) {
+              const mm = String(m.value || '').slice(0, 2);
+              if (m.rt === 'CO') {
+                if (mm === '13') compQuarters.add('Q1');
+                else if (mm === '14') compQuarters.add('Q2');
+                else if (mm === '15') compQuarters.add('Q3');
+                else if (mm === '16') compQuarters.add('Q4');
+              }
+            }
+          }
+
+          if (returnType === 'CMP08') {
+            const qKeys = ['Q1', 'Q2', 'Q3', 'Q4'];
+            const cells = qKeys
+              .map((qk) => {
+                const rec = retLookup[`${yr.fy}_${qk}`];
+                const isComp = yr.allComp || compQuarters.has(qk) || (!hasDd && tp.gstType === 'COMPOSITION');
+                if (rec && String(rec.status || '').toLowerCase() === 'filed') {
+                  return `<td><span class="m-cell m-filed" title="Filed">✓</span></td>`;
+                }
+                if (!isComp && !rec) {
+                  return `<td><span class="m-cell m-na-txt" title="N/A">N/A</span></td>`;
+                }
+                if (syncedFysMap[String(yr.fy)]) {
+                  return `<td><span class="m-cell m-not" title="Not Filed">✕</span></td>`;
+                }
+                return `<td><span class="m-cell m-unavl" title="Not Available">—</span></td>`;
+              })
+              .join('');
+            return `<tr><td class="sticky-col"><div style="font-weight:700; font-size:11px">${GSTUI.esc(yr.year)}</div></td>${cells}</tr>`;
+          }
+
+          // GSTR-7 monthly matrix
+          const cells = months
+            .map((mo) => {
+              const rec = retLookup[`${yr.fy}_${mo.key}`];
+              if (rec && String(rec.status || '').toLowerCase() === 'filed') {
+                return `<td><span class="m-cell m-filed" title="Filed">✓</span></td>`;
+              }
+              if (tp.gstType !== 'TDS' && !rec) {
+                return `<td><span class="m-cell m-na-txt" title="N/A">N/A</span></td>`;
+              }
+              if (syncedFysMap[String(yr.fy)]) {
+                return `<td><span class="m-cell m-not" title="Not Filed">✕</span></td>`;
+              }
+              return `<td><span class="m-cell m-unavl" title="Not Available">—</span></td>`;
+            })
+            .join('');
+          return `<tr><td class="sticky-col"><div style="font-weight:700; font-size:11px">${GSTUI.esc(yr.year)}</div></td>${cells}</tr>`;
+        })
+        .join('');
+
+      const headCols = returnType === 'CMP08'
+        ? ['Q1', 'Q2', 'Q3', 'Q4'].map((q) => `<th>${q}</th>`).join('')
+        : months.map((m) => `<th>${GSTUI.esc(m.short)}</th>`).join('');
+
+      return `
+        <div class="sticky-table-box tall" style="overflow-x:auto">
+          <table class="matrix-table tabular">
+            <thead><tr><th class="sticky-col">FY</th>${headCols}</tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; font-size:10.5px; color:var(--text-muted); margin-top:7px">
+          <span><strong style="color:var(--emerald)">✓</strong> Filed</span>
+          <span><strong style="color:var(--rose)">✕</strong> Not</span>
+          <span><strong style="color:var(--violet)">N/A</strong> Not Applicable</span>
+          <span><strong>—</strong> Not Available</span>
+        </div>
+      `;
+    };
+
+    GSTUI.openSheet(
+      `${label} Matrix · ${tp.alias || tp.tradeName}`,
+      `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px">
+          <span style="font-size:11.5px; color:var(--text-secondary)">Saved locally · 1-call-per-FY sync</span>
+          <button type="button" class="btn btn-sm btn-primary" id="btn-simple-matrix-sync">${GSTUI.ICONS.refresh} Sync All FYs</button>
+        </div>
+        <div id="simple-matrix-wrap">${buildTableHtml()}</div>
+      `
+    );
+
+    const syncBtn = document.getElementById('btn-simple-matrix-sync');
+    if (syncBtn) {
+      syncBtn.onclick = async () => {
+        GSTUI.closeSheet();
+        const dummyGv = { gstin: tp.gstin, fy: String(selectedFy || AppState.fy), dropdown, running: false, cancelRequested: false, progressText: '' };
+        await runMatrixReturnStatusSync('gstr1', tp, dummyGv, false);
+        openSimpleReturnMatrixSheet(tp, returnType, selectedFy);
+      };
+    }
+  }
+
   function closeGstrWorkspace(kind) {
     const gv = kind === 'gstr1' ? AppState.gstr1View : AppState.gstr3bView;
     if (gv && gv.running) {
@@ -3771,14 +3894,14 @@
             <div class="gstr-msg-line">${GSTUI.esc(gen.savedAt && isReady ? `Saved ${GSTEngine.formatShortDate(gen.savedAt.slice(0, 10))} · ${stInfo.shortMsg}` : stInfo.shortMsg)}</div>
           </td>
           <td style="text-align:right">
-            <div style="display:inline-flex; align-items:center; gap:4px; flex-wrap:wrap; justify-content:flex-end">
+            <div class="gstr-act-row">
               ${
                 isReady
-                  ? `<button type="button" class="copy-pill" data-g1-save="${GSTUI.esc(r.rtnPrd)}" data-share="0" style="padding:3px 7px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">Save</button>
-                     <button type="button" class="copy-pill" data-g1-save="${GSTUI.esc(r.rtnPrd)}" data-share="1" style="padding:3px 6px; font-size:10px" title="Share ZIP">${GSTUI.ICONS.upload}</button>`
+                  ? `<button type="button" class="gstr-act-btn icon-only primary" data-g1-save="${GSTUI.esc(r.rtnPrd)}" data-share="0" title="Save ZIP">${GSTUI.ICONS.download}</button>
+                     <button type="button" class="gstr-act-btn icon-only" data-g1-save="${GSTUI.esc(r.rtnPrd)}" data-share="1" title="Share ZIP">${GSTUI.ICONS.upload}</button>`
                   : ''
               }
-              <button type="button" class="copy-pill" data-g1-gen="${GSTUI.esc(r.rtnPrd)}" ${gv.running ? 'disabled' : ''} style="padding:3px 7px; font-size:10px; color:var(--emerald); border-color:var(--emerald-border)" title="Force generate fresh JSON (flag=1)">Generate</button>
+              <button type="button" class="gstr-act-btn emerald" data-g1-gen="${GSTUI.esc(r.rtnPrd)}" ${gv.running ? 'disabled' : ''} title="Force generate fresh JSON (flag=1)">Gen</button>
             </div>
           </td>
         </tr>
@@ -3802,33 +3925,35 @@
     if (!main) return;
     main.innerHTML = `
       <div class="client-detail-view">
-        <div class="seg-tabs-3" style="margin-bottom:10px">
-          <button type="button" class="seg-tab ${gv.activeTab === 'matrix' ? 'active' : ''}" data-g1-tab="matrix">Matrix</button>
-          <button type="button" class="seg-tab ${gv.activeTab === 'json' ? 'active' : ''}" data-g1-tab="json">GSTR-1 JSON</button>
-          <button type="button" class="seg-tab ${gv.activeTab === 'pull' ? 'active' : ''}" data-g1-tab="pull">Pull (Soon)</button>
-        </div>
-
-        <div class="section-bar" style="margin-top:0">
-          <button type="button" class="picker-btn compact" id="g1-fy-btn" ${gv.running ? 'disabled' : ''}>
-            <span>FY ${GSTUI.esc(fyLabel)}</span>
-            ${GSTUI.ICONS.chevDown}
-          </button>
-          <div style="display:flex; align-items:center; gap:6px">
-            <button type="button" class="btn btn-sm" id="g1-force-refresh-btn" ${gv.running ? 'disabled' : ''} title="Re-sync even cached completed FY(s)">Force</button>
-            <button type="button" class="btn btn-sm btn-primary" id="g1-refresh-btn" ${gv.running ? 'disabled' : ''}>
-              ${GSTUI.ICONS.refresh} Refresh
-            </button>
+        <div class="gstr-sticky-head">
+          <div class="seg-tabs-3" style="margin-bottom:8px">
+            <button type="button" class="seg-tab ${gv.activeTab === 'matrix' ? 'active' : ''}" data-g1-tab="matrix">Matrix</button>
+            <button type="button" class="seg-tab ${gv.activeTab === 'json' ? 'active' : ''}" data-g1-tab="json">Files</button>
+            <button type="button" class="seg-tab ${gv.activeTab === 'pull' ? 'active' : ''}" data-g1-tab="pull">Pull (Soon)</button>
           </div>
-        </div>
 
-        ${
-          gv.running
-            ? `<div class="gstr-run-bar">
-                <span id="g1-progress-text" style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(gv.progressText || 'Working...')}</span>
-                <button type="button" class="btn btn-danger" id="g1-stop-btn">Stop</button>
-              </div>`
-            : ''
-        }
+          <div class="section-bar" style="margin:0">
+            <button type="button" class="picker-btn compact" id="g1-fy-btn" ${gv.running ? 'disabled' : ''}>
+              <span>FY ${GSTUI.esc(fyLabel)}</span>
+              ${GSTUI.ICONS.chevDown}
+            </button>
+            <div style="display:flex; align-items:center; gap:6px">
+              <button type="button" class="btn btn-sm" id="g1-force-refresh-btn" ${gv.running ? 'disabled' : ''} title="Re-sync even cached completed FY(s)">Force</button>
+              <button type="button" class="btn btn-sm btn-primary" id="g1-refresh-btn" ${gv.running ? 'disabled' : ''}>
+                ${GSTUI.ICONS.refresh} Refresh
+              </button>
+            </div>
+          </div>
+
+          ${
+            gv.running
+              ? `<div class="gstr-run-bar" style="margin-top:7px; margin-bottom:0">
+                  <span id="g1-progress-text" style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(gv.progressText || 'Working...')}</span>
+                  <button type="button" class="btn btn-danger" id="g1-stop-btn">Stop</button>
+                </div>`
+              : ''
+          }
+        </div>
 
         <div id="g1-pane-matrix" class="${gv.activeTab === 'matrix' ? '' : 'hidden'}">
           ${buildGstrMatrixHtml('GSTR1', tp, gv.dropdown, allReturns, {}, syncedFysMap)}
@@ -3836,7 +3961,8 @@
 
         <div id="g1-pane-json" class="${gv.activeTab === 'json' ? '' : 'hidden'}">
           <div class="sticky-table-box tall">
-            <table class="hist-table tabular">
+            <table class="hist-table gstr-fit-table tabular">
+              <colgroup><col class="col-prd" /><col class="col-st" /><col class="col-act" /></colgroup>
               <thead>
                 <tr><th>Period</th><th>Status</th><th style="text-align:right">Actions</th></tr>
               </thead>
@@ -3846,7 +3972,7 @@
           ${
             filedRows.length > 0
               ? `<div class="gstr-bottom-bar">
-                  <button type="button" class="btn btn-primary" id="g1-gen-all" ${gv.running ? 'disabled' : ''}>Generate All (${filedRows.length})</button>
+                  <button type="button" class="btn btn-primary" id="g1-gen-all" ${gv.running ? 'disabled' : ''}>Gen All (${filedRows.length})</button>
                   <button type="button" class="btn" id="g1-save-all" ${gv.running || readyRows.length === 0 ? 'disabled' : ''}>Save All (${readyRows.length})</button>
                   <button type="button" class="btn" id="g1-share-all" ${gv.running || readyRows.length === 0 ? 'disabled' : ''}>Share All</button>
                 </div>`
@@ -3988,6 +4114,7 @@
           share,
           saveToDownloads: !share,
           title: `${tp.alias || tp.tradeName} · GSTR-1 ${suffix}`,
+          subFolder: buildClientExportSubFolder(tp, fyLabel),
         });
         const nowIso = new Date().toISOString();
         for (const r of targetRows) {
@@ -4281,6 +4408,11 @@
       autoPop: dataObj.autoPop || null,
     };
     const fileName = `GSTR3B_${tp.gstin}_${dataObj.rtnPrd}.json`;
+    const prdStr = String(dataObj.rtnPrd || '');
+    const mm = parseInt(prdStr.slice(0, 2), 10) || 4;
+    const yy = parseInt(prdStr.slice(2, 6), 10) || Number(GSTConfig.getCurrentFY());
+    const fyStart = mm >= 4 ? yy : yy - 1;
+    const fyLbl = `${fyStart}-${String(fyStart + 1).slice(-2)}`;
     const b64 = utf8JsonToBase64(payload);
     const plugins = GSTHttp.getPlugins();
     if (GSTHttp.isNativeCapacitor() && plugins.GSTPremium && typeof plugins.GSTPremium.saveAndShareFile === 'function') {
@@ -4291,6 +4423,7 @@
         share: Boolean(share),
         saveToDownloads: !share,
         title: `${tp.alias || tp.tradeName} · GSTR-3B ${dataObj.rtnPrd}`,
+        subFolder: buildClientExportSubFolder(tp, fyLbl),
       });
       GSTUI.toast(`${share ? 'Sharing' : 'Saved'} ${fileName}.`, 'success');
     } else {
@@ -4314,6 +4447,7 @@
         share: Boolean(share),
         saveToDownloads: !share,
         title: `${tp.alias || tp.tradeName} · GSTR-3B FY ${fyLabel} JSON`,
+        subFolder: buildClientExportSubFolder(tp, fyLabel),
       });
       GSTUI.toast(`${share ? 'Sharing' : 'Saved'} ${zipFileName} (${entries.length} JSON).`, 'success');
     } else {
@@ -4410,7 +4544,6 @@
       if (r.isComp) {
         return `
           <tr data-g3b-row="${GSTUI.esc(r.rtnPrd)}">
-            <td></td>
             <td><strong>${GSTUI.esc(r.label)}</strong><div class="mono" style="font-size:9.5px; color:var(--text-muted)">${GSTUI.esc(r.rtnPrd)}</div></td>
             <td><span class="gstr-status-chip cmp">CMP · N/A</span></td>
             <td style="text-align:right">—</td>
@@ -4420,7 +4553,6 @@
       if (r.expired || r.filingStatus === 'NF') {
         return `
           <tr data-g3b-row="${GSTUI.esc(r.rtnPrd)}">
-            <td></td>
             <td><strong>${GSTUI.esc(r.label)}</strong><div class="mono" style="font-size:9.5px; color:var(--text-muted)">${GSTUI.esc(r.rtnPrd)}</div></td>
             <td><span class="gstr-status-chip muted">${r.expired ? 'Expired' : 'Not Filed'}</span></td>
             <td style="text-align:right">—</td>
@@ -4429,7 +4561,6 @@
       }
       const pulledRow = pulledFyMap[r.rtnPrd] || null;
       const isEligible = r.filingStatus === 'FIL' || Boolean(pulledRow);
-      const checked = isEligible && gv.selectedPrds.has(r.rtnPrd);
       const chipCls = r.busy ? 'warn' : r.errMsg ? 'err' : pulledRow ? 'ok' : r.filingStatus === 'FIL' ? 'ok' : 'muted';
       const chipText = r.busy
         ? 'Pulling...'
@@ -4443,7 +4574,6 @@
 
       return `
         <tr data-g3b-row="${GSTUI.esc(r.rtnPrd)}">
-          <td style="width:26px">${isEligible ? `<input type="checkbox" data-g3b-chk="${GSTUI.esc(r.rtnPrd)}" ${checked ? 'checked' : ''} ${gv.running ? 'disabled' : ''} style="width:15px; height:15px; accent-color:var(--primary)" />` : ''}</td>
           <td><strong>${GSTUI.esc(r.label)}</strong><div class="mono" style="font-size:9.5px; color:var(--text-muted)">${GSTUI.esc(r.rtnPrd)}</div></td>
           <td>
             <button type="button" class="gstr-status-chip ${chipCls}" data-g3b-msg="${GSTUI.esc(r.rtnPrd)}">${GSTUI.esc(chipText)}</button>
@@ -4452,14 +4582,14 @@
           <td style="text-align:right">
             ${
               isEligible
-                ? `<div style="display:inline-flex; align-items:center; gap:4px; flex-wrap:wrap; justify-content:flex-end">
+                ? `<div class="gstr-act-row">
                     ${
                       pulledRow
-                        ? `<button type="button" class="copy-pill" data-g3b-view="${GSTUI.esc(r.rtnPrd)}" style="padding:3px 6px; font-size:10px">View</button>
-                           <button type="button" class="copy-pill" data-g3b-json="${GSTUI.esc(r.rtnPrd)}" style="padding:3px 6px; font-size:10px" title="Save JSON">JSON</button>`
+                        ? `<button type="button" class="gstr-act-btn icon-only" data-g3b-view="${GSTUI.esc(r.rtnPrd)}" title="View summary">${GSTUI.ICONS.eye}</button>
+                           <button type="button" class="gstr-act-btn icon-only primary" data-g3b-json="${GSTUI.esc(r.rtnPrd)}" title="Save JSON">${GSTUI.ICONS.download}</button>`
                         : ''
                     }
-                    <button type="button" class="copy-pill" data-g3b-pull="${GSTUI.esc(r.rtnPrd)}" ${gv.running ? 'disabled' : ''} style="padding:3px 7px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">${pulledRow ? 'Re-pull' : 'Pull'}</button>
+                    <button type="button" class="gstr-act-btn emerald" data-g3b-pull="${GSTUI.esc(r.rtnPrd)}" ${gv.running ? 'disabled' : ''}>${pulledRow ? 'Re' : 'Pull'}</button>
                   </div>`
                 : `<span style="font-size:10px; color:var(--text-muted)">—</span>`
             }
@@ -4470,10 +4600,10 @@
 
     const buildPullRowsHtml = () => {
       if (fyObj && fyObj.allComp) {
-        return `<tr><td colspan="4" style="text-align:center; padding:20px 12px; color:var(--violet); font-weight:600; font-size:12px">Not Applicable — Composition taxpayer (CMP) for FY ${GSTUI.esc(fyLabel)}.</td></tr>`;
+        return `<tr><td colspan="3" style="text-align:center; padding:20px 12px; color:var(--violet); font-weight:600; font-size:12px">Not Applicable — Composition taxpayer (CMP) for FY ${GSTUI.esc(fyLabel)}.</td></tr>`;
       }
       if (!statusRows || statusRows.length === 0) {
-        return `<tr><td colspan="4" style="text-align:center; padding:22px 12px; color:var(--text-muted); font-size:12px">Select Financial Year and tap <strong>Refresh</strong> above to load GSTR-3B periods.</td></tr>`;
+        return `<tr><td colspan="3" style="text-align:center; padding:22px 12px; color:var(--text-muted); font-size:12px">Select Financial Year and tap <strong>Refresh</strong> above to load GSTR-3B periods.</td></tr>`;
       }
       return statusRows.map(buildRowHtml).join('');
     };
@@ -4488,51 +4618,45 @@
     if (!main) return;
     main.innerHTML = `
       <div class="client-detail-view">
-        <div class="seg-tabs-3" style="grid-template-columns:repeat(2,1fr); margin-bottom:10px">
-          <button type="button" class="seg-tab ${gv.activeTab === 'matrix' ? 'active' : ''}" data-g3b-tab="matrix">Matrix</button>
-          <button type="button" class="seg-tab ${gv.activeTab === 'pull' ? 'active' : ''}" data-g3b-tab="pull">Pull</button>
-        </div>
-
-        <div class="section-bar" style="margin-top:0">
-          <button type="button" class="picker-btn compact" id="g3b-fy-btn" ${gv.running ? 'disabled' : ''}>
-            <span>FY ${GSTUI.esc(fyLabel)}</span>
-            ${GSTUI.ICONS.chevDown}
-          </button>
-          <div style="display:flex; align-items:center; gap:6px">
-            <button type="button" class="btn btn-sm" id="g3b-force-refresh-btn" ${gv.running ? 'disabled' : ''} title="Re-sync even cached completed FY(s)">Force</button>
-            <button type="button" class="btn btn-sm btn-primary" id="g3b-refresh-btn" ${gv.running ? 'disabled' : ''}>
-              ${GSTUI.ICONS.refresh} Refresh
-            </button>
+        <div class="gstr-sticky-head">
+          <div class="seg-tabs-3" style="grid-template-columns:repeat(2,1fr); margin-bottom:8px">
+            <button type="button" class="seg-tab ${gv.activeTab === 'matrix' ? 'active' : ''}" data-g3b-tab="matrix">Matrix</button>
+            <button type="button" class="seg-tab ${gv.activeTab === 'pull' ? 'active' : ''}" data-g3b-tab="pull">Pull</button>
           </div>
-        </div>
 
-        ${
-          gv.running
-            ? `<div class="gstr-run-bar">
-                <span id="g3b-progress-text" style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(gv.progressText || 'Working...')}</span>
-                <button type="button" class="btn btn-danger" id="g3b-stop-btn">Stop</button>
-              </div>`
-            : ''
-        }
+          <div class="section-bar" style="margin:0">
+            <button type="button" class="picker-btn compact" id="g3b-fy-btn" ${gv.running ? 'disabled' : ''}>
+              <span>FY ${GSTUI.esc(fyLabel)}</span>
+              ${GSTUI.ICONS.chevDown}
+            </button>
+            <div style="display:flex; align-items:center; gap:6px">
+              <button type="button" class="btn btn-sm" id="g3b-force-refresh-btn" ${gv.running ? 'disabled' : ''} title="Re-sync even cached completed FY(s)">Force</button>
+              <button type="button" class="btn btn-sm btn-primary" id="g3b-refresh-btn" ${gv.running ? 'disabled' : ''}>
+                ${GSTUI.ICONS.refresh} Refresh
+              </button>
+            </div>
+          </div>
+
+          ${
+            gv.running
+              ? `<div class="gstr-run-bar" style="margin-top:7px; margin-bottom:0">
+                  <span id="g3b-progress-text" style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${GSTUI.esc(gv.progressText || 'Working...')}</span>
+                  <button type="button" class="btn btn-danger" id="g3b-stop-btn">Stop</button>
+                </div>`
+              : ''
+          }
+        </div>
 
         <div id="g3b-pane-matrix" class="${gv.activeTab === 'matrix' ? '' : 'hidden'}">
           ${buildGstrMatrixHtml('GSTR3B', tp, gv.dropdown, allReturns, allPulled3b, syncedFysMap)}
         </div>
 
         <div id="g3b-pane-pull" class="${gv.activeTab === 'pull' ? '' : 'hidden'}">
-          <label class="option-row" style="cursor:pointer; margin-bottom:6px; padding:8px 11px">
-            <span style="font-size:11.5px; font-weight:600">Include R1/2B Auto-Pop <span style="color:var(--text-muted); font-weight:500">(getr1r3bliab)</span></span>
-            <input type="checkbox" id="g3b-inc-autopop" ${gv.includeAutoPop ? 'checked' : ''} style="width:16px; height:16px; accent-color:var(--primary)" />
-          </label>
-          <label class="option-row" style="cursor:pointer; margin-bottom:8px; padding:8px 11px">
-            <span style="font-size:11.5px; font-weight:600">Force Pull <span style="color:var(--text-muted); font-weight:500">(overwrite already-pulled periods)</span></span>
-            <input type="checkbox" id="g3b-force-pull" ${gv.forcePull ? 'checked' : ''} style="width:16px; height:16px; accent-color:var(--primary)" />
-          </label>
-
           <div class="sticky-table-box tall">
-            <table class="hist-table tabular">
+            <table class="hist-table gstr-fit-table tabular">
+              <colgroup><col class="col-prd" /><col class="col-st" /><col class="col-act" /></colgroup>
               <thead>
-                <tr><th></th><th>Period</th><th>Status</th><th style="text-align:right">Actions</th></tr>
+                <tr><th>Period</th><th>Status</th><th style="text-align:right">Actions</th></tr>
               </thead>
               <tbody id="g3b-pull-tbody">${buildPullRowsHtml()}</tbody>
             </table>
@@ -4541,8 +4665,7 @@
           ${
             pullableRows.length > 0 || pulledList.length > 0
               ? `<div class="gstr-bottom-bar">
-                  <button type="button" class="btn" id="g3b-sel-all" ${gv.running || pullableRows.length === 0 ? 'disabled' : ''}>${selectedCount === pullableRows.length && pullableRows.length > 0 ? 'Clear' : 'Select All'}</button>
-                  <button type="button" class="btn btn-primary" id="g3b-pull-sel" ${gv.running || selectedCount === 0 ? 'disabled' : ''}>Pull (${selectedCount})</button>
+                  <button type="button" class="btn btn-primary" id="g3b-pull-all" ${gv.running || pullableRows.length === 0 ? 'disabled' : ''}>Pull All (${pullableRows.length})</button>
                   <button type="button" class="btn" id="g3b-zip-json" ${gv.running || pulledList.length === 0 ? 'disabled' : ''}>JSON ZIP (${pulledList.length})</button>
                 </div>`
               : ''
@@ -4659,7 +4782,7 @@
 
           try {
             const bundle = await GSTPremiumApi.fetchGstr3bDataBundle(tp, r.rtnPrd, AppState.settings, {
-              includeAutoPop: gv.includeAutoPop,
+              includeAutoPop: true,
             });
             await GSTDB.saveReturnData(tp.gstin, selectedFy, 'GSTR3B_DATA', r.rtnPrd, bundle);
             if (bundle && bundle.formDetails) {
@@ -4849,21 +4972,9 @@
     const g3bForceBtn = document.getElementById('g3b-force-refresh-btn');
     if (g3bForceBtn) g3bForceBtn.onclick = () => runG3bRefresh(true);
 
-    const selAllBtn = document.getElementById('g3b-sel-all');
-    if (selAllBtn) {
-      selAllBtn.onclick = () => {
-        if (selectedCount === pullableRows.length) gv.selectedPrds.clear();
-        else pullableRows.forEach((r) => gv.selectedPrds.add(r.rtnPrd));
-        renderGstr3bWorkspace();
-      };
-    }
-
-    const pullSelBtn = document.getElementById('g3b-pull-sel');
-    if (pullSelBtn) {
-      pullSelBtn.onclick = () => {
-        const chosen = pullableRows.filter((r) => gv.selectedPrds.has(r.rtnPrd));
-        pullBatch(chosen);
-      };
+    const pullAllBtn = document.getElementById('g3b-pull-all');
+    if (pullAllBtn) {
+      pullAllBtn.onclick = () => pullBatch(pullableRows);
     }
 
     const zipJsonBtn = document.getElementById('g3b-zip-json');
@@ -5499,6 +5610,22 @@
             <span style="color:var(--primary); display:inline-flex; align-items:center; flex-shrink:0">${GSTUI.ICONS.chevRight}</span>
           </button>
 
+          <button type="button" class="stmt-link-card" id="cd-open-cmp08-ws">
+            <div>
+              <div class="stmt-link-title">CMP-08 Composition Matrix</div>
+              <div class="stmt-link-sub">Quarterly FY × Period matrix with scheme-switch applicability</div>
+            </div>
+            <span style="color:var(--primary); display:inline-flex; align-items:center; flex-shrink:0">${GSTUI.ICONS.chevRight}</span>
+          </button>
+
+          <button type="button" class="stmt-link-card" id="cd-open-gstr7-ws">
+            <div>
+              <div class="stmt-link-title">GSTR-7 TDS Deductor Matrix</div>
+              <div class="stmt-link-sub">FY × Period matrix for TDS returns (1-call-per-FY sync)</div>
+            </div>
+            <span style="color:var(--primary); display:inline-flex; align-items:center; flex-shrink:0">${GSTUI.ICONS.chevRight}</span>
+          </button>
+
           <div class="stmt-link-card" style="cursor:default; opacity:0.82">
             <div>
               <div class="stmt-link-title">GSTR-2B Auto-Drafted ITC</div>
@@ -5763,6 +5890,22 @@
       openGstr3bBtn.onclick = () => {
         const curFy = (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy;
         openGstr3bWorkspace(tp, curFy);
+      };
+    }
+
+    const openCmp08Btn = document.getElementById('cd-open-cmp08-ws');
+    if (openCmp08Btn) {
+      openCmp08Btn.onclick = () => {
+        const curFy = (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy;
+        openSimpleReturnMatrixSheet(tp, 'CMP08', curFy);
+      };
+    }
+
+    const openGstr7Btn = document.getElementById('cd-open-gstr7-ws');
+    if (openGstr7Btn) {
+      openGstr7Btn.onclick = () => {
+        const curFy = (AppState.clientDetail && AppState.clientDetail.fy) || selectedFy;
+        openSimpleReturnMatrixSheet(tp, 'GSTR7', curFy);
       };
     }
 
@@ -6551,6 +6694,7 @@
         AppState.settings.phoneBackupFolderName = picked.folderName || 'Selected Folder';
       }
 
+      await pruneStaleKeystoreCredentials();
       const dump = await GSTDB.exportAllData();
       const compressedPayload = await GSTDB.encodeCompressedBackup(dump);
       const res = await GSTVault.writePhoneBackup(compressedPayload, 'gstpulse-auto-backup.GSTPulse');
@@ -6566,8 +6710,14 @@
 
       if (AppState.tab === 'settings') render();
       if (!silent) {
-        const pwdNote = dump.vaultEncryptedCount ? ` (${dump.vaultEncryptedCount} encrypted passwords included)` : '';
-        GSTUI.toast(`Backup saved to ${folderName}${pwdNote}.`, 'success');
+        const hasUsers = Array.isArray(dump.data && dump.data.taxpayers) && dump.data.taxpayers.some((t) => Boolean(t.portalUsername));
+        const pwdCount = Number(dump.vaultEncryptedCount || 0);
+        if (hasUsers && pwdCount === 0) {
+          GSTUI.toast(`Backup saved to ${folderName} (0 passwords — set Vault Passphrase to encrypt logins).`, 'warning', 4200);
+        } else {
+          const pwdNote = pwdCount ? ` (${pwdCount} encrypted passwords included)` : '';
+          GSTUI.toast(`Backup saved to ${folderName}${pwdNote}.`, 'success');
+        }
       }
       return true;
     } catch (err) {
@@ -7229,8 +7379,14 @@
       const compressedPayload = await GSTDB.encodeCompressedBackup(dump);
       const stamp = new Date().toISOString().slice(0, 10);
       await GSTHttp.exportFile(`GSTPulse-Backup-${stamp}.GSTPulse`, compressedPayload, 'application/octet-stream');
-      const pwdNote = dump.vaultEncryptedCount ? ` (${dump.vaultEncryptedCount} encrypted passwords included)` : '';
-      GSTUI.toast(`Compressed .GSTPulse backup exported${pwdNote}.`, 'success');
+      const hasUsers = Array.isArray(dump.data && dump.data.taxpayers) && dump.data.taxpayers.some((t) => Boolean(t.portalUsername));
+      const pwdCount = Number(dump.vaultEncryptedCount || 0);
+      if (hasUsers && pwdCount === 0) {
+        GSTUI.toast('Backup exported WITHOUT passwords — set Backup Vault Passphrase first.', 'warning', 4200);
+      } else {
+        const pwdNote = pwdCount ? ` (${pwdCount} encrypted passwords included)` : '';
+        GSTUI.toast(`Compressed .GSTPulse backup exported${pwdNote}.`, 'success');
+      }
     } else if (action === 'trigger-import') {
       document.getElementById('import-json-input').click();
     } else if (action === 'clear-payload-cache') {

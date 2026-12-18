@@ -135,11 +135,11 @@ jobs:
           name: GSTPulse v${{ steps.meta.outputs.version }}
           make_latest: true
           body: |
-            - Disabled R8 minification/shrinking (minifyEnabled false, shrinkResources false) to test reducing Play Protect false positives while preserving REQUEST_INSTALL_PACKAGES and ANDROID_KEYSTORE_BASE64
-            - Set Matrix as default tab in both More -> GSTR-1 and More -> GSTR-3B workspaces
-            - Fixed stale Matrix/ARN return status bug: Matrix Refresh uses 1 returnstatus call per FY, merges into db.returns, updates Tracker/Matrix/Client View immediately, and skips already-refreshed past FYs (Option B) with a Force button to re-check all FYs
-            - Added local caching for completed FYs (/dropdown, MATRIX_SYNC_META) and Force Pull (Overwrite) toggle for GSTR-3B batch pulls
-            - Replaced 12x per-FY rolestatus calls with 1 returnstatus call during GSTR-1 JSON and GSTR-3B Pull Refresh; synced formdetails ARN/filing date into db.returns on GSTR-3B Pull
-            - Fixed GSTR-3B "Not Available" rows showing checkboxes and Pull buttons (now shown only for confirmed Filed or already-pulled rows)
+            - Fixed GSTR-1 & GSTR-3B table overflow/wrap with fixed-width columns, single-line ellipsis status text, nowrap compact action buttons & single-line bottom bars
+            - Standardized More workspace tabs (Matrix | Files | Pull) with sticky header, FY/Force/Refresh controls & live progress/Stop banner
+            - Removed row checkboxes and Select All from GSTR-3B Pull (using per-row Pull/Re-pull and bottom Pull All / JSON ZIP) and enabled R1/2B Auto-Pop (getr1r3bliab) by default
+            - Added CMP-08 and GSTR-7 Matrix workspaces in More sharing the 1-call-per-FY returnstatus sync (Option B skip + Force)
+            - Organized saved ZIP/JSON exports into Download/GSTPulse/<GSTIN>_<Name>/<YYYY-YY>/ folders
+            - Hardened Backup Now / Auto Backup to prune stale Keystore credentials and warn clearly if passwords are not encrypted/included
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

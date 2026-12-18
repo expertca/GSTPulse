@@ -371,13 +371,32 @@ public class GSTPremiumPlugin extends Plugin {
         return raw.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
     }
 
+    private String sanitizeSubFolder(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "";
+        String[] parts = raw.replace('\\', '/').split("/");
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) {
+            String clean = p.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
+            if (clean.isEmpty() || ".".equals(clean) || "..".equals(clean)) continue;
+            if (sb.length() > 0) sb.append("/");
+            sb.append(clean);
+        }
+        return sb.toString();
+    }
+
     private void saveToPublicDownloads(Context context, byte[] bytes, String fileName, String mimeType) {
+        saveToPublicDownloads(context, bytes, fileName, mimeType, "");
+    }
+
+    private void saveToPublicDownloads(Context context, byte[] bytes, String fileName, String mimeType, String subFolder) {
         try {
+            String cleanSub = sanitizeSubFolder(subFolder);
+            String relPath = cleanSub.isEmpty() ? "GSTPulse" : ("GSTPulse/" + cleanSub);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
                 values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
-                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/GSTPulse");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + relPath);
                 ContentResolver resolver = context.getContentResolver();
                 Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                 if (uri != null) {
@@ -391,7 +410,7 @@ public class GSTPremiumPlugin extends Plugin {
             } else {
                 File dir = new File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "GSTPulse"
+                    relPath
                 );
                 if (!dir.exists()) dir.mkdirs();
                 File f = new File(dir, fileName);
@@ -420,6 +439,10 @@ public class GSTPremiumPlugin extends Plugin {
     }
 
     private void dispatchBinaryBytes(PluginCall call, byte[] bytes, String fileName, String mimeType, boolean share, boolean saveToDownloads, String title) {
+        dispatchBinaryBytes(call, bytes, fileName, mimeType, share, saveToDownloads, title, "");
+    }
+
+    private void dispatchBinaryBytes(PluginCall call, byte[] bytes, String fileName, String mimeType, boolean share, boolean saveToDownloads, String title, String subFolder) {
         Context context = getContext();
         if (context == null) {
             call.reject("Context unavailable");
@@ -428,7 +451,7 @@ public class GSTPremiumPlugin extends Plugin {
         try {
             String safeName = sanitizeFileName(fileName);
             if (saveToDownloads) {
-                saveToPublicDownloads(context, bytes, safeName, mimeType);
+                saveToPublicDownloads(context, bytes, safeName, mimeType, subFolder);
             }
 
             File exportDir = new File(context.getCacheDir(), "exports");
@@ -982,6 +1005,7 @@ public class GSTPremiumPlugin extends Plugin {
         Boolean dlObj = call.getBoolean("saveToDownloads", false);
         boolean saveToDownloads = dlObj != null && dlObj;
         String title = call.getString("title", fileName);
+        String subFolder = call.getString("subFolder", "");
 
         if (base64 == null || base64.isEmpty()) {
             call.reject("Missing base64 file payload");
@@ -989,7 +1013,7 @@ public class GSTPremiumPlugin extends Plugin {
         }
         try {
             byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
-            dispatchBinaryBytes(call, bytes, fileName, mimeType, share, saveToDownloads, title);
+            dispatchBinaryBytes(call, bytes, fileName, mimeType, share, saveToDownloads, title, subFolder);
         } catch (Exception e) {
             call.reject("Invalid base64 payload: " + e.getMessage());
         }
@@ -1004,6 +1028,7 @@ public class GSTPremiumPlugin extends Plugin {
         Boolean dlObj = call.getBoolean("saveToDownloads", !share);
         boolean saveToDownloads = dlObj != null && dlObj;
         String title = call.getString("title", zipFileName);
+        final String subFolder = call.getString("subFolder", "");
 
         if (entries == null || entries.length() == 0) {
             call.reject("No files provided for ZIP archive");
@@ -1024,19 +1049,21 @@ public class GSTPremiumPlugin extends Plugin {
                     zos.closeEntry();
                 }
             }
-            dispatchBinaryBytes(call, baos.toByteArray(), zipFileName, "application/zip", share, saveToDownloads, title);
+            dispatchBinaryBytes(call, baos.toByteArray(), zipFileName, "application/zip", share, saveToDownloads, title, subFolder);
         } catch (Exception e) {
             call.reject("ZIP creation failed: " + e.getMessage());
         }
     }
 
-    private void saveFileToPublicDownloads(Context context, File sourceFile, String fileName, String mimeType) {
+    private void saveFileToPublicDownloads(Context context, File sourceFile, String fileName, String mimeType, String subFolder) {
         try {
+            String cleanSub = sanitizeSubFolder(subFolder);
+            String relPath = cleanSub.isEmpty() ? "GSTPulse" : ("GSTPulse/" + cleanSub);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
                 values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
-                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/GSTPulse");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + relPath);
                 ContentResolver resolver = context.getContentResolver();
                 Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                 if (uri != null) {
@@ -1055,7 +1082,7 @@ public class GSTPremiumPlugin extends Plugin {
             } else {
                 File dir = new File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "GSTPulse"
+                    relPath
                 );
                 if (!dir.exists()) {
                     //noinspection ResultOfMethodCallIgnored
@@ -1186,6 +1213,7 @@ public class GSTPremiumPlugin extends Plugin {
         Boolean dlObj = call.getBoolean("saveToDownloads", !share);
         final boolean saveToDownloads = dlObj != null && dlObj;
         final String title = call.getString("title", finalZipName);
+        final String subFolder = call.getString("subFolder", "");
 
         if (items == null || items.length() == 0) {
             call.reject("No GSTR-1 files selected for download.");
@@ -1448,7 +1476,7 @@ public class GSTPremiumPlugin extends Plugin {
 
             try {
                 if (saveToDownloads) {
-                    saveFileToPublicDownloads(context, outFile, finalZipName, "application/zip");
+                    saveFileToPublicDownloads(context, outFile, finalZipName, "application/zip", subFolder);
                 }
                 boolean shared = false;
                 if (share) {

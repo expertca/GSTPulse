@@ -3388,3 +3388,111 @@ button:disabled {
   font-size: 11px;
   flex-shrink: 0;
 }
+
+/* ==========================================================================
+   v2.0.17: Sticky Workspace Controls, Fit-Content No-Wrap Tables & Compact Bars
+   ========================================================================== */
+.gstr-sticky-head {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--bg);
+  padding-top: 2px;
+  padding-bottom: 8px;
+  margin-bottom: 2px;
+}
+
+.gstr-fit-table {
+  table-layout: fixed;
+  width: 100%;
+  border-collapse: collapse;
+}
+.gstr-fit-table th,
+.gstr-fit-table td {
+  padding: 7px 6px;
+  vertical-align: middle;
+  overflow: hidden;
+}
+.gstr-fit-table col.col-prd { width: 25%; }
+.gstr-fit-table col.col-st { width: 41%; }
+.gstr-fit-table col.col-act { width: 34%; }
+
+.gstr-fit-table .gstr-msg-line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+  font-size: 9.5px;
+}
+
+.gstr-act-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.gstr-act-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 25px;
+  padding: 0 6px;
+  border-radius: 7px;
+  font-size: 10px;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.gstr-act-btn svg {
+  width: 12px;
+  height: 12px;
+}
+.gstr-act-btn.icon-only {
+  width: 25px;
+  padding: 0;
+}
+.gstr-act-btn.primary {
+  color: var(--primary);
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
+}
+.gstr-act-btn.emerald {
+  color: var(--emerald);
+  border-color: var(--emerald-border);
+  background: var(--emerald-bg);
+}
+.gstr-act-btn:disabled {
+  opacity: 0.45;
+}
+
+.gstr-bottom-bar {
+  position: sticky;
+  bottom: calc(var(--nav-h) + var(--safe-bottom) + 8px);
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+}
+.gstr-bottom-bar .btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

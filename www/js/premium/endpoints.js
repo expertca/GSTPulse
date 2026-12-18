@@ -1275,7 +1275,7 @@
     };
   }
 
-  async function downloadAndMergeGstr1Zips({ items, zipFileName, share = false, saveToDownloads = true, title }) {
+  async function downloadAndMergeGstr1Zips({ items, zipFileName, share = false, saveToDownloads = true, title, subFolder = '' }) {
     const plugins = GSTHttp.getPlugins();
     if (!GSTHttp.isNativeCapacitor() || !plugins.GSTPremium || typeof plugins.GSTPremium.downloadAndMergeGstr1Zips !== 'function') {
       throw new Error('GSTR-1 merged ZIP download requires the Android GSTPulse app.');
@@ -1287,6 +1287,7 @@
       share: Boolean(share),
       saveToDownloads: Boolean(saveToDownloads),
       title: title || zipFileName,
+      subFolder: String(subFolder || ''),
     });
   }
 
