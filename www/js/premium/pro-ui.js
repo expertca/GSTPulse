@@ -720,8 +720,8 @@
       <table class="hist-table tabular">
         <thead>
           <tr>
-            <th>CPIN</th>
-            <th>Date / Mode</th>
+            <th>CPIN / Date</th>
+            <th>Mode / Status</th>
             <th style="text-align:right">Amount</th>
             ${isProActive ? '<th style="text-align:right">Receipt</th>' : ''}
           </tr>
@@ -729,17 +729,29 @@
         <tbody>
           ${list
             .map((c) => {
-              const dtStr = c.payment_dt || c.pymntDt || c.chln_cre_dt || '-';
-              const modeStr = c.payment_mod || '-';
+              const CHLN_STATUS_MAP = { S: 'Paid', F: 'Failed' };
+              const CHLN_MODE_MAP = { EPY: 'E-Payment', OTC: 'Over The Counter', NER: 'NEFT/RTGS' };
+              const CHLN_SUB_MODE_MAP = { CA: 'Cash', CQ: 'Cheque', DD: 'Demand Draft', IB: 'Net Banking', DC: 'Debit Card', CC: 'Credit Card', UP: 'UPI' };
+              const rawDt = String(c.payment_dt || c.pymntDt || c.chln_cre_dt || '-').trim();
+              const dtStr = rawDt.split(/[ T]/)[0] || '-';
+              const rawMode = String(c.payment_mod || '').trim().toUpperCase();
+              const modeLabel = CHLN_MODE_MAP[rawMode] || (rawMode ? rawMode : '-');
+              const rawSub = String(c.sub_pay_mod || c.sub_pay_mode || c.subPayMod || c.sub_mode || c.subMode || '').trim().toUpperCase();
+              const subLabel = CHLN_SUB_MODE_MAP[rawSub] || rawSub;
+              const fullModeStr = subLabel ? `${modeLabel} · ${subLabel}` : modeLabel;
+              const rawStatus = String(c.status || '').trim().toUpperCase();
+              const statusLabel = CHLN_STATUS_MAP[rawStatus] || (rawStatus ? rawStatus : 'Unknown');
+              const chipCls = rawStatus === 'S' ? 'chln-chip-paid' : rawStatus === 'F' ? 'chln-chip-failed' : 'chln-chip-other';
               return `
                 <tr>
-                  <td>
-                    <div class="mono" style="font-weight:700; font-size:11px; color:var(--text)">${GSTUI.esc(c.cpin)}</div>
-                    ${isProActive && c.receiptData ? '<span class="type-badge type-einvoice" style="font-size:8.5px; padding:1px 4px">Offline</span>' : ''}
+                  <td style="word-break:break-word; overflow-wrap:anywhere">
+                    <div class="mono" style="font-weight:700; font-size:11px; color:var(--text); word-break:break-all">${GSTUI.esc(c.cpin)}</div>
+                    <div style="font-size:10px; color:var(--text-muted); margin-top:2px">${GSTUI.esc(dtStr)}</div>
+                    ${isProActive && c.receiptData ? '<span class="type-badge type-einvoice" style="display:inline-block; font-size:8.5px; padding:1px 5px; margin-top:3px">Offline</span>' : ''}
                   </td>
-                  <td>
-                    <div>${GSTUI.esc(dtStr)}</div>
-                    <div style="font-size:10px; color:var(--text-muted)">${GSTUI.esc(modeStr)} · ${GSTUI.esc(c.status === 'S' ? 'Paid' : c.status || 'Paid')}</div>
+                  <td style="white-space:normal; word-break:break-word; overflow-wrap:anywhere; max-width:130px; line-height:1.35">
+                    <div style="font-size:10.5px; color:var(--text-secondary); white-space:normal; word-break:break-word">${GSTUI.esc(fullModeStr)}</div>
+                    <div style="margin-top:3px"><span class="chln-chip ${chipCls}">${GSTUI.esc(statusLabel)}</span></div>
                   </td>
                   <td style="text-align:right; font-weight:800; color:var(--primary)">${GSTUI.formatINR(c.total_amt || 0)}</td>
                   ${

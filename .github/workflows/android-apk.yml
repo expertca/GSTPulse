@@ -135,11 +135,16 @@ jobs:
           name: GSTPulse v${{ steps.meta.outputs.version }}
           make_latest: true
           body: |
-            - Full-screen Matrix views for CMP-08 and GSTR-7 inside the More tab, tailored by taxpayer type
-            - Cleaner GSTR-1 & GSTR-3B workspaces: bottom action bars stay fixed beneath the table, concise row status dates, and faster Refresh / Full Refresh controls
-            - Added confirmation choices for Generate All (Pending or Force All) and Pull All (Pending or Force All)
-            - Improved GSTR-1 file downloads to run smoothly in the app without blocking alerts
-            - Added session protection to prevent accidentally logging out while a pull or download is active
-            - Added an optional Error Log toggle in Settings → About (automatically filters out sensitive login details)
+            - Fixed Matrix status display: future and not-yet-due periods now show ND (Not Due) instead of N/A or overdue, and overdue unfiled periods show Pending
+            - Fixed CMP-08 quarterly matrix so non-applicable quarters (such as pre-registration or Regular periods) show N/A instead of Pending
+            - Moved Full Refresh button to the right side of Refresh in all Matrix views
+            - Main Matrix tab now shows earlier Financial Years automatically when saved return data exists
+            - Restored native GSTR-1 ZIP download & merge engine (from v2.0.16)
+            - Hidden pre-registration Financial Years in More Matrix views
+            - Removed in-app reminder banner for Pro/Premium users
+            - Added custom Days Before due date alert setting (with real Android permission check)
+            - Compact custom advance reminder days input with working save & live summary update
+            - Hidden all-N/A Financial Year rows in Matrix views (shows Not applicable when none apply)
+            - Re-enabled R8 optimization for smaller APK size and faster startup
           files: dist/GSTPulse-v${{ steps.meta.outputs.version }}.apk
           generate_release_notes: false

@@ -176,8 +176,9 @@
       GSTR4: 'R4',
     };
 
+    const isProActive = Boolean(global.GSTPremiumLicense && typeof GSTPremiumLicense.isFyUnlocked === 'function' && GSTPremiumLicense.isFyUnlocked(GSTConfig.getCurrentFY()));
     const snoozedUntil = Number((settings && settings.reminderSnoozedUntil) || 0);
-    const reminder = Date.now() > snoozedUntil ? GSTEngine.computeSmartReminder(evaluations) : null;
+    const reminder = !isProActive && Date.now() > snoozedUntil ? GSTEngine.computeSmartReminder(evaluations) : null;
     const reminderHtml = reminder
       ? `
         <div class="reminder-card">
