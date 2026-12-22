@@ -3322,6 +3322,7 @@
               if (outOfReg && !rec) return `<td><span class="m-cell m-na-txt" title="N/A">N/A</span></td>`;
               if (!isComp && !rec) return `<td><span class="m-cell m-na-txt" title="Regular Scheme">REG</span></td>`;
               if (qRange && qRange.end >= today) return `<td><span class="m-cell m-notdue" title="Not Due">ND</span></td>`;
+              if (String(yr.fy) === '2017' || String(yr.fy) === '2018') return `<td><span class="m-cell m-na-txt" title="N/A">N/A</span></td>`;
               if (syncedFysMap[String(yr.fy)]) return `<td><span class="m-cell m-pending" title="Pending">•</span></td>`;
               return `<td><span class="m-cell m-unavl" title="Not Available">—</span></td>`;
             })
@@ -3783,7 +3784,7 @@
 
             const isCompNA =
               yr.allComp ||
-              (hasDropdownMonths && compQuarters.has(mo.quarter) && !monthMap[mo.key]) ||
+              (compQuarters.has(mo.quarter) && !(rec && String(rec.status || '').toLowerCase() === 'filed')) ||
               (!hasDropdownMonths && tp.gstType === 'COMPOSITION') ||
               tp.gstType === 'TDS';
 
@@ -7991,12 +7992,16 @@
     const main = document.getElementById('main-view');
     if (!main) return;
     let activeFy = Number(fy || GSTConfig.getCurrentFY());
+    let activeMode = null; // null (3-card hub) | 'json' | 'excel'
+    let hasRefreshed = false;
     const months = GSTConfig.MONTHS_FY || [];
     const rowStatus = {}; // prd -> { state: 'idle'|'loading'|'ready'|'na'|'err', msg: '' }
 
     const fyOptions = [];
     const curFyNum = Number(GSTConfig.getCurrentFY());
     for (let y = curFyNum; y >= 2020; y--) fyOptions.push(y);
+
+    const isLoggedIn = () => Boolean(AppState.activeSession && AppState.activeSession.gstin === tp.gstin);
 
     const g2bRequest = async (pathWithQuery) => {
       if (window.GSTHttp && typeof GSTHttp.requestJson === 'function') {
@@ -8026,12 +8031,7 @@
 
     const xmlEsc = (v) => String(v === undefined || v === null ? '' : v)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-    const numVal = (v) => {
-      const n = Number(v);
-      return Number.isFinite(n) ? n : 0;
-    };
-
+    const numVal = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
     const buildSheetXml = (name, headers, rows) => {
       const hdr = `<Row>${headers.map((h) => `<Cell><Data ss:Type="String">${xmlEsc(h)}</Data></Cell>`).join('')}</Row>`;
       const body = rows.map((row) =>
@@ -8044,70 +8044,54 @@
     };
 
     const buildGstr2bExcelXml = (payloads, gstin, prd) => {
-      const b2bRows = [];
-      const b2baRows = [];
-      const cdnrRows = [];
-      const cdnraRows = [];
-      const isdRows = [];
-      const impgRows = [];
-      const impgsezRows = [];
+      const b2bRows = [], b2baRows = [], cdnrRows = [], cdnraRows = [], isdRows = [], impgRows = [], impgsezRows = [];
       let sumTx = 0, sumIgst = 0, sumCgst = 0, sumSgst = 0, sumCess = 0;
-
       for (const p of payloads) {
-        const docdata = (p && p.data && p.data.docdata) || {};
-        for (const sup of (docdata.b2b || [])) {
+        const dd = (p && p.data && p.data.docdata) || {};
+        for (const sup of (dd.b2b || [])) {
           for (const inv of (sup.inv || [])) {
-            const items = inv.items || [{}];
-            for (const it of items) {
-              const tx = numVal(it.txval ?? inv.txval);
-              const ig = numVal(it.igst ?? inv.igst);
-              const cg = numVal(it.cgst ?? inv.cgst);
-              const sg = numVal(it.sgst ?? inv.sgst);
-              const cs = numVal(it.cess ?? inv.cess);
+            for (const it of (inv.items || [{}])) {
+              const tx = numVal(it.txval ?? inv.txval), ig = numVal(it.igst ?? inv.igst), cg = numVal(it.cgst ?? inv.cgst), sg = numVal(it.sgst ?? inv.sgst), cs = numVal(it.cess ?? inv.cess);
               sumTx += tx; sumIgst += ig; sumCgst += cg; sumSgst += sg; sumCess += cs;
               b2bRows.push([sup.ctin || '', sup.trdnm || '', inv.inum || '', inv.typ || '', inv.dt || '', numVal(inv.val), inv.pos || '', inv.rev || '', numVal(it.rt), tx, ig, cg, sg, cs, sup.supprd || '', sup.supfildt || '', inv.itcavl || '', inv.rsn || '']);
             }
           }
         }
-        for (const sup of (docdata.b2ba || [])) {
+        for (const sup of (dd.b2ba || [])) {
           for (const inv of (sup.inv || [])) {
-            const items = inv.items || [{}];
-            for (const it of items) {
+            for (const it of (inv.items || [{}])) {
               b2baRows.push([inv.oinum || '', inv.oidt || '', sup.ctin || '', sup.trdnm || '', inv.inum || '', inv.dt || '', numVal(inv.val), numVal(it.rt), numVal(it.txval ?? inv.txval), numVal(it.igst ?? inv.igst), numVal(it.cgst ?? inv.cgst), numVal(it.sgst ?? inv.sgst), numVal(it.cess ?? inv.cess), sup.supprd || '', sup.supfildt || '', inv.itcavl || '']);
             }
           }
         }
-        for (const sup of (docdata.cdnr || [])) {
+        for (const sup of (dd.cdnr || [])) {
           for (const nt of (sup.nt || [])) {
-            const items = nt.items || [{}];
-            for (const it of items) {
+            for (const it of (nt.items || [{}])) {
               cdnrRows.push([sup.ctin || '', sup.trdnm || '', nt.ntnum || '', nt.typ || '', nt.dt || '', numVal(nt.val), numVal(it.rt), numVal(it.txval ?? nt.txval), numVal(it.igst ?? nt.igst), numVal(it.cgst ?? nt.cgst), numVal(it.sgst ?? nt.sgst), numVal(it.cess ?? nt.cess), sup.supprd || '', sup.supfildt || '', nt.itcavl || '']);
             }
           }
         }
-        for (const sup of (docdata.cdnra || [])) {
+        for (const sup of (dd.cdnra || [])) {
           for (const nt of (sup.nt || [])) {
-            const items = nt.items || [{}];
-            for (const it of items) {
+            for (const it of (nt.items || [{}])) {
               cdnraRows.push([nt.ontnum || '', nt.ontdt || '', sup.ctin || '', sup.trdnm || '', nt.ntnum || '', nt.typ || '', nt.dt || '', numVal(nt.val), numVal(it.rt), numVal(it.txval ?? nt.txval), numVal(it.igst ?? nt.igst), numVal(it.cgst ?? nt.cgst), numVal(it.sgst ?? nt.sgst), numVal(it.cess ?? nt.cess), sup.supprd || '', sup.supfildt || '', nt.itcavl || '']);
             }
           }
         }
-        for (const sup of (docdata.isd || [])) {
+        for (const sup of (dd.isd || [])) {
           for (const d of (sup.doclist || [])) {
             isdRows.push([sup.ctin || '', sup.trdnm || '', d.doctyp || '', d.docnum || '', d.docdt || '', numVal(d.igst), numVal(d.cgst), numVal(d.sgst), numVal(d.cess), sup.supprd || '', sup.supfildt || '', d.itcelg || '']);
           }
         }
-        for (const b of (docdata.impg || [])) {
+        for (const b of (dd.impg || [])) {
           impgRows.push([b.refdt || '', b.portcode || '', b.boenum || '', b.boedt || '', numVal(b.txval), numVal(b.igst), numVal(b.cess)]);
         }
-        for (const sup of (docdata.impgsez || [])) {
+        for (const sup of (dd.impgsez || [])) {
           for (const b of (sup.boe || [])) {
             impgsezRows.push([sup.ctin || '', sup.trdnm || '', b.refdt || '', b.portcode || '', b.boenum || '', b.boedt || '', numVal(b.txval), numVal(b.igst), numVal(b.cess)]);
           }
         }
       }
-
       const sumRows = [
         ['GSTIN', gstin, 'Return Period', prd],
         ['B2B Records', b2bRows.length, 'B2BA Records', b2baRows.length],
@@ -8117,7 +8101,6 @@
         ['CGST', sumCgst, 'SGST', sumSgst],
         ['Cess', sumCess, '', ''],
       ];
-
       return `<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?>` +
         `<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">` +
         buildSheetXml('Summary', ['Metric', 'Value', 'Metric 2', 'Value 2'], sumRows) +
@@ -8131,7 +8114,6 @@
         `</Workbook>`;
     };
 
-    // Pure-JS STORE ZIP builder (Uint8Array + DataView + CRC32)
     const crc32Table = (() => {
       const t = new Uint32Array(256);
       for (let i = 0; i < 256; i++) {
@@ -8146,9 +8128,9 @@
       for (let i = 0; i < u8.length; i++) c = crc32Table[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
       return (c ^ 0xFFFFFFFF) >>> 0;
     };
-    const buildZipBlob = (entries) => {
+    const buildZipBytes = (entries) => {
       const enc = new TextEncoder();
-      const parts = [];
+      const chunks = [];
       const central = [];
       let offset = 0;
       for (const e of entries) {
@@ -8157,72 +8139,30 @@
         const crc = crc32(dataBytes);
         const lh = new Uint8Array(30 + nameBytes.length);
         const ldv = new DataView(lh.buffer);
-        ldv.setUint32(0, 0x04034b50, true);
-        ldv.setUint16(4, 20, true);
-        ldv.setUint16(6, 0, true);
-        ldv.setUint16(8, 0, true);
-        ldv.setUint32(14, crc, true);
-        ldv.setUint32(18, dataBytes.length, true);
-        ldv.setUint32(22, dataBytes.length, true);
-        ldv.setUint16(26, nameBytes.length, true);
+        ldv.setUint32(0, 0x04034b50, true); ldv.setUint16(4, 20, true); ldv.setUint32(14, crc, true);
+        ldv.setUint32(18, dataBytes.length, true); ldv.setUint32(22, dataBytes.length, true); ldv.setUint16(26, nameBytes.length, true);
         lh.set(nameBytes, 30);
-        parts.push(lh, dataBytes);
-
+        chunks.push(lh, dataBytes);
         const ch = new Uint8Array(46 + nameBytes.length);
         const cdv = new DataView(ch.buffer);
-        cdv.setUint32(0, 0x02014b50, true);
-        cdv.setUint16(4, 20, true);
-        cdv.setUint16(6, 20, true);
-        cdv.setUint16(8, 0, true);
-        cdv.setUint16(10, 0, true);
-        cdv.setUint32(16, crc, true);
-        cdv.setUint32(20, dataBytes.length, true);
-        cdv.setUint32(24, dataBytes.length, true);
-        cdv.setUint16(28, nameBytes.length, true);
-        cdv.setUint32(42, offset, true);
-        ch.set(nameBytes, 46);
+        cdv.setUint32(0, 0x02014b50, true); cdv.setUint16(4, 20, true); cdv.setUint16(6, 20, true); cdv.setUint32(16, crc, true);
+        cdv.setUint32(20, dataBytes.length, true); cdv.setUint32(24, dataBytes.length, true); cdv.setUint16(28, nameBytes.length, true);
+        cdv.setUint32(42, offset, true); ch.set(nameBytes, 46);
         central.push(ch);
         offset += lh.length + dataBytes.length;
       }
       const cSize = central.reduce((a, b) => a + b.length, 0);
       const eocd = new Uint8Array(22);
       const edv = new DataView(eocd.buffer);
-      edv.setUint32(0, 0x06054b50, true);
-      edv.setUint16(8, entries.length, true);
-      edv.setUint16(10, entries.length, true);
-      edv.setUint32(12, cSize, true);
-      edv.setUint32(16, offset, true);
-      return new Blob([...parts, ...central, eocd], { type: 'application/zip' });
-    };
-
-    const deliverBlob = async (blob, filename, shareMode) => {
-      if (shareMode && navigator.share) {
-        try {
-          const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
-          if (!navigator.canShare || navigator.canShare({ files: [file] })) {
-            await navigator.share({ title: filename, files: [file] });
-            return;
-          }
-        } catch (err) {
-          if (err && err.name === 'AbortError') return;
-        }
-      }
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    };
-
-    const saveTextFile = async (filename, content, mime, shareMode) => {
-      if (!shareMode && window.GSTHttp && typeof GSTHttp.exportFile === 'function') {
-        await GSTHttp.exportFile(filename, content, mime);
-        return;
-      }
-      await deliverBlob(new Blob([content], { type: mime }), filename, shareMode);
+      edv.setUint32(0, 0x06054b50, true); edv.setUint16(8, entries.length, true); edv.setUint16(10, entries.length, true);
+      edv.setUint32(12, cSize, true); edv.setUint32(16, offset, true);
+      const totalLen = offset + cSize + 22;
+      const out = new Uint8Array(totalLen);
+      let pos = 0;
+      for (const b of chunks) { out.set(b, pos); pos += b.length; }
+      for (const b of central) { out.set(b, pos); pos += b.length; }
+      out.set(eocd, pos);
+      return out;
     };
 
     const fetchPeriodPayloads = async (prd) => {
@@ -8230,7 +8170,6 @@
       const first = await g2bRequest(base);
       if (first && Object.prototype.hasOwnProperty.call(first, 'status_cd') && String(first.status_cd) === '0') {
         rowStatus[prd] = { state: 'na', msg: 'Not Available' };
-        updateRowInPlace(prd);
         return null;
       }
       const d = (first && first.data) || {};
@@ -8241,16 +8180,43 @@
         list.push({ name: `returns_R2B_${tp.gstin}_${prd}_${fn}.json`, data: part });
       }
       rowStatus[prd] = { state: 'ready', msg: fc ? `${fc} files` : 'Available' };
-      updateRowInPlace(prd);
       return list;
     };
 
+    const exportText = async (filename, content, mime, shareMode) => {
+      if (window.GSTHttp && typeof GSTHttp.exportBinaryFile === 'function') {
+        const bytes = new TextEncoder().encode(content);
+        await GSTHttp.exportBinaryFile(filename, bytes, mime, shareMode);
+        return;
+      }
+      if (window.GSTHttp && typeof GSTHttp.exportFile === 'function') {
+        await GSTHttp.exportFile(filename, content, mime);
+      }
+    };
+
+    const exportZip = async (filename, entries, shareMode) => {
+      const zipBytes = buildZipBytes(entries);
+      if (window.GSTHttp && typeof GSTHttp.exportBinaryFile === 'function') {
+        await GSTHttp.exportBinaryFile(filename, zipBytes, 'application/zip', shareMode);
+        return;
+      }
+      const blob = new Blob([zipBytes], { type: 'application/zip' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    };
+
+    const availableCount = () => months.filter((m) => {
+      const st = rowStatus[`${m.key}${GSTEngine.calendarYearFor(String(activeFy), m.num)}`];
+      return st && st.state === 'ready';
+    }).length;
+
     const badgeHtmlFor = (st) => {
-      if (st.state === 'loading') return `<span class="type-badge type-regular" style="font-size:10px">Checking...</span>`;
+      if (st.state === 'loading') return `<span class="type-badge type-regular" style="font-size:10px">...</span>`;
       if (st.state === 'ready') return `<span class="type-badge type-einvoice" style="font-size:10px; background:rgba(16,185,129,0.16); color:#10b981">Ready</span>`;
       if (st.state === 'na') return `<span class="type-badge type-regular" style="font-size:10px; background:rgba(245,158,11,0.16); color:#f59e0b">Not Available</span>`;
       if (st.state === 'err') return `<span class="type-badge type-regular" style="font-size:10px; background:rgba(239,68,68,0.16); color:#ef4444">Error</span>`;
-      return `<span class="type-badge type-regular" style="font-size:10px; opacity:0.55">—</span>`;
+      return '';
     };
 
     const updateRowInPlace = (prd) => {
@@ -8259,37 +8225,91 @@
       if (bEl) bEl.innerHTML = badgeHtmlFor(st);
       const sEl = main.querySelector(`[data-g2b-sub="${prd}"]`);
       if (sEl) sEl.textContent = prd + (st.msg ? ' · ' + st.msg : '');
+      const multiBtn = document.getElementById('g2b-ws-multi');
+      if (multiBtn) multiBtn.disabled = !(hasRefreshed && availableCount() > 1);
     };
 
     const renderWs = () => {
       const fyLbl = `${activeFy}-${String(activeFy + 1).slice(-2)}`;
-      const rowsHtml = months
-        .map((m) => {
-          const calYr = GSTEngine.calendarYearFor(String(activeFy), m.num);
-          const prd = `${m.key}${calYr}`;
-          const st = rowStatus[prd] || { state: 'idle', msg: '' };
-          return `
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; border-bottom:1px solid var(--border)">
-              <div style="min-width:0">
-                <div style="font-weight:700; font-size:13.5px">${GSTUI.esc(m.short)} ${calYr}</div>
-                <div class="mono" data-g2b-sub="${prd}" style="font-size:10.5px; color:var(--text-muted)">${prd}${st.msg ? ' · ' + GSTUI.esc(st.msg) : ''}</div>
+      if (!isLoggedIn()) {
+        main.innerHTML = `
+          <div class="client-detail-view" style="padding:16px">
+            <div style="font-weight:800; font-size:18px; color:#a78bfa; margin-bottom:14px">GSTR-2B</div>
+            <div class="card" style="text-align:center; padding:24px 16px">
+              <div style="font-size:13.5px; color:var(--text-secondary); margin-bottom:14px">
+                Sign in to GST Portal for <strong>${GSTUI.esc(tp.gstin)}</strong> to access GSTR-2B tools.
               </div>
-              <div style="display:flex; align-items:center; gap:5px; flex-shrink:0">
-                <span data-g2b-badge="${prd}">${badgeHtmlFor(st)}</span>
-                <button type="button" class="copy-pill" data-g2b-dl-json="${prd}" style="padding:4px 7px; font-size:10.5px">JSON</button>
-                <button type="button" class="copy-pill" data-g2b-dl-xlsx="${prd}" style="padding:4px 7px; font-size:10.5px">Excel</button>
-                <button type="button" class="copy-pill" data-g2b-share-xlsx="${prd}" style="padding:4px 7px; font-size:10.5px" title="Share Excel">Share</button>
+              <button type="button" class="btn btn-primary" id="g2b-login-btn" style="margin-bottom:8px; width:100%">Login</button>
+              <button type="button" class="btn btn-secondary" id="g2b-ws-back" style="width:100%">Back</button>
+            </div>
+          </div>
+        `;
+        const lb = document.getElementById('g2b-login-btn');
+        if (lb) lb.onclick = () => { if (typeof openLoginModal === 'function') openLoginModal(tp.gstin); else render(); };
+        const bb = document.getElementById('g2b-ws-back');
+        if (bb) bb.onclick = () => render();
+        return;
+      }
+
+      if (!activeMode) {
+        main.innerHTML = `
+          <div class="client-detail-view" style="padding:14px">
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:14px">
+              <div style="font-weight:800; font-size:18px; color:#a78bfa">GSTR-2B</div>
+              <button type="button" class="btn btn-sm btn-secondary" id="g2b-ws-back">Back</button>
+            </div>
+            <div style="display:grid; gap:10px">
+              <button type="button" class="stmt-link-card card-gstr1" id="g2b-pick-json" style="text-align:left; padding:16px">
+                <div class="stmt-link-title" style="font-size:18px; color:#60a5fa">JSON</div>
+                <div style="font-size:12px; color:var(--text-secondary); margin-top:4px">Save or share single / zipped periods</div>
+              </button>
+              <button type="button" class="stmt-link-card card-gstr3b" id="g2b-pick-excel" style="text-align:left; padding:16px">
+                <div class="stmt-link-title" style="font-size:18px; color:#34d399">Excel</div>
+                <div style="font-size:12px; color:var(--text-secondary); margin-top:4px">SpreadsheetML (.xls) single / zipped</div>
+              </button>
+              <div class="stmt-link-card card-gstr2b" style="opacity:0.6; padding:16px; cursor:default">
+                <div class="stmt-link-title" style="font-size:18px; color:#a78bfa">Advanced (Soon)</div>
+                <div style="font-size:12px; color:var(--text-secondary); margin-top:4px">ITC reconciliation &amp; PDF summary</div>
               </div>
             </div>
-          `;
-        })
-        .join('');
+          </div>
+        `;
+        document.getElementById('g2b-pick-json').onclick = () => { activeMode = 'json'; renderWs(); };
+        document.getElementById('g2b-pick-excel').onclick = () => { activeMode = 'excel'; renderWs(); };
+        document.getElementById('g2b-ws-back').onclick = () => render();
+        return;
+      }
+
+      const modeLabel = activeMode === 'json' ? 'JSON' : 'Excel';
+      const rowsHtml = hasRefreshed
+        ? months.map((m) => {
+            const calYr = GSTEngine.calendarYearFor(String(activeFy), m.num);
+            const prd = `${m.key}${calYr}`;
+            const st = rowStatus[prd] || { state: 'idle', msg: '' };
+            const isReady = st.state === 'ready';
+            return `
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; border-bottom:1px solid var(--border)">
+                <div style="min-width:0">
+                  <div style="font-weight:700; font-size:13.5px">${GSTUI.esc(m.short)} ${calYr}</div>
+                  <div class="mono" data-g2b-sub="${prd}" style="font-size:10.5px; color:var(--text-muted)">${prd}${st.msg ? ' · ' + GSTUI.esc(st.msg) : ''}</div>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px; flex-shrink:0">
+                  <span data-g2b-badge="${prd}">${badgeHtmlFor(st)}</span>
+                  ${isReady ? `
+                    <button type="button" class="copy-pill" data-g2b-share="${prd}" title="Share ${modeLabel}" style="padding:5px 8px; font-size:12px">↑</button>
+                    <button type="button" class="copy-pill" data-g2b-save="${prd}" title="Save ${modeLabel}" style="padding:5px 8px; font-size:12px">↓</button>
+                  ` : ''}
+                </div>
+              </div>
+            `;
+          }).join('')
+        : `<div style="padding:28px 14px; text-align:center; font-size:12.5px; color:var(--text-muted)">Tap <strong>Refresh</strong> to check available GSTR-2B periods for FY ${fyLbl}.</div>`;
 
       main.innerHTML = `
         <div class="client-detail-view" style="padding:12px">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px">
-            <div style="font-weight:800; font-size:16px; color:#a78bfa; white-space:nowrap">GSTR-2B</div>
-            <select id="g2b-ws-fy" class="input" style="max-width:128px; height:34px; font-weight:700; font-size:12.5px">
+            <div style="font-weight:800; font-size:15.5px; color:#a78bfa; white-space:nowrap">GSTR-2B · ${modeLabel}</div>
+            <select id="g2b-ws-fy" class="input" style="max-width:124px; height:34px; font-weight:700; font-size:12px">
               ${fyOptions.map((y) => `<option value="${y}" ${y === activeFy ? 'selected' : ''}>FY ${y}-${String(y + 1).slice(-2)}</option>`).join('')}
             </select>
             <button type="button" class="btn btn-sm btn-primary" id="g2b-ws-refresh">Refresh</button>
@@ -8300,216 +8320,151 @@
           </div>
 
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px">
-            <button type="button" class="btn btn-primary" id="g2b-ws-multi">Select Multiple</button>
+            <button type="button" class="btn btn-primary" id="g2b-ws-multi" ${hasRefreshed && availableCount() > 1 ? '' : 'disabled'}>Multiple</button>
             <button type="button" class="btn btn-secondary" id="g2b-ws-back">Back</button>
           </div>
         </div>
       `;
 
-      const fySel = document.getElementById('g2b-ws-fy');
-      if (fySel) {
-        fySel.onchange = () => {
-          activeFy = Number(fySel.value);
-          renderWs();
-        };
-      }
+      document.getElementById('g2b-ws-fy').onchange = (e) => {
+        activeFy = Number(e.target.value);
+        hasRefreshed = false;
+        Object.keys(rowStatus).forEach((k) => delete rowStatus[k]);
+        renderWs();
+      };
+      document.getElementById('g2b-ws-back').onclick = () => { activeMode = null; renderWs(); };
 
-      const backBtn = document.getElementById('g2b-ws-back');
-      if (backBtn) backBtn.onclick = () => render();
-
-      const handleSingleJson = async (prd) => {
+      const handleOne = async (prd, shareMode) => {
         try {
           const list = await fetchPeriodPayloads(prd);
-          if (!list) {
-            GSTUI.toast(`GSTR-2B ${prd}: Not Available`, 'warning', 3000);
-            return;
+          if (!list) { GSTUI.toast(`GSTR-2B ${prd}: Not Available`, 'warning', 2500); return; }
+          if (activeMode === 'json') {
+            if (list.length === 1) {
+              await exportText(list[0].name, JSON.stringify(list[0].data, null, 4), 'application/json', shareMode);
+            } else {
+              await exportZip(`GSTR2B_${tp.gstin}_${prd}_JSON.zip`, list.map((x) => ({ path: x.name, data: JSON.stringify(x.data, null, 4) })), shareMode);
+            }
+          } else {
+            const xml = buildGstr2bExcelXml(list.map((x) => x.data), tp.gstin, prd);
+            await exportText(`GSTR2B_${tp.gstin}_${prd}.xls`, xml, 'application/vnd.ms-excel', shareMode);
           }
-          for (const item of list) {
-            await saveTextFile(item.name, JSON.stringify(item.data, null, 4), 'application/json', false);
-          }
-          GSTUI.toast(`Saved GSTR-2B ${prd} JSON (${list.length} file${list.length > 1 ? 's' : ''}).`, 'success', 2400);
+          GSTUI.toast(`${shareMode ? 'Shared' : 'Saved'} ${prd} ${modeLabel}.`, 'success', 2000);
         } catch (err) {
-          GSTUI.toast((err && err.message) || 'Login required / download failed.', 'error', 3200);
+          GSTUI.toast((err && err.message) || 'Export failed.', 'error', 3000);
         }
       };
 
-      const handleSingleExcel = async (prd, shareMode) => {
-        try {
-          const list = await fetchPeriodPayloads(prd);
-          if (!list) {
-            GSTUI.toast(`GSTR-2B ${prd}: Not Available`, 'warning', 3000);
-            return;
-          }
-          const xml = buildGstr2bExcelXml(list.map((x) => x.data), tp.gstin, prd);
-          const fn = `GSTR2B_${tp.gstin}_${prd}.xls`;
-          await saveTextFile(fn, xml, 'application/vnd.ms-excel', shareMode);
-          GSTUI.toast(`${shareMode ? 'Shared' : 'Saved'} ${fn}`, 'success', 2400);
-        } catch (err) {
-          GSTUI.toast((err && err.message) || 'Login required / Excel export failed.', 'error', 3200);
-        }
-      };
+      main.querySelectorAll('[data-g2b-share]').forEach((b) => { b.onclick = () => handleOne(b.dataset.g2bShare, true); });
+      main.querySelectorAll('[data-g2b-save]').forEach((b) => { b.onclick = () => handleOne(b.dataset.g2bSave, false); });
 
-      main.querySelectorAll('[data-g2b-dl-json]').forEach((btn) => {
-        btn.onclick = async () => { btn.disabled = true; await handleSingleJson(btn.dataset.g2bDlJson); btn.disabled = false; };
-      });
-      main.querySelectorAll('[data-g2b-dl-xlsx]').forEach((btn) => {
-        btn.onclick = async () => { btn.disabled = true; await handleSingleExcel(btn.dataset.g2bDlXlsx, false); btn.disabled = false; };
-      });
-      main.querySelectorAll('[data-g2b-share-xlsx]').forEach((btn) => {
-        btn.onclick = async () => { btn.disabled = true; await handleSingleExcel(btn.dataset.g2bShareXlsx, true); btn.disabled = false; };
-      });
+      document.getElementById('g2b-ws-refresh').onclick = async () => {
+        const rb = document.getElementById('g2b-ws-refresh');
+        if (rb) rb.disabled = true;
+        hasRefreshed = true;
+        renderWs();
+        for (const m of months) {
+          const calYr = GSTEngine.calendarYearFor(String(activeFy), m.num);
+          const prd = `${m.key}${calYr}`;
+          rowStatus[prd] = { state: 'loading', msg: 'Checking...' };
+          updateRowInPlace(prd);
+          try {
+            const j = await g2bRequest(`/gstr2b/auth/api/gstr2b/getjson?rtnprd=${encodeURIComponent(prd)}`);
+            if (j && Object.prototype.hasOwnProperty.call(j, 'status_cd') && String(j.status_cd) === '0') {
+              rowStatus[prd] = { state: 'na', msg: 'Not Available' };
+            } else {
+              const fc = Number(((j && j.data) || {}).fc || 0);
+              rowStatus[prd] = { state: 'ready', msg: fc ? `${fc} files` : 'Available' };
+            }
+          } catch (e) {
+            rowStatus[prd] = { state: 'err', msg: 'Login required' };
+            updateRowInPlace(prd);
+            GSTUI.toast((e && e.message) || 'Session expired.', 'warning', 3000);
+            break;
+          }
+          updateRowInPlace(prd);
+        }
+        renderWs();
+      };
 
       const multiBtn = document.getElementById('g2b-ws-multi');
       if (multiBtn) {
         multiBtn.onclick = () => {
-          const availableMonths = months.filter((m) => {
-            const prd = `${m.key}${GSTEngine.calendarYearFor(String(activeFy), m.num)}`;
-            const st = rowStatus[prd];
-            return !st || st.state !== 'na';
+          const avail = months.filter((m) => {
+            const st = rowStatus[`${m.key}${GSTEngine.calendarYearFor(String(activeFy), m.num)}`];
+            return st && st.state === 'ready';
           });
-          const picked = new Set(availableMonths.map((m) => `${m.key}${GSTEngine.calendarYearFor(String(activeFy), m.num)}`));
-
-          const listHtml = availableMonths.length
-            ? availableMonths
-                .map((m) => {
-                  const calYr = GSTEngine.calendarYearFor(String(activeFy), m.num);
-                  const prd = `${m.key}${calYr}`;
-                  return `
-                    <label style="display:flex; align-items:center; justify-content:space-between; padding:8px 10px; border-bottom:1px solid var(--border); cursor:pointer; margin:0">
-                      <span style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600">
-                        <input type="checkbox" class="g2b-m-chk" data-prd="${prd}" checked />
-                        ${GSTUI.esc(m.short)} ${calYr}
-                      </span>
-                      <span class="mono" style="font-size:10.5px; color:var(--text-muted)">${prd}</span>
-                    </label>
-                  `;
-                })
-                .join('')
-            : `<div style="padding:16px; text-align:center; font-size:12.5px; color:var(--text-muted)">No available periods found for FY ${fyLbl}.</div>`;
-
-          GSTUI.openSheet(
-            `Select Multiple · FY ${fyLbl}`,
-            `
-              <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; font-weight:700; margin:0 0 8px; cursor:pointer">
-                <input type="checkbox" id="g2b-m-selall" ${availableMonths.length > 0 ? 'checked' : ''} ${availableMonths.length === 0 ? 'disabled' : ''} />
-                <span id="g2b-m-count">Select All (${picked.size}/${availableMonths.length})</span>
-              </label>
-              <div style="max-height:34vh; overflow-y:auto; border:1px solid var(--border); border-radius:10px; margin-bottom:12px">
-                ${listHtml}
-              </div>
-              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px">
-                <button type="button" class="btn btn-primary" id="g2b-modal-save-json" ${picked.size === 0 ? 'disabled' : ''}>Save ZIP (JSON)</button>
-                <button type="button" class="btn btn-secondary" id="g2b-modal-share-json" ${picked.size === 0 ? 'disabled' : ''}>Share ZIP (JSON)</button>
-                <button type="button" class="btn btn-primary" id="g2b-modal-save-xlsx" ${picked.size === 0 ? 'disabled' : ''}>Save ZIP (Excel)</button>
-                <button type="button" class="btn btn-secondary" id="g2b-modal-share-xlsx" ${picked.size === 0 ? 'disabled' : ''}>Share ZIP (Excel)</button>
-              </div>
-              <button type="button" class="btn btn-secondary btn-full" id="g2b-modal-close">Close</button>
-            `
-          );
-
-          const syncModalState = () => {
-            const countEl = document.getElementById('g2b-m-count');
-            if (countEl) countEl.textContent = `Select All (${picked.size}/${availableMonths.length})`;
-            const selAllEl = document.getElementById('g2b-m-selall');
-            if (selAllEl) selAllEl.checked = availableMonths.length > 0 && picked.size === availableMonths.length;
-            const dis = picked.size === 0;
-            ['g2b-modal-save-json', 'g2b-modal-share-json', 'g2b-modal-save-xlsx', 'g2b-modal-share-xlsx'].forEach((id) => {
-              const b = document.getElementById(id);
-              if (b) b.disabled = dis;
-            });
-          };
-
-          const selAll = document.getElementById('g2b-m-selall');
-          if (selAll) {
-            selAll.onchange = () => {
-              picked.clear();
-              document.querySelectorAll('.g2b-m-chk').forEach((chk) => {
-                chk.checked = selAll.checked;
-                if (selAll.checked) picked.add(chk.dataset.prd);
-              });
-              syncModalState();
-            };
-          }
-          document.querySelectorAll('.g2b-m-chk').forEach((chk) => {
-            chk.onchange = () => {
-              if (chk.checked) picked.add(chk.dataset.prd);
-              else picked.delete(chk.dataset.prd);
-              syncModalState();
-            };
-          });
-
-          const runBatchZip = async (fmt, shareMode) => {
-            const entries = [];
-            let count = 0;
-            for (const prd of Array.from(picked)) {
-              try {
-                const list = await fetchPeriodPayloads(prd);
-                if (!list) continue;
-                count++;
-                const folder = `FY_${fyLbl}/${prd}`;
-                if (fmt === 'json') {
-                  for (const item of list) {
-                    entries.push({ path: `${folder}/${item.name}`, data: JSON.stringify(item.data, null, 4) });
-                  }
-                } else {
-                  const xml = buildGstr2bExcelXml(list.map((x) => x.data), tp.gstin, prd);
-                  entries.push({ path: `${folder}/GSTR2B_${tp.gstin}_${prd}.xls`, data: xml });
-                }
-              } catch (err) {
-                GSTUI.toast((err && err.message) || 'Login required / export failed.', 'error', 3200);
-                break;
-              }
-            }
-            if (!entries.length) {
-              GSTUI.toast('No available GSTR-2B records to export.', 'warning', 2800);
-              return;
-            }
-            const zipBlob = buildZipBlob(entries);
-            const zipName = `GSTR2B_${tp.gstin}_FY_${fyLbl}_${fmt.toUpperCase()}.zip`;
-            await deliverBlob(zipBlob, zipName, shareMode);
-            GSTUI.toast(`${shareMode ? 'Shared' : 'Saved'} ${zipName} (${count} period${count > 1 ? 's' : ''}).`, 'success', 2800);
-          };
-
-          const sj = document.getElementById('g2b-modal-save-json');
-          if (sj) sj.onclick = async () => { sj.disabled = true; await runBatchZip('json', false); syncModalState(); };
-          const shj = document.getElementById('g2b-modal-share-json');
-          if (shj) shj.onclick = async () => { shj.disabled = true; await runBatchZip('json', true); syncModalState(); };
-          const sx = document.getElementById('g2b-modal-save-xlsx');
-          if (sx) sx.onclick = async () => { sx.disabled = true; await runBatchZip('excel', false); syncModalState(); };
-          const shx = document.getElementById('g2b-modal-share-xlsx');
-          if (shx) shx.onclick = async () => { shx.disabled = true; await runBatchZip('excel', true); syncModalState(); };
-
-          const closeBtn = document.getElementById('g2b-modal-close');
-          if (closeBtn) closeBtn.onclick = () => GSTUI.closeSheet();
-        };
-      }
-
-      const refreshBtn = document.getElementById('g2b-ws-refresh');
-      if (refreshBtn) {
-        refreshBtn.onclick = async () => {
-          refreshBtn.disabled = true;
-          for (const m of months) {
+          const picked = new Set(avail.map((m) => `${m.key}${GSTEngine.calendarYearFor(String(activeFy), m.num)}`));
+          const listHtml = avail.map((m) => {
             const calYr = GSTEngine.calendarYearFor(String(activeFy), m.num);
             const prd = `${m.key}${calYr}`;
-            rowStatus[prd] = { state: 'loading', msg: 'Checking...' };
-            updateRowInPlace(prd);
-            try {
-              const j = await g2bRequest(`/gstr2b/auth/api/gstr2b/getjson?rtnprd=${encodeURIComponent(prd)}`);
-              if (j && Object.prototype.hasOwnProperty.call(j, 'status_cd') && String(j.status_cd) === '0') {
-                rowStatus[prd] = { state: 'na', msg: 'Not Available' };
+            return `
+              <label style="display:flex; align-items:center; justify-content:space-between; padding:8px 10px; border-bottom:1px solid var(--border); cursor:pointer; margin:0">
+                <span style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600">
+                  <input type="checkbox" class="g2b-m-chk" data-prd="${prd}" checked />
+                  ${GSTUI.esc(m.short)} ${calYr}
+                </span>
+                <span class="mono" style="font-size:10.5px; color:var(--text-muted)">${prd}</span>
+              </label>
+            `;
+          }).join('');
+          GSTUI.openSheet(
+            `Multiple · ${modeLabel} · FY ${fyLbl}`,
+            `
+              <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; font-weight:700; margin:0 0 8px; cursor:pointer">
+                <input type="checkbox" id="g2b-m-selall" checked />
+                <span id="g2b-m-count">Select All (${picked.size}/${avail.length})</span>
+              </label>
+              <div style="max-height:34vh; overflow-y:auto; border:1px solid var(--border); border-radius:10px; margin-bottom:12px">${listHtml}</div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px">
+                <button type="button" class="btn btn-primary" id="g2b-m-share-all">↑ Share All</button>
+                <button type="button" class="btn btn-secondary" id="g2b-m-save-all">↓ Save All</button>
+              </div>
+              <button type="button" class="btn btn-secondary btn-full" id="g2b-m-close">Close</button>
+            `
+          );
+          const syncState = () => {
+            const c = document.getElementById('g2b-m-count');
+            if (c) c.textContent = `Select All (${picked.size}/${avail.length})`;
+            const sa = document.getElementById('g2b-m-selall');
+            if (sa) sa.checked = avail.length > 0 && picked.size === avail.length;
+            const dis = picked.size === 0;
+            const b1 = document.getElementById('g2b-m-share-all'); if (b1) b1.disabled = dis;
+            const b2 = document.getElementById('g2b-m-save-all'); if (b2) b2.disabled = dis;
+          };
+          document.getElementById('g2b-m-selall').onchange = (e) => {
+            picked.clear();
+            document.querySelectorAll('.g2b-m-chk').forEach((chk) => {
+              chk.checked = e.target.checked;
+              if (e.target.checked) picked.add(chk.dataset.prd);
+            });
+            syncState();
+          };
+          document.querySelectorAll('.g2b-m-chk').forEach((chk) => {
+            chk.onchange = () => {
+              if (chk.checked) picked.add(chk.dataset.prd); else picked.delete(chk.dataset.prd);
+              syncState();
+            };
+          });
+          const runBatch = async (shareMode) => {
+            const entries = [];
+            for (const prd of Array.from(picked)) {
+              const list = await fetchPeriodPayloads(prd);
+              if (!list) continue;
+              const folder = `FY_${fyLbl}/${prd}`;
+              if (activeMode === 'json') {
+                for (const item of list) entries.push({ path: `${folder}/${item.name}`, data: JSON.stringify(item.data, null, 4) });
               } else {
-                const fc = Number(((j && j.data) || {}).fc || 0);
-                rowStatus[prd] = { state: 'ready', msg: fc ? `${fc} files` : 'Available' };
+                const xml = buildGstr2bExcelXml(list.map((x) => x.data), tp.gstin, prd);
+                entries.push({ path: `${folder}/GSTR2B_${tp.gstin}_${prd}.xls`, data: xml });
               }
-            } catch (e) {
-              rowStatus[prd] = { state: 'err', msg: 'Login required' };
-              GSTUI.toast((e && e.message) || 'Please login to GST Portal first.', 'warning', 3200);
-              updateRowInPlace(prd);
-              break;
             }
-            updateRowInPlace(prd);
-          }
-          refreshBtn.disabled = false;
+            if (!entries.length) { GSTUI.toast('No periods available.', 'warning', 2500); return; }
+            await exportZip(`GSTR2B_${tp.gstin}_FY_${fyLbl}_${activeMode.toUpperCase()}.zip`, entries, shareMode);
+            GSTUI.toast(`${shareMode ? 'Shared' : 'Saved'} ZIP (${picked.size} periods).`, 'success', 2400);
+          };
+          document.getElementById('g2b-m-share-all').onclick = async () => { await runBatch(true); };
+          document.getElementById('g2b-m-save-all').onclick = async () => { await runBatch(false); };
+          document.getElementById('g2b-m-close').onclick = () => GSTUI.closeSheet();
         };
       }
     };

@@ -379,6 +379,50 @@
     return true;
   }
 
+  function uint8ToBase64(u8) {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < u8.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  async function exportBinaryFile(filename, uint8Array, mimeType, shareMode) {
+    const plugins = getPlugins();
+    if (isNativeCapacitor() && plugins.Filesystem) {
+      try {
+        const b64 = uint8ToBase64(uint8Array);
+        const dir = shareMode ? 'CACHE' : 'DOCUMENTS';
+        const writeRes = await plugins.Filesystem.writeFile({
+          path: filename,
+          data: b64,
+          directory: dir,
+        });
+        if (shareMode && plugins.Share) {
+          await plugins.Share.share({
+            title: filename,
+            url: writeRes.uri,
+            dialogTitle: `Share ${filename}`,
+          });
+        }
+        return true;
+      } catch (err) {
+        console.error('Native binary export failed:', err);
+      }
+    }
+    const blob = new Blob([uint8Array], { type: mimeType || 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
+  }
+
   function isDarkThemeActive(themeMode) {
     const mode = String(themeMode || 'system').toLowerCase();
     if (mode === 'dark') return true;
@@ -437,6 +481,7 @@
     requestCaptchaImage,
     copyText,
     exportFile,
+    exportBinaryFile,
     isDarkThemeActive,
     applyThemeChrome,
     initNativeChrome,
