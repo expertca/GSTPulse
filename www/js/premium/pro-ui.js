@@ -731,14 +731,10 @@
             .map((c) => {
               const CHLN_STATUS_MAP = { S: 'Paid', F: 'Failed' };
               const CHLN_MODE_MAP = { EPY: 'E-Payment', OTC: 'Over The Counter', NER: 'NEFT/RTGS' };
-              const CHLN_SUB_MODE_MAP = { CA: 'Cash', CQ: 'Cheque', DD: 'Demand Draft', IB: 'Net Banking', DC: 'Debit Card', CC: 'Credit Card', UP: 'UPI' };
               const rawDt = String(c.payment_dt || c.pymntDt || c.chln_cre_dt || '-').trim();
               const dtStr = rawDt.split(/[ T]/)[0] || '-';
               const rawMode = String(c.payment_mod || '').trim().toUpperCase();
-              const modeLabel = CHLN_MODE_MAP[rawMode] || (rawMode ? rawMode : '-');
-              const rawSub = String(c.sub_pay_mod || c.sub_pay_mode || c.subPayMod || c.sub_mode || c.subMode || '').trim().toUpperCase();
-              const subLabel = CHLN_SUB_MODE_MAP[rawSub] || rawSub;
-              const fullModeStr = subLabel ? `${modeLabel} · ${subLabel}` : modeLabel;
+              const fullModeStr = CHLN_MODE_MAP[rawMode] || (rawMode ? rawMode : '-');
               const rawStatus = String(c.status || '').trim().toUpperCase();
               const statusLabel = CHLN_STATUS_MAP[rawStatus] || (rawStatus ? rawStatus : 'Unknown');
               const chipCls = rawStatus === 'S' ? 'chln-chip-paid' : rawStatus === 'F' ? 'chln-chip-failed' : 'chln-chip-other';
