@@ -26,3 +26,9 @@ Output APK: `android\app\build\outputs\apk\debug\GSTPulse-v2.0.20-debug.apk`
 - **Matrix Toolbar:** Positioned `Refresh` on the left and `Full Refresh` on the right (`justify-content: space-between`).
 - **GSTR-2B Workspace:** Switched downloads to `GSTHttp.exportFile` for Android save/share, updated rows in place on Refresh (no flash/scroll jump), and replaced `GTR2B-002` with `Not Available`.
 - **GSTR-2B Select Multiple Modal:** Automatically hides `Not Available` rows, updates checkbox/count state in place, and renames buttons to `Save Selected JSON`, `Save Selected Excel`, and `Close`.
+
+### v2.0.22
+- **Version Sync Fix:** Bumped `APP_VERSION` across `package.json`, `www/js/config.js`, `www/index.html`, and `scripts/copy-vendor.js` to `2.0.22` to stop false update prompts.
+- **GSTR-2B Real Excel Export:** Implemented zero-dependency SpreadsheetML `.xls` export with Summary, B2B, B2BA, CDNR, CDNRA, ISD, IMPG, and IMPGSEZ worksheets directly from GSTR-2B JSON payloads.
+- **GSTR-2B Organized Folder ZIP:** Added pure-JS ZIP builder (STORE + CRC-32) bundling selected periods into `FY_<YYYY-YY>/<MMYYYY>/` folders.
+- **Dedicated Save & Share:** Added separate Save and Share actions for single-period JSON/Excel and batch ZIP exports.

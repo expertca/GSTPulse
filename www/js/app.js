@@ -8024,13 +8024,189 @@
       return r.json();
     };
 
-    const saveJsonFile = async (obj, filename) => {
-      const content = JSON.stringify(obj, null, 4);
-      if (window.GSTHttp && typeof GSTHttp.exportFile === 'function') {
-        await GSTHttp.exportFile(filename, content, 'application/json');
-        return;
+    const xmlEsc = (v) => String(v === undefined || v === null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+    const numVal = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : 0;
+    };
+
+    const buildSheetXml = (name, headers, rows) => {
+      const hdr = `<Row>${headers.map((h) => `<Cell><Data ss:Type="String">${xmlEsc(h)}</Data></Cell>`).join('')}</Row>`;
+      const body = rows.map((row) =>
+        `<Row>${row.map((c) => {
+          const isNum = typeof c === 'number' && Number.isFinite(c);
+          return `<Cell><Data ss:Type="${isNum ? 'Number' : 'String'}">${xmlEsc(isNum ? c : (c ?? ''))}</Data></Cell>`;
+        }).join('')}</Row>`
+      ).join('');
+      return `<Worksheet ss:Name="${xmlEsc(String(name).slice(0, 31))}"><Table>${hdr}${body}</Table></Worksheet>`;
+    };
+
+    const buildGstr2bExcelXml = (payloads, gstin, prd) => {
+      const b2bRows = [];
+      const b2baRows = [];
+      const cdnrRows = [];
+      const cdnraRows = [];
+      const isdRows = [];
+      const impgRows = [];
+      const impgsezRows = [];
+      let sumTx = 0, sumIgst = 0, sumCgst = 0, sumSgst = 0, sumCess = 0;
+
+      for (const p of payloads) {
+        const docdata = (p && p.data && p.data.docdata) || {};
+        for (const sup of (docdata.b2b || [])) {
+          for (const inv of (sup.inv || [])) {
+            const items = inv.items || [{}];
+            for (const it of items) {
+              const tx = numVal(it.txval ?? inv.txval);
+              const ig = numVal(it.igst ?? inv.igst);
+              const cg = numVal(it.cgst ?? inv.cgst);
+              const sg = numVal(it.sgst ?? inv.sgst);
+              const cs = numVal(it.cess ?? inv.cess);
+              sumTx += tx; sumIgst += ig; sumCgst += cg; sumSgst += sg; sumCess += cs;
+              b2bRows.push([sup.ctin || '', sup.trdnm || '', inv.inum || '', inv.typ || '', inv.dt || '', numVal(inv.val), inv.pos || '', inv.rev || '', numVal(it.rt), tx, ig, cg, sg, cs, sup.supprd || '', sup.supfildt || '', inv.itcavl || '', inv.rsn || '']);
+            }
+          }
+        }
+        for (const sup of (docdata.b2ba || [])) {
+          for (const inv of (sup.inv || [])) {
+            const items = inv.items || [{}];
+            for (const it of items) {
+              b2baRows.push([inv.oinum || '', inv.oidt || '', sup.ctin || '', sup.trdnm || '', inv.inum || '', inv.dt || '', numVal(inv.val), numVal(it.rt), numVal(it.txval ?? inv.txval), numVal(it.igst ?? inv.igst), numVal(it.cgst ?? inv.cgst), numVal(it.sgst ?? inv.sgst), numVal(it.cess ?? inv.cess), sup.supprd || '', sup.supfildt || '', inv.itcavl || '']);
+            }
+          }
+        }
+        for (const sup of (docdata.cdnr || [])) {
+          for (const nt of (sup.nt || [])) {
+            const items = nt.items || [{}];
+            for (const it of items) {
+              cdnrRows.push([sup.ctin || '', sup.trdnm || '', nt.ntnum || '', nt.typ || '', nt.dt || '', numVal(nt.val), numVal(it.rt), numVal(it.txval ?? nt.txval), numVal(it.igst ?? nt.igst), numVal(it.cgst ?? nt.cgst), numVal(it.sgst ?? nt.sgst), numVal(it.cess ?? nt.cess), sup.supprd || '', sup.supfildt || '', nt.itcavl || '']);
+            }
+          }
+        }
+        for (const sup of (docdata.cdnra || [])) {
+          for (const nt of (sup.nt || [])) {
+            const items = nt.items || [{}];
+            for (const it of items) {
+              cdnraRows.push([nt.ontnum || '', nt.ontdt || '', sup.ctin || '', sup.trdnm || '', nt.ntnum || '', nt.typ || '', nt.dt || '', numVal(nt.val), numVal(it.rt), numVal(it.txval ?? nt.txval), numVal(it.igst ?? nt.igst), numVal(it.cgst ?? nt.cgst), numVal(it.sgst ?? nt.sgst), numVal(it.cess ?? nt.cess), sup.supprd || '', sup.supfildt || '', nt.itcavl || '']);
+            }
+          }
+        }
+        for (const sup of (docdata.isd || [])) {
+          for (const d of (sup.doclist || [])) {
+            isdRows.push([sup.ctin || '', sup.trdnm || '', d.doctyp || '', d.docnum || '', d.docdt || '', numVal(d.igst), numVal(d.cgst), numVal(d.sgst), numVal(d.cess), sup.supprd || '', sup.supfildt || '', d.itcelg || '']);
+          }
+        }
+        for (const b of (docdata.impg || [])) {
+          impgRows.push([b.refdt || '', b.portcode || '', b.boenum || '', b.boedt || '', numVal(b.txval), numVal(b.igst), numVal(b.cess)]);
+        }
+        for (const sup of (docdata.impgsez || [])) {
+          for (const b of (sup.boe || [])) {
+            impgsezRows.push([sup.ctin || '', sup.trdnm || '', b.refdt || '', b.portcode || '', b.boenum || '', b.boedt || '', numVal(b.txval), numVal(b.igst), numVal(b.cess)]);
+          }
+        }
       }
-      const blob = new Blob([content], { type: 'application/json' });
+
+      const sumRows = [
+        ['GSTIN', gstin, 'Return Period', prd],
+        ['B2B Records', b2bRows.length, 'B2BA Records', b2baRows.length],
+        ['CDNR Records', cdnrRows.length, 'CDNRA Records', cdnraRows.length],
+        ['ISD Records', isdRows.length, 'IMPG / IMPGSEZ', `${impgRows.length} / ${impgsezRows.length}`],
+        ['B2B Taxable Value', sumTx, 'IGST', sumIgst],
+        ['CGST', sumCgst, 'SGST', sumSgst],
+        ['Cess', sumCess, '', ''],
+      ];
+
+      return `<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?>` +
+        `<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">` +
+        buildSheetXml('Summary', ['Metric', 'Value', 'Metric 2', 'Value 2'], sumRows) +
+        buildSheetXml('B2B', ['Supplier GSTIN', 'Trade/Legal Name', 'Invoice No', 'Type', 'Date', 'Value', 'POS', 'RCM', 'Rate', 'Taxable', 'IGST', 'CGST', 'SGST', 'Cess', 'Period', 'Filing Date', 'ITC Avl', 'Reason'], b2bRows) +
+        buildSheetXml('B2BA', ['Orig Inv No', 'Orig Date', 'Supplier GSTIN', 'Trade/Legal Name', 'Inv No', 'Date', 'Value', 'Rate', 'Taxable', 'IGST', 'CGST', 'SGST', 'Cess', 'Period', 'Filing Date', 'ITC Avl'], b2baRows) +
+        buildSheetXml('CDNR', ['Supplier GSTIN', 'Trade/Legal Name', 'Note No', 'Type', 'Date', 'Value', 'Rate', 'Taxable', 'IGST', 'CGST', 'SGST', 'Cess', 'Period', 'Filing Date', 'ITC Avl'], cdnrRows) +
+        buildSheetXml('CDNRA', ['Orig Note No', 'Orig Date', 'Supplier GSTIN', 'Trade/Legal Name', 'Note No', 'Type', 'Date', 'Value', 'Rate', 'Taxable', 'IGST', 'CGST', 'SGST', 'Cess', 'Period', 'Filing Date', 'ITC Avl'], cdnraRows) +
+        buildSheetXml('ISD', ['ISD GSTIN', 'Trade/Legal Name', 'Doc Type', 'Doc No', 'Doc Date', 'IGST', 'CGST', 'SGST', 'Cess', 'Period', 'Filing Date', 'ITC Elg'], isdRows) +
+        buildSheetXml('IMPG', ['Ref Date', 'Port Code', 'BOE No', 'BOE Date', 'Taxable', 'IGST', 'Cess'], impgRows) +
+        buildSheetXml('IMPGSEZ', ['Supplier GSTIN', 'Trade/Legal Name', 'Ref Date', 'Port Code', 'BOE No', 'BOE Date', 'Taxable', 'IGST', 'Cess'], impgsezRows) +
+        `</Workbook>`;
+    };
+
+    // Pure-JS STORE ZIP builder (Uint8Array + DataView + CRC32)
+    const crc32Table = (() => {
+      const t = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        t[i] = c >>> 0;
+      }
+      return t;
+    })();
+    const crc32 = (u8) => {
+      let c = 0xFFFFFFFF;
+      for (let i = 0; i < u8.length; i++) c = crc32Table[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
+      return (c ^ 0xFFFFFFFF) >>> 0;
+    };
+    const buildZipBlob = (entries) => {
+      const enc = new TextEncoder();
+      const parts = [];
+      const central = [];
+      let offset = 0;
+      for (const e of entries) {
+        const nameBytes = enc.encode(e.path);
+        const dataBytes = e.data instanceof Uint8Array ? e.data : enc.encode(String(e.data));
+        const crc = crc32(dataBytes);
+        const lh = new Uint8Array(30 + nameBytes.length);
+        const ldv = new DataView(lh.buffer);
+        ldv.setUint32(0, 0x04034b50, true);
+        ldv.setUint16(4, 20, true);
+        ldv.setUint16(6, 0, true);
+        ldv.setUint16(8, 0, true);
+        ldv.setUint32(14, crc, true);
+        ldv.setUint32(18, dataBytes.length, true);
+        ldv.setUint32(22, dataBytes.length, true);
+        ldv.setUint16(26, nameBytes.length, true);
+        lh.set(nameBytes, 30);
+        parts.push(lh, dataBytes);
+
+        const ch = new Uint8Array(46 + nameBytes.length);
+        const cdv = new DataView(ch.buffer);
+        cdv.setUint32(0, 0x02014b50, true);
+        cdv.setUint16(4, 20, true);
+        cdv.setUint16(6, 20, true);
+        cdv.setUint16(8, 0, true);
+        cdv.setUint16(10, 0, true);
+        cdv.setUint32(16, crc, true);
+        cdv.setUint32(20, dataBytes.length, true);
+        cdv.setUint32(24, dataBytes.length, true);
+        cdv.setUint16(28, nameBytes.length, true);
+        cdv.setUint32(42, offset, true);
+        ch.set(nameBytes, 46);
+        central.push(ch);
+        offset += lh.length + dataBytes.length;
+      }
+      const cSize = central.reduce((a, b) => a + b.length, 0);
+      const eocd = new Uint8Array(22);
+      const edv = new DataView(eocd.buffer);
+      edv.setUint32(0, 0x06054b50, true);
+      edv.setUint16(8, entries.length, true);
+      edv.setUint16(10, entries.length, true);
+      edv.setUint32(12, cSize, true);
+      edv.setUint32(16, offset, true);
+      return new Blob([...parts, ...central, eocd], { type: 'application/zip' });
+    };
+
+    const deliverBlob = async (blob, filename, shareMode) => {
+      if (shareMode && navigator.share) {
+        try {
+          const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+          if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+            await navigator.share({ title: filename, files: [file] });
+            return;
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+        }
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -8039,6 +8215,34 @@
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
+    };
+
+    const saveTextFile = async (filename, content, mime, shareMode) => {
+      if (!shareMode && window.GSTHttp && typeof GSTHttp.exportFile === 'function') {
+        await GSTHttp.exportFile(filename, content, mime);
+        return;
+      }
+      await deliverBlob(new Blob([content], { type: mime }), filename, shareMode);
+    };
+
+    const fetchPeriodPayloads = async (prd) => {
+      const base = `/gstr2b/auth/api/gstr2b/getjson?rtnprd=${encodeURIComponent(prd)}`;
+      const first = await g2bRequest(base);
+      if (first && Object.prototype.hasOwnProperty.call(first, 'status_cd') && String(first.status_cd) === '0') {
+        rowStatus[prd] = { state: 'na', msg: 'Not Available' };
+        updateRowInPlace(prd);
+        return null;
+      }
+      const d = (first && first.data) || {};
+      const fc = Number(d.fc || 0);
+      const list = [{ name: fc ? `returns_R2B_${tp.gstin}_${prd}_summary.json` : `returns_R2B_${tp.gstin}_${prd}.json`, data: first }];
+      for (let fn = 1; fn < fc; fn++) {
+        const part = await g2bRequest(`${base}&fn=${fn}`);
+        list.push({ name: `returns_R2B_${tp.gstin}_${prd}_${fn}.json`, data: part });
+      }
+      rowStatus[prd] = { state: 'ready', msg: fc ? `${fc} files` : 'Available' };
+      updateRowInPlace(prd);
+      return list;
     };
 
     const badgeHtmlFor = (st) => {
@@ -8057,32 +8261,6 @@
       if (sEl) sEl.textContent = prd + (st.msg ? ' · ' + st.msg : '');
     };
 
-    const downloadOneJson = async (prd) => {
-      const base = `/gstr2b/auth/api/gstr2b/getjson?rtnprd=${encodeURIComponent(prd)}`;
-      const first = await g2bRequest(base);
-      if (first && Object.prototype.hasOwnProperty.call(first, 'status_cd') && String(first.status_cd) === '0') {
-        const msg = (first.error && first.error.message) || 'Not Available';
-        rowStatus[prd] = { state: 'na', msg: 'Not Available' };
-        updateRowInPlace(prd);
-        GSTUI.toast(msg, 'warning', 3500);
-        return false;
-      }
-      const d = (first && first.data) || {};
-      const fc = Number(d.fc || 0);
-      if (!fc) {
-        await saveJsonFile(first, `returns_R2B_${tp.gstin}_${prd}.json`);
-      } else {
-        await saveJsonFile(first, `returns_R2B_${tp.gstin}_${prd}_summary.json`);
-        for (let fn = 1; fn < fc; fn++) {
-          const part = await g2bRequest(`${base}&fn=${fn}`);
-          await saveJsonFile(part, `returns_R2B_${tp.gstin}_${prd}_${fn}.json`);
-        }
-      }
-      rowStatus[prd] = { state: 'ready', msg: fc ? `${fc} files` : 'Saved' };
-      updateRowInPlace(prd);
-      return true;
-    };
-
     const renderWs = () => {
       const fyLbl = `${activeFy}-${String(activeFy + 1).slice(-2)}`;
       const rowsHtml = months
@@ -8091,15 +8269,16 @@
           const prd = `${m.key}${calYr}`;
           const st = rowStatus[prd] || { state: 'idle', msg: '' };
           return `
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:11px 12px; border-bottom:1px solid var(--border)">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; border-bottom:1px solid var(--border)">
               <div style="min-width:0">
                 <div style="font-weight:700; font-size:13.5px">${GSTUI.esc(m.short)} ${calYr}</div>
                 <div class="mono" data-g2b-sub="${prd}" style="font-size:10.5px; color:var(--text-muted)">${prd}${st.msg ? ' · ' + GSTUI.esc(st.msg) : ''}</div>
               </div>
-              <div style="display:flex; align-items:center; gap:6px; flex-shrink:0">
+              <div style="display:flex; align-items:center; gap:5px; flex-shrink:0">
                 <span data-g2b-badge="${prd}">${badgeHtmlFor(st)}</span>
-                <button type="button" class="copy-pill" data-g2b-dl-json="${prd}" style="padding:4px 9px; font-size:11px">JSON</button>
-                <button type="button" class="copy-pill" data-g2b-dl-xlsx="${prd}" style="padding:4px 9px; font-size:11px">Excel</button>
+                <button type="button" class="copy-pill" data-g2b-dl-json="${prd}" style="padding:4px 7px; font-size:10.5px">JSON</button>
+                <button type="button" class="copy-pill" data-g2b-dl-xlsx="${prd}" style="padding:4px 7px; font-size:10.5px">Excel</button>
+                <button type="button" class="copy-pill" data-g2b-share-xlsx="${prd}" style="padding:4px 7px; font-size:10.5px" title="Share Excel">Share</button>
               </div>
             </div>
           `;
@@ -8138,6 +8317,48 @@
       const backBtn = document.getElementById('g2b-ws-back');
       if (backBtn) backBtn.onclick = () => render();
 
+      const handleSingleJson = async (prd) => {
+        try {
+          const list = await fetchPeriodPayloads(prd);
+          if (!list) {
+            GSTUI.toast(`GSTR-2B ${prd}: Not Available`, 'warning', 3000);
+            return;
+          }
+          for (const item of list) {
+            await saveTextFile(item.name, JSON.stringify(item.data, null, 4), 'application/json', false);
+          }
+          GSTUI.toast(`Saved GSTR-2B ${prd} JSON (${list.length} file${list.length > 1 ? 's' : ''}).`, 'success', 2400);
+        } catch (err) {
+          GSTUI.toast((err && err.message) || 'Login required / download failed.', 'error', 3200);
+        }
+      };
+
+      const handleSingleExcel = async (prd, shareMode) => {
+        try {
+          const list = await fetchPeriodPayloads(prd);
+          if (!list) {
+            GSTUI.toast(`GSTR-2B ${prd}: Not Available`, 'warning', 3000);
+            return;
+          }
+          const xml = buildGstr2bExcelXml(list.map((x) => x.data), tp.gstin, prd);
+          const fn = `GSTR2B_${tp.gstin}_${prd}.xls`;
+          await saveTextFile(fn, xml, 'application/vnd.ms-excel', shareMode);
+          GSTUI.toast(`${shareMode ? 'Shared' : 'Saved'} ${fn}`, 'success', 2400);
+        } catch (err) {
+          GSTUI.toast((err && err.message) || 'Login required / Excel export failed.', 'error', 3200);
+        }
+      };
+
+      main.querySelectorAll('[data-g2b-dl-json]').forEach((btn) => {
+        btn.onclick = async () => { btn.disabled = true; await handleSingleJson(btn.dataset.g2bDlJson); btn.disabled = false; };
+      });
+      main.querySelectorAll('[data-g2b-dl-xlsx]').forEach((btn) => {
+        btn.onclick = async () => { btn.disabled = true; await handleSingleExcel(btn.dataset.g2bDlXlsx, false); btn.disabled = false; };
+      });
+      main.querySelectorAll('[data-g2b-share-xlsx]').forEach((btn) => {
+        btn.onclick = async () => { btn.disabled = true; await handleSingleExcel(btn.dataset.g2bShareXlsx, true); btn.disabled = false; };
+      });
+
       const multiBtn = document.getElementById('g2b-ws-multi');
       if (multiBtn) {
         multiBtn.onclick = () => {
@@ -8173,14 +8394,16 @@
                 <input type="checkbox" id="g2b-m-selall" ${availableMonths.length > 0 ? 'checked' : ''} ${availableMonths.length === 0 ? 'disabled' : ''} />
                 <span id="g2b-m-count">Select All (${picked.size}/${availableMonths.length})</span>
               </label>
-              <div style="max-height:36vh; overflow-y:auto; border:1px solid var(--border); border-radius:10px; margin-bottom:12px">
+              <div style="max-height:34vh; overflow-y:auto; border:1px solid var(--border); border-radius:10px; margin-bottom:12px">
                 ${listHtml}
               </div>
-              <div style="display:grid; gap:8px">
-                <button type="button" class="btn btn-primary btn-full" id="g2b-modal-all-json" ${picked.size === 0 ? 'disabled' : ''}>Save Selected JSON</button>
-                <button type="button" class="btn btn-secondary btn-full" id="g2b-modal-all-xlsx" ${picked.size === 0 ? 'disabled' : ''}>Save Selected Excel</button>
-                <button type="button" class="btn btn-secondary btn-full" id="g2b-modal-close">Close</button>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px">
+                <button type="button" class="btn btn-primary" id="g2b-modal-save-json" ${picked.size === 0 ? 'disabled' : ''}>Save ZIP (JSON)</button>
+                <button type="button" class="btn btn-secondary" id="g2b-modal-share-json" ${picked.size === 0 ? 'disabled' : ''}>Share ZIP (JSON)</button>
+                <button type="button" class="btn btn-primary" id="g2b-modal-save-xlsx" ${picked.size === 0 ? 'disabled' : ''}>Save ZIP (Excel)</button>
+                <button type="button" class="btn btn-secondary" id="g2b-modal-share-xlsx" ${picked.size === 0 ? 'disabled' : ''}>Share ZIP (Excel)</button>
               </div>
+              <button type="button" class="btn btn-secondary btn-full" id="g2b-modal-close">Close</button>
             `
           );
 
@@ -8189,10 +8412,11 @@
             if (countEl) countEl.textContent = `Select All (${picked.size}/${availableMonths.length})`;
             const selAllEl = document.getElementById('g2b-m-selall');
             if (selAllEl) selAllEl.checked = availableMonths.length > 0 && picked.size === availableMonths.length;
-            const jBtn = document.getElementById('g2b-modal-all-json');
-            if (jBtn) jBtn.disabled = picked.size === 0;
-            const xBtn = document.getElementById('g2b-modal-all-xlsx');
-            if (xBtn) xBtn.disabled = picked.size === 0;
+            const dis = picked.size === 0;
+            ['g2b-modal-save-json', 'g2b-modal-share-json', 'g2b-modal-save-xlsx', 'g2b-modal-share-xlsx'].forEach((id) => {
+              const b = document.getElementById(id);
+              if (b) b.disabled = dis;
+            });
           };
 
           const selAll = document.getElementById('g2b-m-selall');
@@ -8214,53 +8438,51 @@
             };
           });
 
-          const allJsonBtn = document.getElementById('g2b-modal-all-json');
-          if (allJsonBtn) {
-            allJsonBtn.onclick = async () => {
-              allJsonBtn.disabled = true;
-              let saved = 0;
-              for (const prd of Array.from(picked)) {
-                try {
-                  if (await downloadOneJson(prd)) saved++;
-                } catch (err) {
-                  GSTUI.toast((err && err.message) || 'Login required / download failed.', 'error', 3200);
-                  break;
+          const runBatchZip = async (fmt, shareMode) => {
+            const entries = [];
+            let count = 0;
+            for (const prd of Array.from(picked)) {
+              try {
+                const list = await fetchPeriodPayloads(prd);
+                if (!list) continue;
+                count++;
+                const folder = `FY_${fyLbl}/${prd}`;
+                if (fmt === 'json') {
+                  for (const item of list) {
+                    entries.push({ path: `${folder}/${item.name}`, data: JSON.stringify(item.data, null, 4) });
+                  }
+                } else {
+                  const xml = buildGstr2bExcelXml(list.map((x) => x.data), tp.gstin, prd);
+                  entries.push({ path: `${folder}/GSTR2B_${tp.gstin}_${prd}.xls`, data: xml });
                 }
+              } catch (err) {
+                GSTUI.toast((err && err.message) || 'Login required / export failed.', 'error', 3200);
+                break;
               }
-              GSTUI.toast(`Saved ${saved} GSTR-2B period(s).`, 'success', 2500);
-              allJsonBtn.disabled = picked.size === 0;
-            };
-          }
-          const allXlsxBtn = document.getElementById('g2b-modal-all-xlsx');
-          if (allXlsxBtn) {
-            allXlsxBtn.onclick = () => {
-              GSTUI.toast(`Excel export queued (${picked.size} period(s)).`, 'info', 2200);
-            };
-          }
+            }
+            if (!entries.length) {
+              GSTUI.toast('No available GSTR-2B records to export.', 'warning', 2800);
+              return;
+            }
+            const zipBlob = buildZipBlob(entries);
+            const zipName = `GSTR2B_${tp.gstin}_FY_${fyLbl}_${fmt.toUpperCase()}.zip`;
+            await deliverBlob(zipBlob, zipName, shareMode);
+            GSTUI.toast(`${shareMode ? 'Shared' : 'Saved'} ${zipName} (${count} period${count > 1 ? 's' : ''}).`, 'success', 2800);
+          };
+
+          const sj = document.getElementById('g2b-modal-save-json');
+          if (sj) sj.onclick = async () => { sj.disabled = true; await runBatchZip('json', false); syncModalState(); };
+          const shj = document.getElementById('g2b-modal-share-json');
+          if (shj) shj.onclick = async () => { shj.disabled = true; await runBatchZip('json', true); syncModalState(); };
+          const sx = document.getElementById('g2b-modal-save-xlsx');
+          if (sx) sx.onclick = async () => { sx.disabled = true; await runBatchZip('excel', false); syncModalState(); };
+          const shx = document.getElementById('g2b-modal-share-xlsx');
+          if (shx) shx.onclick = async () => { shx.disabled = true; await runBatchZip('excel', true); syncModalState(); };
+
           const closeBtn = document.getElementById('g2b-modal-close');
           if (closeBtn) closeBtn.onclick = () => GSTUI.closeSheet();
         };
       }
-
-      main.querySelectorAll('[data-g2b-dl-json]').forEach((btn) => {
-        btn.onclick = async () => {
-          const prd = btn.dataset.g2bDlJson;
-          btn.disabled = true;
-          try {
-            if (await downloadOneJson(prd)) GSTUI.toast(`Saved GSTR-2B ${prd} JSON.`, 'success', 2000);
-          } catch (err) {
-            GSTUI.toast((err && err.message) || 'Login required / download failed.', 'error', 3200);
-          } finally {
-            btn.disabled = false;
-          }
-        };
-      });
-
-      main.querySelectorAll('[data-g2b-dl-xlsx]').forEach((btn) => {
-        btn.onclick = () => {
-          GSTUI.toast(`GSTR-2B ${btn.dataset.g2bDlXlsx} Excel export queued.`, 'info', 2200);
-        };
-      });
 
       const refreshBtn = document.getElementById('g2b-ws-refresh');
       if (refreshBtn) {
