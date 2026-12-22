@@ -397,7 +397,7 @@
           }
           GSTUI.closeSheet();
           GSTUI.toast(
-            shareZip ? `Sharing ${zipName}...` : `Saved ${zipName} to Download/GSTPulse`,
+            shareZip ? `Sharing ${zipName}...` : `Saved ${zipName} to Download/GSTPulse/Saved`,
             'success'
           );
         } catch (err) {

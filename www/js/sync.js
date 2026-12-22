@@ -120,7 +120,7 @@
       resolvedGstType = prof.gstType || resolvedGstType;
       tpPatch.status = prof.status;
       if (prof.activeFrom) tpPatch.activeFrom = prof.activeFrom;
-      tpPatch.cancelledOn = prof.cancelledOn;
+      tpPatch.cancelledOn = /cancel/i.test(String(prof.status || '')) ? (prof.cancelledOn || '') : '';
       tpPatch.einvoice = prof.einvoice;
       if (prof.constitution) tpPatch.constitution = prof.constitution;
       if (prof.address) tpPatch.address = prof.address;

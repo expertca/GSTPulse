@@ -32,6 +32,8 @@
     kpis: { all: 0, active: 0, filed: 0, pending: 0, overdue: 0 },
     activeSession: null, // { gstin, bname, utype, regType, Llogin }
     sessionBubbleMinimized: true,
+    errorLogFilter: 'ALL',
+    errorLogPrevTab: 'settings',
     clientDetail: null, // { gstin, activeTab, fy, prevTab, prevScrollTop }
     returnView: null, // { gstin, retRow, fy, uPref }
     ledgerView: null, // { gstin, ledgerType, fy }
@@ -46,16 +48,19 @@
   // ------------------ OPTIONAL ERROR & CRASH LOG (SENSITIVE-DATA FILTERED) ------------------
   const ERROR_LOG_STORAGE_KEY = 'gstpulse_error_log_v1';
 
-  function scrubSensitiveText(raw) {
+  function scrubSensitiveText(raw, maxLen = 600) {
     let s = String(raw || '');
     s = s.replace(/(password|passwd|pwd|passphrase|pin|token|authtoken|cookie|set-cookie|authorization|secret|captcha)["']?\s*[:=]\s*["']?[^\s"',;}{]+/gi, '$1=[FILTERED]');
     s = s.replace(/AuthToken=[^;\s]+/gi, 'AuthToken=[FILTERED]');
     s = s.replace(/CaptchaCookie=[^;\s]+/gi, 'CaptchaCookie=[FILTERED]');
     s = s.replace(/ak_bmsc=[^;\s]+/gi, 'ak_bmsc=[FILTERED]');
-    return s.slice(0, 500);
+    return s.slice(0, maxLen);
   }
 
-  function recordAppErrorLog(kind, message) {
+  let __recordingErrLog = false;
+  function recordAppErrorLog(kind, message, meta = {}) {
+    if (__recordingErrLog) return;
+    __recordingErrLog = true;
     try {
       if (!AppState || !AppState.settings || !AppState.settings.errorLogEnabled) return;
       const list = JSON.parse(localStorage.getItem(ERROR_LOG_STORAGE_KEY) || '[]');
@@ -63,21 +68,42 @@
       arr.unshift({
         ts: new Date().toISOString(),
         kind: String(kind || 'error'),
-        msg: scrubSensitiveText(message),
+        msg: scrubSensitiveText(message, 800),
+        stack: meta && meta.stack ? scrubSensitiveText(meta.stack, 4000) : '',
+        source: meta && meta.source ? scrubSensitiveText(meta.source, 300) : '',
+        view: (AppState && AppState.tab) || '',
+        version: (global.GSTConfig && GSTConfig.APP_VERSION) || '',
       });
-      localStorage.setItem(ERROR_LOG_STORAGE_KEY, JSON.stringify(arr.slice(0, 80)));
-    } catch {}
+      localStorage.setItem(ERROR_LOG_STORAGE_KEY, JSON.stringify(arr.slice(0, 100)));
+    } catch {} finally {
+      __recordingErrLog = false;
+    }
   }
 
   if (!global.__gstpulseErrHooked) {
     global.__gstpulseErrHooked = true;
     global.addEventListener('error', (ev) => {
-      recordAppErrorLog('error', (ev && ev.message) || 'Uncaught error');
+      const src = ev && ev.filename ? `${ev.filename}:${ev.lineno || 0}:${ev.colno || 0}` : '';
+      const stk = ev && ev.error && ev.error.stack ? ev.error.stack : '';
+      recordAppErrorLog('error', (ev && ev.message) || 'Uncaught error', { stack: stk, source: src });
     });
     global.addEventListener('unhandledrejection', (ev) => {
       const reason = ev && ev.reason;
-      recordAppErrorLog('rejection', (reason && reason.message) || String(reason || 'Unhandled rejection'));
+      const msg = (reason && reason.message) || String(reason || 'Unhandled rejection');
+      const stk = reason && reason.stack ? reason.stack : '';
+      recordAppErrorLog('rejection', msg, { stack: stk });
     });
+    if (global.console && typeof global.console.error === 'function') {
+      const origConsoleError = global.console.error.bind(global.console);
+      global.console.error = (...args) => {
+        origConsoleError(...args);
+        if (!__recordingErrLog) {
+          const msg = args.map((a) => (a instanceof Error ? a.message : (typeof a === 'object' ? (()=>{try{return JSON.stringify(a);}catch{return String(a);}})() : String(a)))).join(' ');
+          const errObj = args.find((a) => a instanceof Error && a.stack);
+          recordAppErrorLog('console', msg, { stack: errObj ? errObj.stack : '' });
+        }
+      };
+    }
   }
 
   function isWorkspaceBusy() {
@@ -468,6 +494,24 @@
       return;
     }
 
+    if (AppState.tab === 'error_log_view') {
+      if (brandWrap) {
+        brandWrap.innerHTML = `
+          <button type="button" class="hdr-back-btn" id="btn-err-log-back" aria-label="Back to Settings">
+            ${GSTUI.ICONS.arrowLeft}
+          </button>
+          <div style="flex:1; min-width:0; overflow:hidden">
+            <div class="brand-title" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">Error &amp; Crash Log</div>
+            <div class="brand-sub" style="display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">Local diagnostics · sensitive values filtered</div>
+          </div>
+        `;
+        const backBtn = document.getElementById('btn-err-log-back');
+        if (backBtn) backBtn.onclick = () => switchTab(AppState.errorLogPrevTab || 'settings');
+      }
+      actions.innerHTML = '';
+      return;
+    }
+
     if (AppState.tab === 'gstr3b_view' && AppState.gstr3bView) {
       const gv = AppState.gstr3bView;
       const tp = AppState.taxpayers.find((t) => t.gstin === gv.gstin);
@@ -714,6 +758,8 @@
       AppState.tab === 'cmp08_view' ||
       AppState.tab === 'gstr7_view'
         ? ((AppState.clientDetail && AppState.clientDetail.prevTab) || 'tracker')
+        : AppState.tab === 'error_log_view'
+        ? (AppState.errorLogPrevTab || 'settings')
         : AppState.tab;
     document.querySelectorAll('.nav-item').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.tab === activeNavTab);
@@ -810,6 +856,36 @@
         bindArnInputs();
       } else if (AppState.tab === 'matrix') {
         main.innerHTML = GSTUI.renderMatrixView(AppState);
+      } else if (AppState.tab === 'error_log_view') {
+        let logs = [];
+        try { logs = JSON.parse(localStorage.getItem(ERROR_LOG_STORAGE_KEY) || '[]'); } catch {}
+        main.innerHTML = GSTUI.renderErrorLogView({
+          logs: Array.isArray(logs) ? logs : [],
+          filter: AppState.errorLogFilter || 'ALL',
+          appVersion: (global.GSTConfig && GSTConfig.APP_VERSION) || '',
+        });
+        main.querySelectorAll('[data-err-filter]').forEach((b) => {
+          b.onclick = () => {
+            AppState.errorLogFilter = b.dataset.errFilter || 'ALL';
+            render();
+          };
+        });
+        const fmtLogsText = (arr) => arr.map((l) => `[${l.ts || ''}] [${String(l.kind || 'error').toUpperCase()}]${l.view ? ` [view:${l.view}]` : ''}${l.version ? ` [v${l.version}]` : ''}\n${l.msg || ''}${l.source ? `\nSource: ${l.source}` : ''}${l.stack ? `\n${l.stack}` : ''}`).join('\n\n----------------------------------------\n\n');
+        const cBtn = document.getElementById('btn-err-copy');
+        if (cBtn) cBtn.onclick = async () => { await GSTHttp.copyText(fmtLogsText(logs)); GSTUI.toast('Error log copied.', 'success'); };
+        const eBtn = document.getElementById('btn-err-export');
+        if (eBtn) eBtn.onclick = async () => {
+          const stamp = new Date().toISOString().slice(0, 10);
+          const fn = `GSTPulse-Error-Log-${stamp}.txt`;
+          await GSTHttp.exportFile(fn, fmtLogsText(logs), 'text/plain;charset=utf-8', { share: false, saveToDownloads: true, openAfterSave: false });
+          GSTUI.toast(`Saved to Download/GSTPulse/Saved/${fn}`, 'success', 2800);
+        };
+        const clrBtn = document.getElementById('btn-err-clear');
+        if (clrBtn) clrBtn.onclick = () => {
+          localStorage.removeItem(ERROR_LOG_STORAGE_KEY);
+          GSTUI.toast('Error log cleared.', 'success');
+          render();
+        };
       } else {
         main.innerHTML = GSTUI.renderSettingsView({
           settings: AppState.settings,
@@ -825,6 +901,7 @@
         bindSettingsInputs();
       }
     } catch (renderErr) {
+      recordAppErrorLog('render', (renderErr && renderErr.message) || String(renderErr), { stack: renderErr && renderErr.stack });
       console.error('Render error:', renderErr);
       if (main) {
         main.innerHTML = GSTUI.renderTrackerView(AppState);
@@ -1063,6 +1140,16 @@
           render();
           GSTUI.toast(next ? 'Developer options unlocked.' : 'Developer options hidden.', 'info');
         }
+      };
+    }
+
+    const errToggleEl = document.getElementById('toggle-error-log');
+    if (errToggleEl) {
+      errToggleEl.onchange = async () => {
+        const checked = Boolean(errToggleEl.checked);
+        AppState.settings.errorLogEnabled = checked;
+        await GSTDB.saveSetting('errorLogEnabled', checked);
+        GSTUI.toast(checked ? 'Error & crash logging enabled.' : 'Error & crash logging disabled.', 'info');
       };
     }
   }
@@ -2303,8 +2390,8 @@
           } else {
             actionHtml = `
               <div style="display:flex; align-items:center; justify-content:flex-end; gap:4px">
-                <button type="button" class="copy-pill" data-cd-ret-pdf="${idx}" data-share="0" title="Open PDF" style="padding:2px 7px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">PDF</button>
-                <button type="button" class="copy-pill" data-cd-ret-pdf="${idx}" data-share="1" title="Share PDF" style="padding:2px 6px; font-size:10px">${GSTUI.ICONS.upload}</button>
+                <button type="button" class="copy-pill" data-cd-ret-pdf="${idx}" data-share="0" title="Open PDF" style="display:inline-flex; align-items:center; gap:3px; padding:2px 7px; font-size:10px; color:var(--primary); border-color:var(--primary-border)">${GSTUI.ICONS.filePdf} PDF</button>
+                <button type="button" class="copy-pill" data-cd-ret-pdf="${idx}" data-share="1" title="Share PDF" style="padding:2px 6px; font-size:10px">${GSTUI.ICONS.share}</button>
               </div>
             `;
           }
@@ -2539,8 +2626,8 @@
         ${
           isFiled && isSupported
             ? `<div class="btn-grid" style="margin-top:8px">
-                <button type="button" class="btn btn-primary" id="rs-open-pdf">${GSTUI.ICONS.download} Open PDF</button>
-                <button type="button" class="btn" id="rs-share-pdf">${GSTUI.ICONS.upload} Share PDF</button>
+                <button type="button" class="btn btn-primary" id="rs-open-pdf">${GSTUI.ICONS.filePdf} Open PDF</button>
+                <button type="button" class="btn" id="rs-share-pdf">${GSTUI.ICONS.share} Share PDF</button>
               </div>`
             : ''
         }
@@ -3064,9 +3151,9 @@
         </div>
 
         <div class="seg-tabs-3" style="margin-top:8px; background:transparent; border:none; padding:0; gap:6px">
-          <button type="button" class="btn btn-primary" id="lv-pdf-btn" style="height:40px; font-size:12px">${GSTUI.ICONS.download} Open PDF</button>
-          <button type="button" class="btn" id="lv-share-btn" style="height:40px; font-size:12px">${GSTUI.ICONS.upload} Share PDF</button>
-          <button type="button" class="btn" id="lv-excel-btn" style="height:40px; font-size:12px">${GSTUI.ICONS.download} Export Excel</button>
+          <button type="button" class="btn btn-primary" id="lv-pdf-btn" style="height:40px; font-size:12px">${GSTUI.ICONS.filePdf} Open PDF</button>
+          <button type="button" class="btn" id="lv-share-btn" style="height:40px; font-size:12px">${GSTUI.ICONS.share} Share PDF</button>
+          <button type="button" class="btn" id="lv-excel-btn" style="height:40px; font-size:12px">${GSTUI.ICONS.fileExcel} Export Excel</button>
         </div>
       </div>
     `;
@@ -3310,7 +3397,7 @@
           }
         }
         const activeFrom = String((tp && tp.activeFrom) || '');
-        const cancelledOn = String((tp && tp.cancelledOn) || '');
+        const cancelledOn = /cancel/i.test(String((tp && tp.status) || '')) ? String((tp && tp.cancelledOn) || '') : '';
         if (isCmp) {
           const cells = ['Q1', 'Q2', 'Q3', 'Q4']
             .map((qk) => {
@@ -3320,7 +3407,7 @@
               const isComp = hasDd ? (yr.allComp || compQuarters.has(qk)) : (yr.allComp || tp.gstType === 'COMPOSITION');
               if (rec && String(rec.status || '').toLowerCase() === 'filed') return `<td><span class="m-cell m-filed" title="Filed">✓</span></td>`;
               if (outOfReg && !rec) return `<td><span class="m-cell m-na-txt" title="N/A">N/A</span></td>`;
-              if (!isComp && !rec) return `<td><span class="m-cell m-na-txt" title="Regular Scheme">REG</span></td>`;
+              if (!isComp && !rec) return `<td><span class="m-cell m-reg" title="Regular Scheme">REG</span></td>`;
               if (qRange && qRange.end >= today) return `<td><span class="m-cell m-notdue" title="Not Due">ND</span></td>`;
               if (String(yr.fy) === '2017' || String(yr.fy) === '2018') return `<td><span class="m-cell m-na-txt" title="N/A">N/A</span></td>`;
               if (syncedFysMap[String(yr.fy)]) return `<td><span class="m-cell m-pending" title="Pending">•</span></td>`;
@@ -3378,7 +3465,9 @@
         <div style="display:flex; gap:10px; flex-wrap:wrap; font-size:10.5px; color:var(--text-muted); margin-top:7px">
           <span><strong style="color:var(--emerald)">✓</strong> Filed</span>
           <span><strong style="color:var(--amber)">•</strong> Pending</span>
-          <span><strong style="color:var(--violet)">N/A</strong> N/A</span>
+          <span><strong style="color:var(--violet)">CMP</strong> Comp</span>
+          <span><strong style="color:var(--primary)">REG</strong> Reg</span>
+          <span><strong style="color:var(--text-muted)">N/A</strong> N/A</span>
           <span><strong>ND</strong> Not Due</span>
           <span><strong>—</strong> Not Available</span>
         </div>
@@ -3739,6 +3828,12 @@
         }
         return true;
       })
+      .map((y) => {
+        const fyNum = Number(y.startFy || y.fy);
+        return Number.isFinite(fyNum) && fyNum >= 2017
+          ? Object.assign({}, y, { year: `${fyNum}-${String(fyNum + 1).slice(-2)}` })
+          : y;
+      })
       .sort((a, b) => Number(b.startFy || b.fy) - Number(a.startFy || a.fy));
   }
 
@@ -3753,7 +3848,7 @@
     const months = GSTConfig.MONTHS_FY;
     const today = new Date().toISOString().slice(0, 10);
     const activeFrom = String((tp && tp.activeFrom) || '');
-    const cancelledOn = String((tp && tp.cancelledOn) || '');
+    const cancelledOn = /cancel/i.test(String((tp && tp.status) || '')) ? String((tp && tp.cancelledOn) || '') : '';
 
     const rowsHtml = years
       .map((yr) => {
@@ -3774,6 +3869,7 @@
           }
         }
 
+        const qSwitchedToReg = new Set();
         const cells = months
           .map((mo) => {
             const calYr = GSTEngine.calendarYearFor(yr.fy, mo.num);
@@ -3781,10 +3877,15 @@
             const range = GSTEngine.getPeriodDateRange(yr.fy, mo.key);
             const rec = retLookup[`${yr.fy}_${mo.key}`] || retLookup[`${yr.fy}_${mo.quarter}`];
             const isPulled = Boolean(pulledMap[`${yr.fy}_${rtnPrd}`]);
+            const isFiledRec = Boolean(rec && String(rec.status || '').toLowerCase() === 'filed');
+            const isRegByDropdown = Boolean(monthMap[mo.key]);
+            if (isFiledRec || isRegByDropdown) {
+              qSwitchedToReg.add(mo.quarter);
+            }
 
             const isCompNA =
               yr.allComp ||
-              (compQuarters.has(mo.quarter) && !(rec && String(rec.status || '').toLowerCase() === 'filed')) ||
+              (compQuarters.has(mo.quarter) && !isFiledRec && !isRegByDropdown && !qSwitchedToReg.has(mo.quarter)) ||
               (!hasDropdownMonths && tp.gstType === 'COMPOSITION') ||
               tp.gstType === 'TDS';
 
@@ -3834,7 +3935,7 @@
           })
           .join('');
 
-        const hasApplicable = cells.includes('m-filed') || cells.includes('m-pending') || cells.includes('m-notdue') || cells.includes('m-unavl');
+        const hasApplicable = cells.includes('m-filed') || cells.includes('m-pending') || cells.includes('m-notdue') || cells.includes('m-unavl') || cells.includes('m-cmp');
         if (!hasApplicable) return '';
         return `
           <tr>
@@ -3864,7 +3965,9 @@
       <div style="display:flex; gap:9px; flex-wrap:wrap; font-size:10.5px; color:var(--text-muted); margin-top:7px">
         <span><strong style="color:var(--emerald)">✓</strong> Filed</span>
         <span><strong style="color:var(--amber)">•</strong> Pending</span>
-        <span><strong style="color:var(--violet)">N/A</strong> N/A</span>
+        <span><strong style="color:var(--violet)">CMP</strong> Comp</span>
+        <span><strong style="color:var(--primary)">REG</strong> Reg</span>
+        <span><strong style="color:var(--text-muted)">N/A</strong> N/A</span>
         <span><strong>ND</strong> Not Due</span>
         <span><strong>—</strong> Not Available</span>
         ${returnType === 'GSTR3B' ? '<span><span class="pulled-dot" style="margin:0 3px 0 0; vertical-align:middle"></span>Pulled</span>' : ''}
@@ -4068,7 +4171,7 @@
               ${
                 isReady
                   ? `<button type="button" class="gstr-act-btn icon-only primary" data-g1-save="${GSTUI.esc(r.rtnPrd)}" data-share="0" title="Save ZIP">${GSTUI.ICONS.download}</button>
-                     <button type="button" class="gstr-act-btn icon-only" data-g1-save="${GSTUI.esc(r.rtnPrd)}" data-share="1" title="Share ZIP">${GSTUI.ICONS.upload}</button>`
+                     <button type="button" class="gstr-act-btn icon-only" data-g1-save="${GSTUI.esc(r.rtnPrd)}" data-share="1" title="Share ZIP">${GSTUI.ICONS.share}</button>`
                   : ''
               }
               <button type="button" class="gstr-act-btn emerald" data-g1-gen="${GSTUI.esc(r.rtnPrd)}" ${gv.running ? 'disabled' : ''} title="Force generate fresh JSON (flag=1)">Gen</button>
@@ -4695,8 +4798,8 @@
           </div>
         </div>
         <div class="btn-grid">
-          <button type="button" class="btn btn-primary" id="g3b-sheet-save-json">${GSTUI.ICONS.download} Save JSON</button>
-          <button type="button" class="btn" id="g3b-sheet-share-json">${GSTUI.ICONS.upload} Share JSON</button>
+          <button type="button" class="btn btn-primary" id="g3b-sheet-save-json">${GSTUI.ICONS.fileJson} Save JSON</button>
+          <button type="button" class="btn" id="g3b-sheet-share-json">${GSTUI.ICONS.share} Share JSON</button>
         </div>
       `
     );
@@ -5394,7 +5497,8 @@
       ? main.scrollTop
       : 0;
 
-    let normalizedTab = activeTab || 'profile';
+    const reopenGstr2b = activeTab === 'gstr2b';
+    let normalizedTab = reopenGstr2b ? 'more' : (activeTab || 'profile');
     if (normalizedTab === 'overview' || normalizedTab === 'portal') {
       normalizedTab = 'profile';
     }
@@ -5413,6 +5517,11 @@
     AppState.selectedArns.clear();
     render(isAlreadyClient ? '' : 'right');
     if (main && !isAlreadyClient) main.scrollTop = 0;
+    if (reopenGstr2b) {
+      GSTDB.db.taxpayers.get(cleanGstin).then((tpObj) => {
+        if (tpObj) openGstr2bWorkspace(tpObj, String(modalFy || AppState.fy));
+      });
+    }
   }
 
   async function renderClientDetailSection() {
@@ -6137,7 +6246,10 @@
     if (sessionCheck.valid) {
       try {
         GSTUI.toast('Updating profile from GST portal...', 'info', 1800);
+        const wasCancelled = /cancel/i.test(String(tp.status || ''));
         const prof = await GSTApi.fetchAuthProfileDetail(AppState.settings);
+        const isNowCancelled = /cancel/i.test(String(prof.status || ''));
+        if (wasCancelled && !isNowCancelled) GSTUI.toast('Status updated: Cancelled → Active (revocation detected).', 'success', 3800);
         await GSTDB.upsertTaxpayer({
           gstin: tp.gstin,
           tradeName: prof.tradeName,
@@ -6145,7 +6257,7 @@
           gstType: prof.gstType,
           status: prof.status,
           activeFrom: prof.activeFrom || tp.activeFrom,
-          cancelledOn: prof.cancelledOn,
+          cancelledOn: isNowCancelled ? (prof.cancelledOn || '') : '',
           einvoice: prof.einvoice,
           constitution: prof.constitution || tp.constitution,
           address: prof.address || tp.address,
@@ -6217,7 +6329,10 @@
       btn.disabled = true;
       btn.textContent = '...';
       try {
+        const wasCancelledPub = /cancel/i.test(String(tp.status || ''));
         const fresh = await GSTApi.fetchTaxpayerDetails(tp.gstin, cap, AppState.settings);
+        const isNowCancelledPub = /cancel/i.test(String(fresh.status || ''));
+        if (wasCancelledPub && !isNowCancelledPub) GSTUI.toast('Status updated: Cancelled → Active (revocation detected).', 'success', 3800);
         await GSTDB.upsertTaxpayer({
           gstin: tp.gstin,
           tradeName: fresh.tradeName,
@@ -6225,7 +6340,7 @@
           gstType: fresh.gstType,
           status: fresh.status,
           activeFrom: fresh.activeFrom || tp.activeFrom,
-          cancelledOn: fresh.cancelledOn,
+          cancelledOn: isNowCancelledPub ? (fresh.cancelledOn || '') : '',
           einvoice: fresh.einvoice,
           constitution: fresh.constitution || tp.constitution,
           address: fresh.address || tp.address,
@@ -7277,12 +7392,12 @@
       await GSTDB.saveSetting('errorLogEnabled', checked);
       GSTUI.toast(checked ? 'Error & crash logging enabled.' : 'Error & crash logging disabled.', 'info');
     } else if (action === 'view-error-log') {
-      let logs = [];
-      try { logs = JSON.parse(localStorage.getItem(ERROR_LOG_STORAGE_KEY) || '[]'); } catch {}
-      const bodyHtml = !Array.isArray(logs) || logs.length === 0
-        ? '<p style="font-size:12px; color:var(--text-muted); text-align:center; padding:18px 0">No errors recorded.</p>'
-        : logs.map((l) => `<div class="kv-card" style="margin-bottom:6px"><div class="kv-label">${GSTUI.esc(String(l.ts || '').replace('T', ' ').slice(0, 19))} · ${GSTUI.esc(l.kind || 'error')}</div><div class="mono" style="font-size:10.5px; word-break:break-word; margin-top:2px">${GSTUI.esc(l.msg || '')}</div></div>`).join('');
-      GSTUI.openSheet('Error & Crash Log', `<div style="max-height:55vh; overflow-y:auto">${bodyHtml}</div>`);
+      AppState.errorLogPrevTab = AppState.tab && AppState.tab !== 'error_log_view' ? AppState.tab : 'settings';
+      AppState.errorLogFilter = 'ALL';
+      AppState.tab = 'error_log_view';
+      render('right');
+      const mEl = document.getElementById('main-view');
+      if (mEl) mEl.scrollTop = 0;
     } else if (action === 'clear-error-log') {
       localStorage.removeItem(ERROR_LOG_STORAGE_KEY);
       GSTUI.toast('Error log cleared.', 'success');
@@ -7864,6 +7979,10 @@
           closeLedgerStatementView();
           return;
         }
+        if (AppState.tab === 'error_log_view') {
+          switchTab(AppState.errorLogPrevTab || 'settings');
+          return;
+        }
         if (AppState.tab === 'return_view') {
           closeReturnWorkspace();
           return;
@@ -7995,13 +8114,17 @@
     let activeMode = null; // null (3-card hub) | 'json' | 'excel'
     let hasRefreshed = false;
     const months = GSTConfig.MONTHS_FY || [];
-    const rowStatus = {}; // prd -> { state: 'idle'|'loading'|'ready'|'na'|'err', msg: '' }
+    const rowStatus = {}; // prd -> { state: 'idle'|'loading'|'ready'|'na'|'err', msg: '', cached: false }
+    const memPayloads = {}; // prd -> array of { name, data }
 
     const fyOptions = [];
     const curFyNum = Number(GSTConfig.getCurrentFY());
     for (let y = curFyNum; y >= 2020; y--) fyOptions.push(y);
 
-    const isLoggedIn = () => Boolean(AppState.activeSession && AppState.activeSession.gstin === tp.gstin);
+    const isLoggedIn = () => Boolean(
+      AppState.activeSession &&
+      String(AppState.activeSession.gstin || '').toUpperCase() === String(tp.gstin || '').toUpperCase()
+    );
 
     const g2bRequest = async (pathWithQuery) => {
       if (window.GSTHttp && typeof GSTHttp.requestJson === 'function') {
@@ -8156,8 +8279,7 @@
       const edv = new DataView(eocd.buffer);
       edv.setUint32(0, 0x06054b50, true); edv.setUint16(8, entries.length, true); edv.setUint16(10, entries.length, true);
       edv.setUint32(12, cSize, true); edv.setUint32(16, offset, true);
-      const totalLen = offset + cSize + 22;
-      const out = new Uint8Array(totalLen);
+      const out = new Uint8Array(offset + cSize + 22);
       let pos = 0;
       for (const b of chunks) { out.set(b, pos); pos += b.length; }
       for (const b of central) { out.set(b, pos); pos += b.length; }
@@ -8165,11 +8287,30 @@
       return out;
     };
 
-    const fetchPeriodPayloads = async (prd) => {
+    const getCachedPayloads = async (prd) => {
+      if (Array.isArray(memPayloads[prd]) && memPayloads[prd].length > 0) return memPayloads[prd];
+      try {
+        const stored = await GSTDB.getReturnData(tp.gstin, String(activeFy), 'GSTR2B_DATA', prd);
+        if (Array.isArray(stored) && stored.length > 0) {
+          memPayloads[prd] = stored;
+          return stored;
+        }
+      } catch {}
+      return null;
+    };
+
+    const fetchPeriodPayloads = async (prd, forceFresh = false) => {
+      if (!forceFresh) {
+        const cached = await getCachedPayloads(prd);
+        if (cached) {
+          rowStatus[prd] = { state: 'ready', msg: cached.length > 1 ? `${cached.length} files · Cached` : 'Cached', cached: true };
+          return cached;
+        }
+      }
       const base = `/gstr2b/auth/api/gstr2b/getjson?rtnprd=${encodeURIComponent(prd)}`;
       const first = await g2bRequest(base);
       if (first && Object.prototype.hasOwnProperty.call(first, 'status_cd') && String(first.status_cd) === '0') {
-        rowStatus[prd] = { state: 'na', msg: 'Not Available' };
+        rowStatus[prd] = { state: 'na', msg: 'Not Available', cached: false };
         return null;
       }
       const d = (first && first.data) || {};
@@ -8179,26 +8320,28 @@
         const part = await g2bRequest(`${base}&fn=${fn}`);
         list.push({ name: `returns_R2B_${tp.gstin}_${prd}_${fn}.json`, data: part });
       }
-      rowStatus[prd] = { state: 'ready', msg: fc ? `${fc} files` : 'Available' };
+      memPayloads[prd] = list;
+      try {
+        await GSTDB.saveReturnData(tp.gstin, String(activeFy), 'GSTR2B_DATA', prd, list);
+      } catch {}
+      rowStatus[prd] = { state: 'ready', msg: fc ? `${fc} files` : 'Available', cached: true };
       return list;
     };
 
     const exportText = async (filename, content, mime, shareMode) => {
       if (window.GSTHttp && typeof GSTHttp.exportBinaryFile === 'function') {
         const bytes = new TextEncoder().encode(content);
-        await GSTHttp.exportBinaryFile(filename, bytes, mime, shareMode);
-        return;
+        return GSTHttp.exportBinaryFile(filename, bytes, mime, shareMode);
       }
       if (window.GSTHttp && typeof GSTHttp.exportFile === 'function') {
-        await GSTHttp.exportFile(filename, content, mime);
+        return GSTHttp.exportFile(filename, content, mime, { share: shareMode, saveToDownloads: !shareMode, openAfterSave: false });
       }
     };
 
     const exportZip = async (filename, entries, shareMode) => {
       const zipBytes = buildZipBytes(entries);
       if (window.GSTHttp && typeof GSTHttp.exportBinaryFile === 'function') {
-        await GSTHttp.exportBinaryFile(filename, zipBytes, 'application/zip', shareMode);
-        return;
+        return GSTHttp.exportBinaryFile(filename, zipBytes, 'application/zip', shareMode);
       }
       const blob = new Blob([zipBytes], { type: 'application/zip' });
       const url = URL.createObjectURL(blob);
@@ -8245,7 +8388,7 @@
           </div>
         `;
         const lb = document.getElementById('g2b-login-btn');
-        if (lb) lb.onclick = () => { if (typeof openLoginModal === 'function') openLoginModal(tp.gstin); else render(); };
+        if (lb) lb.onclick = () => openPortalLoginSheet(tp, 'gstr2b', String(activeFy));
         const bb = document.getElementById('g2b-ws-back');
         if (bb) bb.onclick = () => render();
         return;
@@ -8259,17 +8402,26 @@
               <button type="button" class="btn btn-sm btn-secondary" id="g2b-ws-back">Back</button>
             </div>
             <div style="display:grid; gap:10px">
-              <button type="button" class="stmt-link-card card-gstr1" id="g2b-pick-json" style="text-align:left; padding:16px">
-                <div class="stmt-link-title" style="font-size:18px; color:#60a5fa">JSON</div>
-                <div style="font-size:12px; color:var(--text-secondary); margin-top:4px">Save or share single / zipped periods</div>
+              <button type="button" class="stmt-link-card card-gstr1" id="g2b-pick-json" style="display:flex; flex-direction:row; align-items:center; justify-content:flex-start; gap:12px; text-align:left; padding:16px">
+                <span class="file-icon-badge json">${GSTUI.ICONS.fileJson}</span>
+                <div>
+                  <div class="stmt-link-title" style="font-size:17px; color:#60a5fa">JSON</div>
+                  <div style="font-size:12px; color:var(--text-secondary); margin-top:2px">Save or share single / zipped periods</div>
+                </div>
               </button>
-              <button type="button" class="stmt-link-card card-gstr3b" id="g2b-pick-excel" style="text-align:left; padding:16px">
-                <div class="stmt-link-title" style="font-size:18px; color:#34d399">Excel</div>
-                <div style="font-size:12px; color:var(--text-secondary); margin-top:4px">SpreadsheetML (.xls) single / zipped</div>
+              <button type="button" class="stmt-link-card card-gstr3b" id="g2b-pick-excel" style="display:flex; flex-direction:row; align-items:center; justify-content:flex-start; gap:12px; text-align:left; padding:16px">
+                <span class="file-icon-badge excel">${GSTUI.ICONS.fileExcel}</span>
+                <div>
+                  <div class="stmt-link-title" style="font-size:17px; color:#34d399">Excel</div>
+                  <div style="font-size:12px; color:var(--text-secondary); margin-top:2px">SpreadsheetML (.xls) single / zipped</div>
+                </div>
               </button>
-              <div class="stmt-link-card card-gstr2b" style="opacity:0.6; padding:16px; cursor:default">
-                <div class="stmt-link-title" style="font-size:18px; color:#a78bfa">Advanced (Soon)</div>
-                <div style="font-size:12px; color:var(--text-secondary); margin-top:4px">ITC reconciliation &amp; PDF summary</div>
+              <div class="stmt-link-card card-gstr2b" style="display:flex; flex-direction:row; align-items:center; justify-content:flex-start; gap:12px; opacity:0.6; padding:16px; cursor:default">
+                <span class="file-icon-badge adv">${GSTUI.ICONS.filePdf}</span>
+                <div>
+                  <div class="stmt-link-title" style="font-size:17px; color:#a78bfa">Advanced (Soon)</div>
+                  <div style="font-size:12px; color:var(--text-secondary); margin-top:2px">ITC reconciliation &amp; PDF summary</div>
+                </div>
               </div>
             </div>
           </div>
@@ -8281,6 +8433,8 @@
       }
 
       const modeLabel = activeMode === 'json' ? 'JSON' : 'Excel';
+      const modeIcon = activeMode === 'json' ? GSTUI.ICONS.fileJson : GSTUI.ICONS.fileExcel;
+      const modeCls = activeMode === 'json' ? 'primary' : 'emerald';
       const rowsHtml = hasRefreshed
         ? months.map((m) => {
             const calYr = GSTEngine.calendarYearFor(String(activeFy), m.num);
@@ -8293,11 +8447,11 @@
                   <div style="font-weight:700; font-size:13.5px">${GSTUI.esc(m.short)} ${calYr}</div>
                   <div class="mono" data-g2b-sub="${prd}" style="font-size:10.5px; color:var(--text-muted)">${prd}${st.msg ? ' · ' + GSTUI.esc(st.msg) : ''}</div>
                 </div>
-                <div style="display:flex; align-items:center; gap:6px; flex-shrink:0">
+                <div style="display:flex; align-items:center; gap:5px; flex-shrink:0">
                   <span data-g2b-badge="${prd}">${badgeHtmlFor(st)}</span>
                   ${isReady ? `
-                    <button type="button" class="copy-pill" data-g2b-share="${prd}" title="Share ${modeLabel}" style="padding:5px 8px; font-size:12px">↑</button>
-                    <button type="button" class="copy-pill" data-g2b-save="${prd}" title="Save ${modeLabel}" style="padding:5px 8px; font-size:12px">↓</button>
+                    <button type="button" class="sym-btn ${modeCls}" data-g2b-share="${prd}" title="Share ${modeLabel}">${modeIcon}${GSTUI.ICONS.arrowUp}</button>
+                    <button type="button" class="sym-btn ${modeCls}" data-g2b-save="${prd}" title="Save ${modeLabel}">${modeIcon}${GSTUI.ICONS.arrowDown}</button>
                   ` : ''}
                 </div>
               </div>
@@ -8308,8 +8462,8 @@
       main.innerHTML = `
         <div class="client-detail-view" style="padding:12px">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px">
-            <div style="font-weight:800; font-size:15.5px; color:#a78bfa; white-space:nowrap">GSTR-2B · ${modeLabel}</div>
-            <select id="g2b-ws-fy" class="input" style="max-width:124px; height:34px; font-weight:700; font-size:12px">
+            <div style="display:flex; align-items:center; gap:6px; font-weight:800; font-size:15px; color:#a78bfa; white-space:nowrap">${modeIcon}<span>GSTR-2B · ${modeLabel}</span></div>
+            <select id="g2b-ws-fy" class="input" style="max-width:120px; height:34px; font-weight:700; font-size:12px">
               ${fyOptions.map((y) => `<option value="${y}" ${y === activeFy ? 'selected' : ''}>FY ${y}-${String(y + 1).slice(-2)}</option>`).join('')}
             </select>
             <button type="button" class="btn btn-sm btn-primary" id="g2b-ws-refresh">Refresh</button>
@@ -8330,25 +8484,30 @@
         activeFy = Number(e.target.value);
         hasRefreshed = false;
         Object.keys(rowStatus).forEach((k) => delete rowStatus[k]);
+        Object.keys(memPayloads).forEach((k) => delete memPayloads[k]);
         renderWs();
       };
       document.getElementById('g2b-ws-back').onclick = () => { activeMode = null; renderWs(); };
 
       const handleOne = async (prd, shareMode) => {
         try {
-          const list = await fetchPeriodPayloads(prd);
+          const list = await fetchPeriodPayloads(prd, false);
           if (!list) { GSTUI.toast(`GSTR-2B ${prd}: Not Available`, 'warning', 2500); return; }
+          let outName = '';
           if (activeMode === 'json') {
             if (list.length === 1) {
-              await exportText(list[0].name, JSON.stringify(list[0].data, null, 4), 'application/json', shareMode);
+              outName = list[0].name;
+              await exportText(outName, JSON.stringify(list[0].data, null, 4), 'application/json', shareMode);
             } else {
-              await exportZip(`GSTR2B_${tp.gstin}_${prd}_JSON.zip`, list.map((x) => ({ path: x.name, data: JSON.stringify(x.data, null, 4) })), shareMode);
+              outName = `GSTR2B_${tp.gstin}_${prd}_JSON.zip`;
+              await exportZip(outName, list.map((x) => ({ path: x.name, data: JSON.stringify(x.data, null, 4) })), shareMode);
             }
           } else {
+            outName = `GSTR2B_${tp.gstin}_${prd}.xls`;
             const xml = buildGstr2bExcelXml(list.map((x) => x.data), tp.gstin, prd);
-            await exportText(`GSTR2B_${tp.gstin}_${prd}.xls`, xml, 'application/vnd.ms-excel', shareMode);
+            await exportText(outName, xml, 'application/vnd.ms-excel', shareMode);
           }
-          GSTUI.toast(`${shareMode ? 'Shared' : 'Saved'} ${prd} ${modeLabel}.`, 'success', 2000);
+          GSTUI.toast(shareMode ? `Sharing ${outName}...` : `Saved to Download/GSTPulse/Saved/${outName}`, 'success', 2600);
         } catch (err) {
           GSTUI.toast((err && err.message) || 'Export failed.', 'error', 3000);
         }
@@ -8368,12 +8527,11 @@
           rowStatus[prd] = { state: 'loading', msg: 'Checking...' };
           updateRowInPlace(prd);
           try {
-            const j = await g2bRequest(`/gstr2b/auth/api/gstr2b/getjson?rtnprd=${encodeURIComponent(prd)}`);
-            if (j && Object.prototype.hasOwnProperty.call(j, 'status_cd') && String(j.status_cd) === '0') {
-              rowStatus[prd] = { state: 'na', msg: 'Not Available' };
+            const list = await fetchPeriodPayloads(prd, true);
+            if (!list) {
+              rowStatus[prd] = { state: 'na', msg: 'Not Available', cached: false };
             } else {
-              const fc = Number(((j && j.data) || {}).fc || 0);
-              rowStatus[prd] = { state: 'ready', msg: fc ? `${fc} files` : 'Available' };
+              rowStatus[prd] = { state: 'ready', msg: list.length > 1 ? `${list.length} files` : 'Available', cached: true };
             }
           } catch (e) {
             rowStatus[prd] = { state: 'err', msg: 'Login required' };
@@ -8400,7 +8558,7 @@
             return `
               <label style="display:flex; align-items:center; justify-content:space-between; padding:8px 10px; border-bottom:1px solid var(--border); cursor:pointer; margin:0">
                 <span style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600">
-                  <input type="checkbox" class="g2b-m-chk" data-prd="${prd}" checked />
+                  <input type="checkbox" class="g2b-m-chk" data-prd="${prd}" checked style="width:16px; height:16px; accent-color:var(--primary)" />
                   ${GSTUI.esc(m.short)} ${calYr}
                 </span>
                 <span class="mono" style="font-size:10.5px; color:var(--text-muted)">${prd}</span>
@@ -8411,13 +8569,13 @@
             `Multiple · ${modeLabel} · FY ${fyLbl}`,
             `
               <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; font-weight:700; margin:0 0 8px; cursor:pointer">
-                <input type="checkbox" id="g2b-m-selall" checked />
+                <input type="checkbox" id="g2b-m-selall" checked style="width:16px; height:16px; accent-color:var(--primary)" />
                 <span id="g2b-m-count">Select All (${picked.size}/${avail.length})</span>
               </label>
               <div style="max-height:34vh; overflow-y:auto; border:1px solid var(--border); border-radius:10px; margin-bottom:12px">${listHtml}</div>
               <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px">
-                <button type="button" class="btn btn-primary" id="g2b-m-share-all">↑ Share All</button>
-                <button type="button" class="btn btn-secondary" id="g2b-m-save-all">↓ Save All</button>
+                <button type="button" class="btn btn-primary" id="g2b-m-share-all">${modeIcon}${GSTUI.ICONS.arrowUp} Share All</button>
+                <button type="button" class="btn btn-secondary" id="g2b-m-save-all">${modeIcon}${GSTUI.ICONS.arrowDown} Save All</button>
               </div>
               <button type="button" class="btn btn-secondary btn-full" id="g2b-m-close">Close</button>
             `
@@ -8447,9 +8605,11 @@
           });
           const runBatch = async (shareMode) => {
             const entries = [];
+            let count = 0;
             for (const prd of Array.from(picked)) {
-              const list = await fetchPeriodPayloads(prd);
+              const list = await fetchPeriodPayloads(prd, false);
               if (!list) continue;
+              count++;
               const folder = `FY_${fyLbl}/${prd}`;
               if (activeMode === 'json') {
                 for (const item of list) entries.push({ path: `${folder}/${item.name}`, data: JSON.stringify(item.data, null, 4) });
@@ -8459,8 +8619,9 @@
               }
             }
             if (!entries.length) { GSTUI.toast('No periods available.', 'warning', 2500); return; }
-            await exportZip(`GSTR2B_${tp.gstin}_FY_${fyLbl}_${activeMode.toUpperCase()}.zip`, entries, shareMode);
-            GSTUI.toast(`${shareMode ? 'Shared' : 'Saved'} ZIP (${picked.size} periods).`, 'success', 2400);
+            const zipName = `GSTR2B_${tp.gstin}_FY_${fyLbl}_${activeMode.toUpperCase()}.zip`;
+            await exportZip(zipName, entries, shareMode);
+            GSTUI.toast(shareMode ? `Sharing ${zipName} (${count} periods)...` : `Saved to Download/GSTPulse/Saved/${zipName}`, 'success', 2800);
           };
           document.getElementById('g2b-m-share-all').onclick = async () => { await runBatch(true); };
           document.getElementById('g2b-m-save-all').onclick = async () => { await runBatch(false); };

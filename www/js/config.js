@@ -73,7 +73,7 @@
   function getFYOptions() {
     const curr = getCurrentFY();
     const list = [];
-    for (let y = curr; y >= curr - 4; y--) {
+    for (let y = curr; y >= 2017; y--) {
       list.push({ value: String(y), label: `${y}-${String(y + 1).slice(-2)}`, full: `${y}-${y + 1}` });
     }
     return list;
@@ -104,7 +104,7 @@
   };
 
   global.GSTConfig = {
-    APP_VERSION: '2.0.23',
+    APP_VERSION: '2.0.24',
     GITHUB_REPO: 'expertca/GSTPulse',
     ENDPOINTS: {
       WWW_BASE: 'https://www.gst.gov.in',

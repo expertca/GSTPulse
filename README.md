@@ -38,3 +38,14 @@ Output APK: `android\app\build\outputs\apk\debug\GSTPulse-v2.0.20-debug.apk`
 - **Native Binary ZIP Save & Share:** Added `GSTHttp.exportBinaryFile` using Capacitor `Filesystem` + `Share` (base64) so batch ZIP Share & Save work reliably on Android WebView.
 - **Mid-Quarter Scheme Switch Fix:** Evaluated `GSTR-1` / `GSTR-3B` months individually when a quarter has both `CMP-08` and Regular filings (e.g., `FY 2023-24 Q1` shows `CMP` for April instead of false Pending).
 - **CMP-08 Matrix (2017-18 / 2018-19):** Treated pre-CMP-08 years cleanly so unfiled `2017-18`/`2018-19` quarters don't show false Pending dots.
+
+### v2.0.24
+- **Unified Export Path (`Download/GSTPulse/Saved/`):** Routed all saved PDF, JSON, Excel, TXT, and ZIP exports through `GSTPremiumPlugin` `MediaStore.Downloads` (`Download/GSTPulse/Saved/`). Removed `/0/Documents` usage from `http.js`. Auto-backups remain unchanged in `Download/GSTPulse/`.
+- **Revocation Handling (Cancelled → Active):** Cleared stale `cancelledOn` dates across `gst-api.js`, `sync.js`, and manual profile refreshes whenever status is no longer Cancelled; guarded `engine.js` and matrices against stale `cancelledOn` values and notified on `Cancelled → Active` transitions.
+- **Matrix Alignment & Full FY Range:** Added bordered `.m-cell.m-reg` chip matching `.m-cell.m-cmp`; restored Tracker / Main Matrix FY options back to `2017-18`; normalized FY labels to `YYYY-YY` (fixing `2026-2027`); kept `CMP`-only FYs visible in `GSTR-1` / `GSTR-3B`; added `CMP` & `REG` to matrix legends.
+- **Mid-Quarter Scheme Switch Fix:** Evaluated `monthMap` and earlier Regular months within each quarter so unfiled post-switch months (e.g., `Jun` after a `May` switch to Regular) show Pending / `ND` instead of falsely showing `CMP`.
+- **GSTR-2B Login Gate & IndexedDB Caching:** Fixed `#g2b-login-btn` to invoke `openPortalLoginSheet(tp, 'gstr2b', fy)` and return directly into GSTR-2B after login; cached fetched period payloads locally in IndexedDB for instant JSON/Excel switching and re-exports.
+- **File & Action Symbols:** Added `fileJson`, `fileExcel`, `filePdf`, `share`, `arrowUp`, and `arrowDown` inline SVG icons to `GSTUI.ICONS` and applied them across GSTR-2B, return PDF pills, ledger exports, and GSTR-1/3B actions.
+- **Dedicated Error Log View & Toggle Switch:** Replaced the Settings checkbox with the `.switch-track` toggle switch; captured full scrubbed stack traces, source location, view, and version (plus recursion-guarded `console.error` and render errors); added a cardless full-screen Error Log view with filter chips, Copy All, Export `.txt`, and Clear.
+- **Space-Insensitive Search:** Added `GSTUI.matchesSearch` (direct, stripped-space/punctuation, and multi-token AND matching) across Tracker, Clients, and ARNs (e.g., `"ab"` matches `"cba ba"`).
+- **Version Sync:** Bumped to `2.0.24` across `package.json`, `config.js`, `index.html`, `copy-vendor.js`, and `README.md`.

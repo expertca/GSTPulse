@@ -377,7 +377,7 @@ public class GSTPremiumPlugin extends Plugin {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
                 values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
-                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/GSTPulse");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/GSTPulse/Saved");
                 ContentResolver resolver = context.getContentResolver();
                 Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                 if (uri != null) {
@@ -391,7 +391,7 @@ public class GSTPremiumPlugin extends Plugin {
             } else {
                 File dir = new File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "GSTPulse"
+                    "GSTPulse/Saved"
                 );
                 if (!dir.exists()) dir.mkdirs();
                 File f = new File(dir, fileName);
@@ -419,7 +419,7 @@ public class GSTPremiumPlugin extends Plugin {
         } catch (Exception ignored) {}
     }
 
-    private void dispatchBinaryBytes(PluginCall call, byte[] bytes, String fileName, String mimeType, boolean share, boolean saveToDownloads, String title) {
+    private void dispatchBinaryBytes(PluginCall call, byte[] bytes, String fileName, String mimeType, boolean share, boolean saveToDownloads, boolean openAfterSave, String title) {
         Context context = getContext();
         if (context == null) {
             call.reject("Context unavailable");
@@ -460,7 +460,7 @@ public class GSTPremiumPlugin extends Plugin {
                 Intent chooser = Intent.createChooser(sendIntent, title != null ? title : "Share " + safeName);
                 chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 context.startActivity(chooser);
-            } else {
+            } else if (openAfterSave) {
                 Intent viewIntent = new Intent(Intent.ACTION_VIEW);
                 viewIntent.setDataAndType(contentUri, mimeType);
                 viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -482,7 +482,7 @@ public class GSTPremiumPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("saved", true);
             ret.put("fileName", safeName);
-            ret.put("savedLocation", saveToDownloads ? ("Download/GSTPulse/" + safeName) : "Temp Cache");
+            ret.put("savedLocation", saveToDownloads ? ("Download/GSTPulse/Saved/" + safeName) : "Temp Cache");
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("File export failed: " + e.getMessage());
@@ -781,7 +781,7 @@ public class GSTPremiumPlugin extends Plugin {
                 dlBtn.setLayoutParams(dlLp);
                 dlBtn.setOnClickListener(v -> {
                     saveToPublicDownloads(context, pdfBytes, safeName, "application/pdf");
-                    Toast.makeText(activity, "Saved to Download/GSTPulse/" + safeName, Toast.LENGTH_LONG).show();
+                    Toast.makeText(activity, "Saved to Download/GSTPulse/Saved/" + safeName, Toast.LENGTH_LONG).show();
                 });
 
                 Button shareBtn = new Button(activity);
@@ -981,6 +981,8 @@ public class GSTPremiumPlugin extends Plugin {
         boolean share = shareObj != null && shareObj;
         Boolean dlObj = call.getBoolean("saveToDownloads", false);
         boolean saveToDownloads = dlObj != null && dlObj;
+        Boolean openObj = call.getBoolean("openAfterSave", true);
+        boolean openAfterSave = openObj == null || openObj;
         String title = call.getString("title", fileName);
 
         if (base64 == null || base64.isEmpty()) {
@@ -989,7 +991,7 @@ public class GSTPremiumPlugin extends Plugin {
         }
         try {
             byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
-            dispatchBinaryBytes(call, bytes, fileName, mimeType, share, saveToDownloads, title);
+            dispatchBinaryBytes(call, bytes, fileName, mimeType, share, saveToDownloads, openAfterSave, title);
         } catch (Exception e) {
             call.reject("Invalid base64 payload: " + e.getMessage());
         }
@@ -1003,6 +1005,8 @@ public class GSTPremiumPlugin extends Plugin {
         boolean share = shareObj == null || shareObj;
         Boolean dlObj = call.getBoolean("saveToDownloads", !share);
         boolean saveToDownloads = dlObj != null && dlObj;
+        Boolean openObj = call.getBoolean("openAfterSave", true);
+        boolean openAfterSave = openObj == null || openObj;
         String title = call.getString("title", zipFileName);
 
         if (entries == null || entries.length() == 0) {
@@ -1024,7 +1028,7 @@ public class GSTPremiumPlugin extends Plugin {
                     zos.closeEntry();
                 }
             }
-            dispatchBinaryBytes(call, baos.toByteArray(), zipFileName, "application/zip", share, saveToDownloads, title);
+            dispatchBinaryBytes(call, baos.toByteArray(), zipFileName, "application/zip", share, saveToDownloads, openAfterSave, title);
         } catch (Exception e) {
             call.reject("ZIP creation failed: " + e.getMessage());
         }
@@ -1036,7 +1040,7 @@ public class GSTPremiumPlugin extends Plugin {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
                 values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
-                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/GSTPulse");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/GSTPulse/Saved");
                 ContentResolver resolver = context.getContentResolver();
                 Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                 if (uri != null) {
@@ -1055,7 +1059,7 @@ public class GSTPremiumPlugin extends Plugin {
             } else {
                 File dir = new File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "GSTPulse"
+                    "GSTPulse/Saved"
                 );
                 if (!dir.exists()) {
                     //noinspection ResultOfMethodCallIgnored

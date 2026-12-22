@@ -347,8 +347,38 @@
     return true;
   }
 
-  async function exportFile(filename, content, mimeType) {
+  function uint8ToBase64(u8) {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < u8.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  async function exportFile(filename, content, mimeType, options) {
     const plugins = getPlugins();
+    const isBackupFile = /\.gstpulse$/i.test(String(filename || '').trim());
+    if (!isBackupFile && isNativeCapacitor() && plugins.GSTPremium && typeof plugins.GSTPremium.saveAndShareFile === 'function') {
+      try {
+        const opts = options && typeof options === 'object' ? options : null;
+        const share = opts ? Boolean(opts.share) : true;
+        const saveToDownloads = opts && opts.saveToDownloads !== undefined ? Boolean(opts.saveToDownloads) : true;
+        const openAfterSave = opts ? Boolean(opts.openAfterSave) : false;
+        const bytes = new TextEncoder().encode(String(content ?? ''));
+        return await plugins.GSTPremium.saveAndShareFile({
+          base64: uint8ToBase64(bytes),
+          fileName: filename,
+          mimeType: mimeType || 'text/plain;charset=utf-8',
+          share,
+          saveToDownloads,
+          openAfterSave,
+          title: filename,
+        });
+      } catch (err) {
+        console.error('Native GSTPremium export failed:', err);
+      }
+    }
     if (isNativeCapacitor() && plugins.Filesystem && plugins.Share) {
       try {
         const writeRes = await plugins.Filesystem.writeFile({
@@ -362,7 +392,7 @@
           url: writeRes.uri,
           dialogTitle: `Share ${filename}`,
         });
-        return true;
+        return { saved: true, fileName: filename, savedLocation: 'Temp Cache' };
       } catch (err) {
         console.error('Native share export failed:', err);
       }
@@ -376,39 +406,42 @@
     a.click();
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return true;
-  }
-
-  function uint8ToBase64(u8) {
-    let bin = '';
-    const chunk = 0x8000;
-    for (let i = 0; i < u8.length; i += chunk) {
-      bin += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
-    }
-    return btoa(bin);
+    return { saved: true, fileName: filename, savedLocation: 'Browser Downloads' };
   }
 
   async function exportBinaryFile(filename, uint8Array, mimeType, shareMode) {
     const plugins = getPlugins();
-    if (isNativeCapacitor() && plugins.Filesystem) {
+    const isShare = Boolean(shareMode);
+    if (isNativeCapacitor() && plugins.GSTPremium && typeof plugins.GSTPremium.saveAndShareFile === 'function') {
       try {
-        const b64 = uint8ToBase64(uint8Array);
-        const dir = shareMode ? 'CACHE' : 'DOCUMENTS';
+        return await plugins.GSTPremium.saveAndShareFile({
+          base64: uint8ToBase64(uint8Array),
+          fileName: filename,
+          mimeType: mimeType || 'application/octet-stream',
+          share: isShare,
+          saveToDownloads: !isShare,
+          openAfterSave: false,
+          title: filename,
+        });
+      } catch (err) {
+        console.error('Native GSTPremium binary export failed:', err);
+      }
+    }
+    if (isNativeCapacitor() && isShare && plugins.Filesystem && plugins.Share) {
+      try {
         const writeRes = await plugins.Filesystem.writeFile({
           path: filename,
-          data: b64,
-          directory: dir,
+          data: uint8ToBase64(uint8Array),
+          directory: 'CACHE',
         });
-        if (shareMode && plugins.Share) {
-          await plugins.Share.share({
-            title: filename,
-            url: writeRes.uri,
-            dialogTitle: `Share ${filename}`,
-          });
-        }
-        return true;
+        await plugins.Share.share({
+          title: filename,
+          url: writeRes.uri,
+          dialogTitle: `Share ${filename}`,
+        });
+        return { saved: true, fileName: filename, savedLocation: 'Temp Cache' };
       } catch (err) {
-        console.error('Native binary export failed:', err);
+        console.error('Native binary share fallback failed:', err);
       }
     }
     const blob = new Blob([uint8Array], { type: mimeType || 'application/octet-stream' });
@@ -420,7 +453,7 @@
     a.click();
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return true;
+    return { saved: true, fileName: filename, savedLocation: 'Browser Downloads' };
   }
 
   function isDarkThemeActive(themeMode) {

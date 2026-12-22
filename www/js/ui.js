@@ -23,7 +23,34 @@
     lock: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
     globe: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>',
     eye: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
+    fileJson: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1"/><path d="M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1"/></svg>',
+    fileExcel: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>',
+    filePdf: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15h2a1.5 1.5 0 0 0 0-3H9v5"/></svg>',
+    share: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>',
+    arrowUp: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>',
+    arrowDown: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>',
   };
+
+  // Space- and punctuation-insensitive search helper:
+  // e.g. "ab" matches "cba ba", "sm" matches "S M Traders", multi-word tokens AND together.
+  function matchesSearch(haystack, query) {
+    const qRaw = String(query || '').trim().toLowerCase();
+    if (!qRaw) return true;
+    const hRaw = String(haystack || '').toLowerCase();
+    if (hRaw.includes(qRaw)) return true;
+    const strip = (s) => s.replace(/[\s./\-_,]+/g, '');
+    const qClean = strip(qRaw);
+    const hClean = strip(hRaw);
+    if (qClean && hClean.includes(qClean)) return true;
+    const tokens = qRaw.split(/\s+/).filter(Boolean);
+    if (tokens.length > 1) {
+      return tokens.every((tok) => {
+        const tc = strip(tok);
+        return hRaw.includes(tok) || (tc && hClean.includes(tc));
+      });
+    }
+    return false;
+  }
 
   function esc(str) {
     return String(str ?? '')
@@ -237,8 +264,8 @@
         const cName = (tp.contacted && tp.contacted.name) || '';
         const cMob = (tp.contacted && tp.contacted.mobNum) || '';
         const cMail = (tp.contacted && tp.contacted.email) || '';
-        const hay = `${tp.tradeName} ${tp.legalName} ${tp.alias || ''} ${tp.gstin} ${cName} ${cMob} ${cMail} ${tp.constitution || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        const hay = `${tp.tradeName} ${tp.legalName} ${tp.alias || ''} ${tp.gstin} ${cName} ${cMob} ${cMail} ${tp.constitution || ''}`;
+        if (!matchesSearch(hay, q)) return false;
       }
       return true;
     });
@@ -516,8 +543,8 @@
       if (clientsSearch) {
         const q = clientsSearch.toLowerCase();
         const cName = (tp.contacted && tp.contacted.name) || '';
-        const hay = `${tp.gstin} ${tp.tradeName || ''} ${tp.legalName || ''} ${tp.alias || ''} ${cName}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        const hay = `${tp.gstin} ${tp.tradeName || ''} ${tp.legalName || ''} ${tp.alias || ''} ${cName}`;
+        if (!matchesSearch(hay, q)) return false;
       }
       return true;
     });
@@ -623,8 +650,8 @@
       if (arnFilter !== 'ALL' && cat !== arnFilter) return false;
       if (arnSearch) {
         const q = arnSearch.toLowerCase();
-        const hay = `${a.arn} ${a.label || ''} ${a.appType} ${a.jurisdiction} ${a.gstin || ''} ${a.status}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        const hay = `${a.arn} ${a.label || ''} ${a.appType} ${a.jurisdiction} ${a.gstin || ''} ${a.status}`;
+        if (!matchesSearch(hay, q)) return false;
       }
       return true;
     });
@@ -1180,7 +1207,10 @@
       <div class="auth-card">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px">
           <div class="meta-cell-label">Error &amp; Crash Log</div>
-          <input type="checkbox" id="toggle-error-log" data-action="toggle-error-log" ${settings.errorLogEnabled ? 'checked' : ''} style="width:17px; height:17px; accent-color:var(--primary)" />
+          <label class="split-toggle-switch-area" for="toggle-error-log" aria-label="Toggle Error and Crash Log" style="padding:0; border:none">
+            <input type="checkbox" class="switch-input" id="toggle-error-log" ${settings.errorLogEnabled ? 'checked' : ''} />
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb">${checkIconSvg}</span></span>
+          </label>
         </div>
         <div style="font-size:11.5px; color:var(--text-secondary); line-height:1.4; margin-bottom:8px">
           Optional local log for troubleshooting errors. Passwords, tokens, cookies, and raw credentials are automatically filtered out.
@@ -1211,9 +1241,72 @@
     `;
   }
 
+  function renderErrorLogView(ctx) {
+    const logs = Array.isArray(ctx && ctx.logs) ? ctx.logs : [];
+    const filter = String((ctx && ctx.filter) || 'ALL').toUpperCase();
+    const appVersion = String((ctx && ctx.appVersion) || '');
+    const counts = { ALL: logs.length, ERROR: 0, REJECTION: 0, CONSOLE: 0, RENDER: 0 };
+    for (const l of logs) {
+      const k = String((l && l.kind) || 'error').toUpperCase();
+      if (counts[k] !== undefined) counts[k]++;
+    }
+    const filtered = filter === 'ALL' ? logs : logs.filter((l) => String((l && l.kind) || 'error').toUpperCase() === filter);
+
+    const chip = (key, label) =>
+      `<button type="button" class="chip ${filter === key ? 'active' : ''}" data-err-filter="${key}">${label} (${counts[key] || 0})</button>`;
+
+    const rowsHtml = filtered.length === 0
+      ? `<div style="text-align:center; padding:36px 12px; color:var(--text-muted); font-size:12.5px">No ${filter === 'ALL' ? '' : filter.toLowerCase() + ' '}entries recorded.</div>`
+      : filtered.map((l) => {
+          const ts = String(l.ts || '').replace('T', ' ').slice(0, 19);
+          const kindRaw = String(l.kind || 'error').toLowerCase();
+          const kindCls = ['error', 'rejection', 'console', 'render'].includes(kindRaw) ? kindRaw : 'error';
+          const metaParts = [ts, l.view ? `view:${l.view}` : '', l.version ? `v${l.version}` : ''].filter(Boolean);
+          const hasDetails = Boolean(l.stack || l.source);
+          const detailBody = [l.source ? `Source: ${l.source}` : '', l.stack ? String(l.stack) : ''].filter(Boolean).join('\n\n');
+          return `
+            <div class="err-log-row">
+              <div class="err-log-meta">
+                <span class="err-log-kind ${kindCls}">${esc(kindRaw)}</span>
+                <span class="mono">${esc(metaParts.join(' · '))}</span>
+              </div>
+              <div class="err-log-msg mono">${esc(l.msg || 'Unknown error')}</div>
+              ${hasDetails ? `
+                <details class="err-log-details">
+                  <summary>Stack / Source</summary>
+                  <pre class="err-log-stack mono">${esc(detailBody)}</pre>
+                </details>
+              ` : ''}
+            </div>
+          `;
+        }).join('');
+
+    return `
+      <div class="err-log-view">
+        <div class="chip-row" style="padding:2px 0 8px">
+          ${chip('ALL', 'All')}
+          ${chip('ERROR', 'Error')}
+          ${chip('REJECTION', 'Rejection')}
+          ${chip('CONSOLE', 'Console')}
+          ${chip('RENDER', 'Render')}
+        </div>
+        <div class="err-log-toolbar">
+          <div style="font-size:11.5px; color:var(--text-muted)">${filtered.length} entr${filtered.length === 1 ? 'y' : 'ies'}${appVersion ? ` · v${esc(appVersion)}` : ''}</div>
+          <div style="display:flex; gap:6px">
+            <button type="button" class="btn btn-sm" id="btn-err-copy" ${logs.length === 0 ? 'disabled' : ''}>${ICONS.copy} Copy</button>
+            <button type="button" class="btn btn-sm" id="btn-err-export" ${logs.length === 0 ? 'disabled' : ''}>${ICONS.arrowDown} .txt</button>
+            <button type="button" class="btn btn-sm btn-danger" id="btn-err-clear" ${logs.length === 0 ? 'disabled' : ''}>${ICONS.trash} Clear</button>
+          </div>
+        </div>
+        <div>${rowsHtml}</div>
+      </div>
+    `;
+  }
+
   global.GSTUI = {
     ICONS,
     esc,
+    matchesSearch,
     formatINR,
     toast,
     confirmDialog,
@@ -1227,5 +1320,6 @@
     renderArnView,
     renderMatrixView,
     renderSettingsView,
+    renderErrorLogView,
   };
 })(window);

@@ -97,7 +97,7 @@
     if (taxpayer.activeFrom && taxpayer.activeFrom > range.end) {
       return { applicable: false, reason: 'Not Regd' };
     }
-    if (taxpayer.cancelledOn && taxpayer.cancelledOn < range.start) {
+    if (taxpayer.cancelledOn && /cancel/i.test(String(taxpayer.status || '')) && taxpayer.cancelledOn < range.start) {
       return { applicable: false, reason: 'Cancelled' };
     }
     return { applicable: true, reason: '' };
