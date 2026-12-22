@@ -3627,3 +3627,18 @@ button:disabled {
   letter-spacing: 0.4px;
   line-height: 1.2;
 }
+
+/* v2.0.20: Smooth fade/slide transition when opening More return workspaces */
+@keyframes wsEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.client-detail-view {
+  animation: wsEnter 0.18s ease-out;
+}

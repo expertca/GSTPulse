@@ -5428,7 +5428,7 @@
       return;
     }
 
-    const [returns, fyPrefsMap, authSnap, cachedKeysSet, cachedChallans, cashStmt, creditStmt] = await Promise.all([
+    const [returns, fyPrefsMap, authSnap, cachedKeysSet, cachedChallans, cashStmt, creditStmt, allHistReturns] = await Promise.all([
       GSTDB.getReturnsByGstin(gstin, selectedFy),
       GSTDB.getFilingPrefsForFY(selectedFy),
       GSTDB.getAuthSnapshot(gstin),
@@ -5436,6 +5436,7 @@
       GSTDB.getChallansForFY(gstin, selectedFy),
       GSTDB.getLedgerStatement(gstin, selectedFy, 'cash'),
       GSTDB.getLedgerStatement(gstin, selectedFy, 'credit'),
+      GSTDB.db.returns.where('gstin').equals(gstin).toArray(),
     ]);
     const prefs = fyPrefsMap[gstin] || {};
     const isLoggedThis = AppState.activeSession && AppState.activeSession.gstin === tp.gstin;
@@ -5822,7 +5823,10 @@
                   ${(() => {
                     const hasCmpHist =
                       tp.gstType === 'COMPOSITION' ||
-                      (Array.isArray(allReturns) && allReturns.some((r) => String(r.returnType || '').toUpperCase().includes('CMP') || String(r.returnType || '').toUpperCase() === 'GSTR4'));
+                      (Array.isArray(allHistReturns) && allHistReturns.some((r) => {
+                        const rt = String(r.returnType || '').toUpperCase();
+                        return rt.includes('CMP') || rt === 'GSTR4';
+                      }));
                     const cards = [];
                     if (tp.gstType !== 'COMPOSITION') {
                       cards.push(
