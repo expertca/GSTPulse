@@ -8098,25 +8098,21 @@
 
       main.innerHTML = `
         <div class="client-detail-view" style="padding:12px">
-          <div style="text-align:center; font-weight:800; font-size:18px; color:#a78bfa; margin-bottom:10px">GSTR-2B</div>
-
           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px">
-            <select id="g2b-ws-fy" class="input" style="max-width:140px; height:36px; font-weight:700">
+            <div style="font-weight:800; font-size:16px; color:#a78bfa; white-space:nowrap">GSTR-2B</div>
+            <select id="g2b-ws-fy" class="input" style="max-width:128px; height:34px; font-weight:700; font-size:12.5px">
               ${fyOptions.map((y) => `<option value="${y}" ${y === activeFy ? 'selected' : ''}>FY ${y}-${String(y + 1).slice(-2)}</option>`).join('')}
             </select>
             <button type="button" class="btn btn-sm btn-primary" id="g2b-ws-refresh">Refresh</button>
           </div>
 
-          <div class="card" style="padding:0; overflow:hidden; margin-bottom:12px">
+          <div class="card" style="padding:0; overflow-y:auto; max-height:58vh; margin-bottom:12px">
             ${rowsHtml}
           </div>
 
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:8px">
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px">
             <button type="button" class="btn btn-primary" id="g2b-ws-multi">Select Multiple</button>
             <button type="button" class="btn btn-secondary" id="g2b-ws-back">Back</button>
-          </div>
-          <div style="font-size:11px; color:var(--text-muted); text-align:center">
-            ${GSTUI.esc(tp.gstin)} · FY ${fyLbl}
           </div>
         </div>
       `;
@@ -8135,46 +8131,87 @@
       const multiBtn = document.getElementById('g2b-ws-multi');
       if (multiBtn) {
         multiBtn.onclick = () => {
-          GSTUI.openSheet(
-            `GSTR-2B Batch · FY ${fyLbl}`,
-            `
-              <p style="font-size:12px; color:var(--text-secondary); margin:0 0 12px">
-                Save all available periods for <strong>${GSTUI.esc(tp.gstin)}</strong> in FY ${fyLbl}.
-              </p>
-              <div style="display:grid; gap:8px">
-                <button type="button" class="btn btn-primary btn-full" id="g2b-modal-all-json">Save All JSON</button>
-                <button type="button" class="btn btn-secondary btn-full" id="g2b-modal-all-xlsx">Save All Excel</button>
-                <button type="button" class="btn btn-secondary btn-full" id="g2b-modal-close">Close</button>
-              </div>
-            `
-          );
-          const allJsonBtn = document.getElementById('g2b-modal-all-json');
-          if (allJsonBtn) {
-            allJsonBtn.onclick = async () => {
-              allJsonBtn.disabled = true;
-              let saved = 0;
-              for (const m of months) {
+          const picked = new Set(months.map((m) => `${m.key}${GSTEngine.calendarYearFor(String(activeFy), m.num)}`));
+          const renderModal = () => {
+            const listHtml = months
+              .map((m) => {
                 const calYr = GSTEngine.calendarYearFor(String(activeFy), m.num);
                 const prd = `${m.key}${calYr}`;
-                try {
-                  if (await downloadOneJson(prd)) saved++;
-                } catch (err) {
-                  GSTUI.toast((err && err.message) || 'Login required / download failed.', 'error', 3200);
-                  break;
+                return `
+                  <label style="display:flex; align-items:center; justify-content:space-between; padding:7px 10px; border-bottom:1px solid var(--border); cursor:pointer; margin:0">
+                    <span style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600">
+                      <input type="checkbox" class="g2b-m-chk" data-prd="${prd}" ${picked.has(prd) ? 'checked' : ''} />
+                      ${GSTUI.esc(m.short)} ${calYr}
+                    </span>
+                    <span class="mono" style="font-size:10.5px; color:var(--text-muted)">${prd}</span>
+                  </label>
+                `;
+              })
+              .join('');
+
+            GSTUI.openSheet(
+              `Select Multiple · FY ${fyLbl}`,
+              `
+                <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; font-weight:700; margin:0 0 8px; cursor:pointer">
+                  <input type="checkbox" id="g2b-m-selall" ${picked.size === months.length ? 'checked' : ''} />
+                  Select All (${picked.size}/${months.length})
+                </label>
+                <div style="max-height:36vh; overflow-y:auto; border:1px solid var(--border); border-radius:10px; margin-bottom:12px">
+                  ${listHtml}
+                </div>
+                <div style="display:grid; gap:8px">
+                  <button type="button" class="btn btn-primary btn-full" id="g2b-modal-all-json" ${picked.size === 0 ? 'disabled' : ''}>Save All JSON</button>
+                  <button type="button" class="btn btn-secondary btn-full" id="g2b-modal-all-xlsx" ${picked.size === 0 ? 'disabled' : ''}>Save All Excel</button>
+                  <button type="button" class="btn btn-secondary btn-full" id="g2b-modal-close">Close</button>
+                </div>
+              `
+            );
+
+            const selAll = document.getElementById('g2b-m-selall');
+            if (selAll) {
+              selAll.onchange = () => {
+                picked.clear();
+                if (selAll.checked) {
+                  months.forEach((m) => picked.add(`${m.key}${GSTEngine.calendarYearFor(String(activeFy), m.num)}`));
                 }
-              }
-              GSTUI.toast(`Saved ${saved} GSTR-2B period(s).`, 'success', 2500);
-              allJsonBtn.disabled = false;
-            };
-          }
-          const allXlsxBtn = document.getElementById('g2b-modal-all-xlsx');
-          if (allXlsxBtn) {
-            allXlsxBtn.onclick = () => {
-              GSTUI.toast(`Batch Excel export queued for FY ${fyLbl}.`, 'info', 2200);
-            };
-          }
-          const closeBtn = document.getElementById('g2b-modal-close');
-          if (closeBtn) closeBtn.onclick = () => GSTUI.closeSheet();
+                renderModal();
+              };
+            }
+            document.querySelectorAll('.g2b-m-chk').forEach((chk) => {
+              chk.onchange = () => {
+                if (chk.checked) picked.add(chk.dataset.prd);
+                else picked.delete(chk.dataset.prd);
+                renderModal();
+              };
+            });
+
+            const allJsonBtn = document.getElementById('g2b-modal-all-json');
+            if (allJsonBtn) {
+              allJsonBtn.onclick = async () => {
+                allJsonBtn.disabled = true;
+                let saved = 0;
+                for (const prd of Array.from(picked)) {
+                  try {
+                    if (await downloadOneJson(prd)) saved++;
+                  } catch (err) {
+                    GSTUI.toast((err && err.message) || 'Login required / download failed.', 'error', 3200);
+                    break;
+                  }
+                }
+                GSTUI.toast(`Saved ${saved} GSTR-2B period(s).`, 'success', 2500);
+                allJsonBtn.disabled = false;
+              };
+            }
+            const allXlsxBtn = document.getElementById('g2b-modal-all-xlsx');
+            if (allXlsxBtn) {
+              allXlsxBtn.onclick = () => {
+                GSTUI.toast(`Batch Excel export queued (${picked.size} period(s)).`, 'info', 2200);
+              };
+            }
+            const closeBtn = document.getElementById('g2b-modal-close');
+            if (closeBtn) closeBtn.onclick = () => GSTUI.closeSheet();
+          };
+          renderModal();
         };
       }
 

@@ -40,6 +40,7 @@
     if (hostType === 'public') return GSTConfig.ENDPOINTS.PUBLIC_BASE;
     if (hostType === 'return') return GSTConfig.ENDPOINTS.RETURN_BASE;
     if (hostType === 'payment') return GSTConfig.ENDPOINTS.PAYMENT_BASE;
+    if (hostType === 'gstr2b') return GSTConfig.ENDPOINTS.GSTR2B_BASE;
     return GSTConfig.ENDPOINTS.SERVICES_BASE;
   }
 

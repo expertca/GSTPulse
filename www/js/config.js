@@ -112,6 +112,7 @@
       PUBLIC_BASE: 'https://publicservices.gst.gov.in',
       RETURN_BASE: 'https://return.gst.gov.in',
       PAYMENT_BASE: 'https://payment.gst.gov.in',
+      GSTR2B_BASE: 'https://gstr2b.gst.gov.in',
       CAPTCHA: '/services/captcha',
       TAXPAYER_DETAILS: '/services/api/search/taxpayerDetails',
       FILING_PREF: '/services/api/search/taxpayerProfileDetails',
