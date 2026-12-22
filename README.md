@@ -49,3 +49,10 @@ Output APK: `android\app\build\outputs\apk\debug\GSTPulse-v2.0.20-debug.apk`
 - **Dedicated Error Log View & Toggle Switch:** Replaced the Settings checkbox with the `.switch-track` toggle switch; captured full scrubbed stack traces, source location, view, and version (plus recursion-guarded `console.error` and render errors); added a cardless full-screen Error Log view with filter chips, Copy All, Export `.txt`, and Clear.
 - **Space-Insensitive Search:** Added `GSTUI.matchesSearch` (direct, stripped-space/punctuation, and multi-token AND matching) across Tracker, Clients, and ARNs (e.g., `"ab"` matches `"cba ba"`).
 - **Version Sync:** Bumped to `2.0.24` across `package.json`, `config.js`, `index.html`, `copy-vendor.js`, and `README.md`.
+
+### v2.0.25
+- **GSTR-4 Treated as Filed (FY 2017-18 & 2018-19):** Updated `CMP-08` workspace lookup, `GSTR-1`/`GSTR-3B` client matrix fallback, and Tracker evaluation to treat filed `GSTR4` / `GSTR4X` quarterly returns (by `Q1`–`Q4` or quarter-end month) as `Filed (GSTR-4)` (`✓`) instead of `N/A`. Unfiled pre-CMP-08 quarters remain `N/A`.
+- **Mid-Quarter CMP / REG Switch Fix (Tracker & Main Matrix):** Fixed `evaluateTaxpayerPeriod()` in `engine.js` so quarters containing both `CMP-08` (or `GSTR-4` in `2017-18`/`2018-19`) and `GSTR-1`/`GSTR-3B` filings mark pre-switch months (e.g., April when May/June are filed as Regular) as Not Applicable (`Comp (CMP-08)`) instead of false `R1/R3B` Overdue/Pending.
+- **Improved File Symbols (`JSON`, `Excel`, `PDF`):** Replaced curly-bracket and grid icons with offline folded-corner document SVG badges — blue `JSON`, emerald green `X` spreadsheet (`file-excel`), and crimson `PDF`. Scaled icon sizing cleanly for hub cards and action buttons.
+- **Toast Overflow Fix:** Added `box-sizing`, `max-width`, and `overflow-wrap: anywhere` wrapping rules with a `min-width: 0` inner text span so long file paths and ZIP names wrap cleanly inside mobile viewports.
+- **Version Sync:** Bumped to `2.0.25` across `package.json`, `config.js`, `index.html`, `copy-vendor.js`, and `README.md`.

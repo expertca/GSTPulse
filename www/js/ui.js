@@ -23,9 +23,9 @@
     lock: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
     globe: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>',
     eye: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
-    fileJson: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1"/><path d="M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1"/></svg>',
-    fileExcel: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>',
-    filePdf: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15h2a1.5 1.5 0 0 0 0-3H9v5"/></svg>',
+    fileJson: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5.5 2H14l5 5v14a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 4 21V3.5A1.5 1.5 0 0 1 5.5 2z" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.2" stroke-linejoin="round"/><path d="M14 2v4a1 1 0 0 0 1 1h4z" fill="#cbd5e1"/><rect x="2" y="10.5" width="20" height="8" rx="1.8" fill="#2563eb"/><text x="12" y="16.4" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="5.8" font-weight="800" fill="#ffffff" letter-spacing="0.2">JSON</text></svg>',
+    fileExcel: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5.5 2H14l5 5v14a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 4 21V3.5A1.5 1.5 0 0 1 5.5 2z" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.2" stroke-linejoin="round"/><path d="M14 2v4a1 1 0 0 0 1 1h4z" fill="#cbd5e1"/><path d="M13.5 11.2h4M13.5 14.2h4M13.5 17.2h4M15.8 9.8v8.6" stroke="#86efac" stroke-width="1" stroke-linecap="round"/><rect x="2" y="9" width="11.5" height="11.5" rx="2" fill="#16a34a"/><path d="M5 12l5.5 5.5M10.5 12L5 17.5" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"/></svg>',
+    filePdf: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5.5 2H14l5 5v14a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 4 21V3.5A1.5 1.5 0 0 1 5.5 2z" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.2" stroke-linejoin="round"/><path d="M14 2v4a1 1 0 0 0 1 1h4z" fill="#cbd5e1"/><rect x="2.5" y="10.5" width="19" height="8" rx="1.8" fill="#dc2626"/><text x="12" y="16.5" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="6.1" font-weight="800" fill="#ffffff" letter-spacing="0.4">PDF</text></svg>',
     share: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>',
     arrowUp: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>',
     arrowDown: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>',
@@ -71,7 +71,10 @@
     if (!wrap) return;
     const el = document.createElement('div');
     el.className = `toast ${type}`;
-    el.textContent = message;
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'toast-text';
+    msgSpan.textContent = message;
+    el.appendChild(msgSpan);
     wrap.appendChild(el);
     setTimeout(() => {
       el.style.opacity = '0';
@@ -794,6 +797,9 @@
               : GSTEngine.evaluateTaxpayerPeriod(tp, fy, col.key, prefs, retIndex);
             const item = ev.items.find((i) => i.returnType === matrixReturnType) || ev.items[0];
             const cellAttrs = `class="m-cell-btn" data-action="inspect-matrix-cell" data-gstin="${esc(tp.gstin)}" data-col="${esc(col.key)}" data-rtype="${esc(matrixReturnType)}"`;
+            if ((matrixReturnType === 'GSTR1' || matrixReturnType === 'GSTR3B') && ev.effectiveGstType === 'COMPOSITION') {
+              return `<td><button type="button" ${cellAttrs}><span class="m-cell m-cmp" title="Composition Scheme">CMP</span></button></td>`;
+            }
             if (!item || item.state === 'NA' || item.state === 'NOT_DUE') {
               return `<td><button type="button" ${cellAttrs}><span class="m-cell m-na">—</span></button></td>`;
             }

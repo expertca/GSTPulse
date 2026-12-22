@@ -3376,8 +3376,12 @@
     const today = new Date().toISOString().slice(0, 10);
     const retLookup = {};
     for (const r of allReturns || []) {
-      if (String(r.returnType || '').toUpperCase() === returnType) {
-        retLookup[`${r.fy}_${r.periodKey}`] = r;
+      const rt = String(r.returnType || '').toUpperCase();
+      if (rt === returnType || (isCmp && (rt === 'GSTR4' || rt === 'GSTR4X'))) {
+        const key = `${r.fy}_${r.periodKey}`;
+        if (!retLookup[key] || rt === returnType) {
+          retLookup[key] = r;
+        }
       }
     }
 
@@ -3401,11 +3405,15 @@
         if (isCmp) {
           const cells = ['Q1', 'Q2', 'Q3', 'Q4']
             .map((qk) => {
-              const rec = retLookup[`${yr.fy}_${qk}`];
+              const qEndKey = GSTEngine.getQuarterMeta(qk).endMonthKey;
+              const rec = retLookup[`${yr.fy}_${qk}`] || (qEndKey ? retLookup[`${yr.fy}_${qEndKey}`] : null);
               const qRange = GSTEngine.getPeriodDateRange(yr.fy, qk);
               const outOfReg = qRange && ((activeFrom && qRange.end < activeFrom) || (cancelledOn && qRange.start > cancelledOn));
               const isComp = hasDd ? (yr.allComp || compQuarters.has(qk)) : (yr.allComp || tp.gstType === 'COMPOSITION');
-              if (rec && String(rec.status || '').toLowerCase() === 'filed') return `<td><span class="m-cell m-filed" title="Filed">✓</span></td>`;
+              if (rec && String(rec.status || '').toLowerCase() === 'filed') {
+                const isG4 = String(rec.returnType || '').toUpperCase().startsWith('GSTR4');
+                return `<td><span class="m-cell m-filed" title="${isG4 ? 'Filed (GSTR-4)' : 'Filed'}">✓</span></td>`;
+              }
               if (outOfReg && !rec) return `<td><span class="m-cell m-na-txt" title="N/A">N/A</span></td>`;
               if (!isComp && !rec) return `<td><span class="m-cell m-reg" title="Regular Scheme">REG</span></td>`;
               if (qRange && qRange.end >= today) return `<td><span class="m-cell m-notdue" title="Not Due">ND</span></td>`;
@@ -3866,6 +3874,19 @@
             } else {
               monthMap[mm] = m;
             }
+          }
+        }
+        // Fallback: infer Composition quarters offline from saved CMP08 (or GSTR4 in 2017-18/2018-19)
+        const isPreCmpYr = String(yr.fy) === '2017' || String(yr.fy) === '2018';
+        for (const r of allReturnsRows || []) {
+          if (String(r.fy || '') !== String(yr.fy)) continue;
+          const rt = String(r.returnType || '').toUpperCase();
+          if (rt === 'CMP08' || (isPreCmpYr && (rt === 'GSTR4' || rt === 'GSTR4X'))) {
+            const pk = String(r.periodKey || '').toUpperCase();
+            if (pk === 'Q1' || pk === '06') compQuarters.add('Q1');
+            else if (pk === 'Q2' || pk === '09') compQuarters.add('Q2');
+            else if (pk === 'Q3' || pk === '12') compQuarters.add('Q3');
+            else if (pk === 'Q4' || pk === '03') compQuarters.add('Q4');
           }
         }
 

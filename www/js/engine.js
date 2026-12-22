@@ -148,6 +148,8 @@
     let prefBadge = 'Reg · M';
 
     let effectiveGstType = taxpayer.gstType || 'REGULAR';
+    let isMidQuarterComp = false;
+    const isPreCmp08Fy = String(fy) === '2017' || String(fy) === '2018';
 
     if (taxpayer.gstType === 'TDS') {
       effectivePeriodKey = monthKey;
@@ -155,30 +157,38 @@
       prefBadge = 'TDS · M';
       effectiveGstType = 'TDS';
     } else {
+      const fyStr = String(fy);
+      const isGstr4Era = fyStr === '2017' || fyStr === '2018';
       const rawPref = prefsForClient && prefsForClient[qKey];
       const qMonths = GSTConfig.MONTHS_FY.filter((m) => m.quarter === qKey).map((m) => m.key);
+      const hasDirect = (rt, pk) => Boolean(retIndex[`${taxpayer.gstin}_${rt}_${pk}`]);
+      const hasGstr4ForQ = isGstr4Era && Boolean(
+        hasDirect('GSTR4', qKey) ||
+        hasDirect('GSTR4X', qKey) ||
+        qMonths.some((mk) => hasDirect('GSTR4', mk) || hasDirect('GSTR4X', mk))
+      );
       const hasCmpForQ = Boolean(
-        findReturnRecord(retIndex, taxpayer.gstin, 'CMP08', qKey) ||
-        qMonths.some((mk) => Boolean(findReturnRecord(retIndex, taxpayer.gstin, 'CMP08', mk)))
+        hasDirect('CMP08', qKey) ||
+        qMonths.some((mk) => hasDirect('CMP08', mk)) ||
+        hasGstr4ForQ
       );
-      const hasRegForQ = Boolean(
-        findReturnRecord(retIndex, taxpayer.gstin, 'GSTR1', qKey) ||
-        findReturnRecord(retIndex, taxpayer.gstin, 'GSTR3B', qKey) ||
-        qMonths.some((mk) =>
-          Boolean(
-            findReturnRecord(retIndex, taxpayer.gstin, 'GSTR1', mk) ||
-            findReturnRecord(retIndex, taxpayer.gstin, 'GSTR3B', mk)
-          )
-        )
-      );
+      const hasRegOnQKey = hasDirect('GSTR1', qKey) || hasDirect('GSTR3B', qKey);
+      const firstRegIdx = qMonths.findIndex((mk) => hasDirect('GSTR1', mk) || hasDirect('GSTR3B', mk));
+      const curMonthIdx = qMonths.indexOf(monthKey);
+      const hasRegForQ = hasRegOnQKey || firstRegIdx !== -1;
 
       let effectiveScheme = rawPref;
-      if (taxpayer.gstType === 'COMPOSITION') {
+      if (hasCmpForQ && firstRegIdx !== -1) {
+        // Mid-quarter scheme switch (e.g. CMP-08 for Q1 + May/June GSTR-1/3B):
+        // Months strictly before the first Regular filing month are covered by CMP-08 / N/A for R1/R3B.
+        effectiveScheme = curMonthIdx !== -1 && curMonthIdx < firstRegIdx ? 'C' : 'M';
+        if (effectiveScheme === 'C') isMidQuarterComp = true;
+      } else if (taxpayer.gstType === 'COMPOSITION') {
         effectiveScheme = rawPref === 'M' || rawPref === 'Q' ? rawPref : 'C';
       } else if (hasCmpForQ && !hasRegForQ) {
         effectiveScheme = 'C';
       } else if (hasRegForQ && !hasCmpForQ) {
-        effectiveScheme = rawPref === 'Q' ? 'Q' : 'M';
+        effectiveScheme = hasRegOnQKey || rawPref === 'Q' ? 'Q' : 'M';
       } else if (!effectiveScheme) {
         effectiveScheme = 'M';
       }
@@ -209,7 +219,7 @@
       monthMeta.key !== monthMeta.qEndMonth;
 
     const appCheck = isCompNonQEnd
-      ? { applicable: false, reason: 'Quarterly (Q-end)' }
+      ? { applicable: false, reason: isMidQuarterComp ? 'Comp (CMP-08)' : 'Quarterly (Q-end)' }
       : checkApplicability(taxpayer, fy, effectivePeriodKey);
     const range = getPeriodDateRange(fy, effectivePeriodKey);
     const items = [];
@@ -228,19 +238,35 @@
         continue;
       }
 
-      const cached = findReturnRecord(retIndex, taxpayer.gstin, rType, effectivePeriodKey);
+      const cached =
+        findReturnRecord(retIndex, taxpayer.gstin, rType, effectivePeriodKey) ||
+        (rType === 'CMP08' && isPreCmp08Fy
+          ? findReturnRecord(retIndex, taxpayer.gstin, 'GSTR4', effectivePeriodKey) ||
+            findReturnRecord(retIndex, taxpayer.gstin, 'GSTR4X', effectivePeriodKey)
+          : null);
       const dueDate = (cached && cached.dueDate) || computeDueDate(fy, effectivePeriodKey, rType);
 
       if (cached && String(cached.status || '').toLowerCase() === 'filed') {
+        const isGstr4Filed = String(cached.returnType || '').toUpperCase().startsWith('GSTR4');
         items.push({
           returnType: rType,
           periodKey: effectivePeriodKey,
           periodLabel,
           state: 'FILED',
-          label: 'Filed',
+          label: isGstr4Filed ? 'Filed (GSTR-4)' : 'Filed',
           dof: cached.dof || '',
           arn: cached.arn || '',
           dueDate,
+        });
+      } else if (rType === 'CMP08' && isPreCmp08Fy) {
+        items.push({
+          returnType: rType,
+          periodKey: effectivePeriodKey,
+          periodLabel,
+          state: 'NA',
+          label: 'N/A',
+          dof: '',
+          dueDate: '',
         });
       } else if (today <= range.end) {
         // Ongoing or future tax period (e.g., Dec during Dec, or Q3 Oct-Dec during Oct/Nov/Dec)

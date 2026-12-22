@@ -1241,7 +1241,9 @@ button:disabled {
   left: 50%;
   transform: translateX(-50%);
   z-index: 90;
-  width: min(440px, calc(100% - 28px));
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1249,17 +1251,32 @@ button:disabled {
 }
 
 .toast {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
   background: #0f172a;
   color: #fff;
   padding: 11px 14px;
   border-radius: 11px;
   font-size: 12.5px;
+  line-height: 1.35;
   font-weight: 600;
   box-shadow: var(--shadow-lg);
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
   animation: fadeIn 0.15s ease;
+}
+
+.toast-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .toast.success { background: #065f46; }
 .toast.error { background: #9f1239; }
@@ -3781,4 +3798,23 @@ button:disabled {
   word-break: break-all;
   overflow-x: auto;
   max-height: 220px;
+}
+
+/* v2.0.25: Crisp folded-file icon sizing */
+.file-icon-badge svg {
+  width: 24px;
+  height: 24px;
+  display: block;
+}
+.sym-btn svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  display: block;
+}
+.copy-pill svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  display: block;
 }
