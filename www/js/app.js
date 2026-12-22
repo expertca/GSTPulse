@@ -3320,8 +3320,7 @@
               const isComp = hasDd ? (yr.allComp || compQuarters.has(qk)) : (yr.allComp || tp.gstType === 'COMPOSITION');
               if (rec && String(rec.status || '').toLowerCase() === 'filed') return `<td><span class="m-cell m-filed" title="Filed">✓</span></td>`;
               if (outOfReg && !rec) return `<td><span class="m-cell m-na-txt" title="N/A">N/A</span></td>`;
-              if (String(yr.fy) === '2017' || String(yr.fy) === '2018') return `<td><span class="m-cell m-na-txt" title="GSTR-4 (FY 2017-18/2018-19)">G4</span></td>`;
-              if (!isComp && !rec) return `<td><span class="m-cell m-na-txt" title="N/A">N/A</span></td>`;
+              if (!isComp && !rec) return `<td><span class="m-cell m-na-txt" title="Regular Scheme">REG</span></td>`;
               if (qRange && qRange.end >= today) return `<td><span class="m-cell m-notdue" title="Not Due">ND</span></td>`;
               if (syncedFysMap[String(yr.fy)]) return `<td><span class="m-cell m-pending" title="Pending">•</span></td>`;
               return `<td><span class="m-cell m-unavl" title="Not Available">—</span></td>`;
@@ -3356,7 +3355,7 @@
           <div class="seg-tabs-3" style="grid-template-columns:1fr; margin-bottom:8px">
             <button type="button" class="seg-tab active">Matrix</button>
           </div>
-          <div class="section-bar" style="margin:0; justify-content:flex-end; gap:6px">
+          <div class="section-bar" style="margin:0; justify-content:space-between; gap:6px">
             <button type="button" class="btn btn-sm btn-primary" id="sws-refresh" ${gv.running ? 'disabled' : ''}>${GSTUI.ICONS.refresh} Refresh</button>
             <button type="button" class="btn btn-sm" id="sws-full-refresh" ${gv.running ? 'disabled' : ''}>Full Refresh</button>
           </div>
@@ -3799,7 +3798,7 @@
             if (isCompNA && !rec) {
               stateCode = 'NA';
               badgeHtml = yr.allComp || tp.gstType === 'COMPOSITION' || compQuarters.has(mo.quarter)
-                ? `<span class="m-cell m-cmp" title="N/A · Composition">N/A</span>`
+                ? `<span class="m-cell m-cmp" title="Composition Scheme">CMP</span>`
                 : `<span class="m-cell m-na-txt" title="N/A">N/A</span>`;
             } else if (isOutOfRegWindow && !rec) {
               stateCode = 'NA';
@@ -4105,7 +4104,7 @@
           <div class="section-bar" style="margin:0">
             ${
               gv.activeTab === 'matrix'
-                ? `<div style="display:flex; align-items:center; gap:6px; width:100%; justify-content:flex-end">
+                ? `<div style="display:flex; align-items:center; gap:6px; width:100%; justify-content:space-between">
                     <button type="button" class="btn btn-sm btn-primary" id="g1-refresh-btn" ${gv.running ? 'disabled' : ''}>${GSTUI.ICONS.refresh} Refresh</button>
                     <button type="button" class="btn btn-sm" id="g1-force-refresh-btn" ${gv.running ? 'disabled' : ''}>Full Refresh</button>
                   </div>`
@@ -4824,7 +4823,7 @@
           <div class="section-bar" style="margin:0">
             ${
               gv.activeTab === 'matrix'
-                ? `<div style="display:flex; align-items:center; gap:6px; width:100%; justify-content:flex-end">
+                ? `<div style="display:flex; align-items:center; gap:6px; width:100%; justify-content:space-between">
                     <button type="button" class="btn btn-sm btn-primary" id="g3b-refresh-btn" ${gv.running ? 'disabled' : ''}>${GSTUI.ICONS.refresh} Refresh</button>
                     <button type="button" class="btn btn-sm" id="g3b-force-refresh-btn" ${gv.running ? 'disabled' : ''}>Full Refresh</button>
                   </div>`
@@ -8025,8 +8024,13 @@
       return r.json();
     };
 
-    const saveJsonBlob = (obj, filename) => {
-      const blob = new Blob([JSON.stringify(obj, null, 4)], { type: 'application/json' });
+    const saveJsonFile = async (obj, filename) => {
+      const content = JSON.stringify(obj, null, 4);
+      if (window.GSTHttp && typeof GSTHttp.exportFile === 'function') {
+        await GSTHttp.exportFile(filename, content, 'application/json');
+        return;
+      }
+      const blob = new Blob([content], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -8037,29 +8041,45 @@
       URL.revokeObjectURL(url);
     };
 
+    const badgeHtmlFor = (st) => {
+      if (st.state === 'loading') return `<span class="type-badge type-regular" style="font-size:10px">Checking...</span>`;
+      if (st.state === 'ready') return `<span class="type-badge type-einvoice" style="font-size:10px; background:rgba(16,185,129,0.16); color:#10b981">Ready</span>`;
+      if (st.state === 'na') return `<span class="type-badge type-regular" style="font-size:10px; background:rgba(245,158,11,0.16); color:#f59e0b">Not Available</span>`;
+      if (st.state === 'err') return `<span class="type-badge type-regular" style="font-size:10px; background:rgba(239,68,68,0.16); color:#ef4444">Error</span>`;
+      return `<span class="type-badge type-regular" style="font-size:10px; opacity:0.55">—</span>`;
+    };
+
+    const updateRowInPlace = (prd) => {
+      const st = rowStatus[prd] || { state: 'idle', msg: '' };
+      const bEl = main.querySelector(`[data-g2b-badge="${prd}"]`);
+      if (bEl) bEl.innerHTML = badgeHtmlFor(st);
+      const sEl = main.querySelector(`[data-g2b-sub="${prd}"]`);
+      if (sEl) sEl.textContent = prd + (st.msg ? ' · ' + st.msg : '');
+    };
+
     const downloadOneJson = async (prd) => {
       const base = `/gstr2b/auth/api/gstr2b/getjson?rtnprd=${encodeURIComponent(prd)}`;
       const first = await g2bRequest(base);
       if (first && Object.prototype.hasOwnProperty.call(first, 'status_cd') && String(first.status_cd) === '0') {
-        const msg = (first.error && first.error.message) || 'GSTR-2B not ready for this period.';
-        rowStatus[prd] = { state: 'na', msg: (first.error && first.error.error_cd) || 'Not ready' };
-        renderWs();
-        GSTUI.toast(msg, 'warning', 4000);
+        const msg = (first.error && first.error.message) || 'Not Available';
+        rowStatus[prd] = { state: 'na', msg: 'Not Available' };
+        updateRowInPlace(prd);
+        GSTUI.toast(msg, 'warning', 3500);
         return false;
       }
       const d = (first && first.data) || {};
       const fc = Number(d.fc || 0);
       if (!fc) {
-        saveJsonBlob(first, `returns_R2B_${tp.gstin}_${prd}.json`);
+        await saveJsonFile(first, `returns_R2B_${tp.gstin}_${prd}.json`);
       } else {
-        saveJsonBlob(first, `returns_R2B_${tp.gstin}_${prd}_summary.json`);
+        await saveJsonFile(first, `returns_R2B_${tp.gstin}_${prd}_summary.json`);
         for (let fn = 1; fn < fc; fn++) {
           const part = await g2bRequest(`${base}&fn=${fn}`);
-          saveJsonBlob(part, `returns_R2B_${tp.gstin}_${prd}_${fn}.json`);
+          await saveJsonFile(part, `returns_R2B_${tp.gstin}_${prd}_${fn}.json`);
         }
       }
-      rowStatus[prd] = { state: 'ready', msg: fc ? `${fc} files` : 'Downloaded' };
-      renderWs();
+      rowStatus[prd] = { state: 'ready', msg: fc ? `${fc} files` : 'Saved' };
+      updateRowInPlace(prd);
       return true;
     };
 
@@ -8070,24 +8090,14 @@
           const calYr = GSTEngine.calendarYearFor(String(activeFy), m.num);
           const prd = `${m.key}${calYr}`;
           const st = rowStatus[prd] || { state: 'idle', msg: '' };
-          const badge =
-            st.state === 'loading'
-              ? `<span class="type-badge type-regular" style="font-size:10px">Checking...</span>`
-              : st.state === 'ready'
-              ? `<span class="type-badge type-einvoice" style="font-size:10px; background:rgba(16,185,129,0.16); color:#10b981">Ready</span>`
-              : st.state === 'na'
-              ? `<span class="type-badge type-regular" style="font-size:10px; background:rgba(245,158,11,0.16); color:#f59e0b">${GSTUI.esc(st.msg || 'N/A')}</span>`
-              : st.state === 'err'
-              ? `<span class="type-badge type-regular" style="font-size:10px; background:rgba(239,68,68,0.16); color:#ef4444">Error</span>`
-              : `<span class="type-badge type-regular" style="font-size:10px; opacity:0.55">—</span>`;
           return `
             <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:11px 12px; border-bottom:1px solid var(--border)">
               <div style="min-width:0">
                 <div style="font-weight:700; font-size:13.5px">${GSTUI.esc(m.short)} ${calYr}</div>
-                <div class="mono" style="font-size:10.5px; color:var(--text-muted)">${prd}${st.msg ? ' · ' + GSTUI.esc(st.msg) : ''}</div>
+                <div class="mono" data-g2b-sub="${prd}" style="font-size:10.5px; color:var(--text-muted)">${prd}${st.msg ? ' · ' + GSTUI.esc(st.msg) : ''}</div>
               </div>
               <div style="display:flex; align-items:center; gap:6px; flex-shrink:0">
-                ${badge}
+                <span data-g2b-badge="${prd}">${badgeHtmlFor(st)}</span>
                 <button type="button" class="copy-pill" data-g2b-dl-json="${prd}" style="padding:4px 9px; font-size:11px">JSON</button>
                 <button type="button" class="copy-pill" data-g2b-dl-xlsx="${prd}" style="padding:4px 9px; font-size:11px">Excel</button>
               </div>
@@ -8131,87 +8141,104 @@
       const multiBtn = document.getElementById('g2b-ws-multi');
       if (multiBtn) {
         multiBtn.onclick = () => {
-          const picked = new Set(months.map((m) => `${m.key}${GSTEngine.calendarYearFor(String(activeFy), m.num)}`));
-          const renderModal = () => {
-            const listHtml = months
-              .map((m) => {
-                const calYr = GSTEngine.calendarYearFor(String(activeFy), m.num);
-                const prd = `${m.key}${calYr}`;
-                return `
-                  <label style="display:flex; align-items:center; justify-content:space-between; padding:7px 10px; border-bottom:1px solid var(--border); cursor:pointer; margin:0">
-                    <span style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600">
-                      <input type="checkbox" class="g2b-m-chk" data-prd="${prd}" ${picked.has(prd) ? 'checked' : ''} />
-                      ${GSTUI.esc(m.short)} ${calYr}
-                    </span>
-                    <span class="mono" style="font-size:10.5px; color:var(--text-muted)">${prd}</span>
-                  </label>
-                `;
-              })
-              .join('');
+          const availableMonths = months.filter((m) => {
+            const prd = `${m.key}${GSTEngine.calendarYearFor(String(activeFy), m.num)}`;
+            const st = rowStatus[prd];
+            return !st || st.state !== 'na';
+          });
+          const picked = new Set(availableMonths.map((m) => `${m.key}${GSTEngine.calendarYearFor(String(activeFy), m.num)}`));
 
-            GSTUI.openSheet(
-              `Select Multiple · FY ${fyLbl}`,
-              `
-                <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; font-weight:700; margin:0 0 8px; cursor:pointer">
-                  <input type="checkbox" id="g2b-m-selall" ${picked.size === months.length ? 'checked' : ''} />
-                  Select All (${picked.size}/${months.length})
-                </label>
-                <div style="max-height:36vh; overflow-y:auto; border:1px solid var(--border); border-radius:10px; margin-bottom:12px">
-                  ${listHtml}
-                </div>
-                <div style="display:grid; gap:8px">
-                  <button type="button" class="btn btn-primary btn-full" id="g2b-modal-all-json" ${picked.size === 0 ? 'disabled' : ''}>Save All JSON</button>
-                  <button type="button" class="btn btn-secondary btn-full" id="g2b-modal-all-xlsx" ${picked.size === 0 ? 'disabled' : ''}>Save All Excel</button>
-                  <button type="button" class="btn btn-secondary btn-full" id="g2b-modal-close">Close</button>
-                </div>
-              `
-            );
+          const listHtml = availableMonths.length
+            ? availableMonths
+                .map((m) => {
+                  const calYr = GSTEngine.calendarYearFor(String(activeFy), m.num);
+                  const prd = `${m.key}${calYr}`;
+                  return `
+                    <label style="display:flex; align-items:center; justify-content:space-between; padding:8px 10px; border-bottom:1px solid var(--border); cursor:pointer; margin:0">
+                      <span style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600">
+                        <input type="checkbox" class="g2b-m-chk" data-prd="${prd}" checked />
+                        ${GSTUI.esc(m.short)} ${calYr}
+                      </span>
+                      <span class="mono" style="font-size:10.5px; color:var(--text-muted)">${prd}</span>
+                    </label>
+                  `;
+                })
+                .join('')
+            : `<div style="padding:16px; text-align:center; font-size:12.5px; color:var(--text-muted)">No available periods found for FY ${fyLbl}.</div>`;
 
-            const selAll = document.getElementById('g2b-m-selall');
-            if (selAll) {
-              selAll.onchange = () => {
-                picked.clear();
-                if (selAll.checked) {
-                  months.forEach((m) => picked.add(`${m.key}${GSTEngine.calendarYearFor(String(activeFy), m.num)}`));
-                }
-                renderModal();
-              };
-            }
-            document.querySelectorAll('.g2b-m-chk').forEach((chk) => {
-              chk.onchange = () => {
-                if (chk.checked) picked.add(chk.dataset.prd);
-                else picked.delete(chk.dataset.prd);
-                renderModal();
-              };
-            });
+          GSTUI.openSheet(
+            `Select Multiple · FY ${fyLbl}`,
+            `
+              <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; font-weight:700; margin:0 0 8px; cursor:pointer">
+                <input type="checkbox" id="g2b-m-selall" ${availableMonths.length > 0 ? 'checked' : ''} ${availableMonths.length === 0 ? 'disabled' : ''} />
+                <span id="g2b-m-count">Select All (${picked.size}/${availableMonths.length})</span>
+              </label>
+              <div style="max-height:36vh; overflow-y:auto; border:1px solid var(--border); border-radius:10px; margin-bottom:12px">
+                ${listHtml}
+              </div>
+              <div style="display:grid; gap:8px">
+                <button type="button" class="btn btn-primary btn-full" id="g2b-modal-all-json" ${picked.size === 0 ? 'disabled' : ''}>Save Selected JSON</button>
+                <button type="button" class="btn btn-secondary btn-full" id="g2b-modal-all-xlsx" ${picked.size === 0 ? 'disabled' : ''}>Save Selected Excel</button>
+                <button type="button" class="btn btn-secondary btn-full" id="g2b-modal-close">Close</button>
+              </div>
+            `
+          );
 
-            const allJsonBtn = document.getElementById('g2b-modal-all-json');
-            if (allJsonBtn) {
-              allJsonBtn.onclick = async () => {
-                allJsonBtn.disabled = true;
-                let saved = 0;
-                for (const prd of Array.from(picked)) {
-                  try {
-                    if (await downloadOneJson(prd)) saved++;
-                  } catch (err) {
-                    GSTUI.toast((err && err.message) || 'Login required / download failed.', 'error', 3200);
-                    break;
-                  }
-                }
-                GSTUI.toast(`Saved ${saved} GSTR-2B period(s).`, 'success', 2500);
-                allJsonBtn.disabled = false;
-              };
-            }
-            const allXlsxBtn = document.getElementById('g2b-modal-all-xlsx');
-            if (allXlsxBtn) {
-              allXlsxBtn.onclick = () => {
-                GSTUI.toast(`Batch Excel export queued (${picked.size} period(s)).`, 'info', 2200);
-              };
-            }
-            const closeBtn = document.getElementById('g2b-modal-close');
-            if (closeBtn) closeBtn.onclick = () => GSTUI.closeSheet();
+          const syncModalState = () => {
+            const countEl = document.getElementById('g2b-m-count');
+            if (countEl) countEl.textContent = `Select All (${picked.size}/${availableMonths.length})`;
+            const selAllEl = document.getElementById('g2b-m-selall');
+            if (selAllEl) selAllEl.checked = availableMonths.length > 0 && picked.size === availableMonths.length;
+            const jBtn = document.getElementById('g2b-modal-all-json');
+            if (jBtn) jBtn.disabled = picked.size === 0;
+            const xBtn = document.getElementById('g2b-modal-all-xlsx');
+            if (xBtn) xBtn.disabled = picked.size === 0;
           };
-          renderModal();
+
+          const selAll = document.getElementById('g2b-m-selall');
+          if (selAll) {
+            selAll.onchange = () => {
+              picked.clear();
+              document.querySelectorAll('.g2b-m-chk').forEach((chk) => {
+                chk.checked = selAll.checked;
+                if (selAll.checked) picked.add(chk.dataset.prd);
+              });
+              syncModalState();
+            };
+          }
+          document.querySelectorAll('.g2b-m-chk').forEach((chk) => {
+            chk.onchange = () => {
+              if (chk.checked) picked.add(chk.dataset.prd);
+              else picked.delete(chk.dataset.prd);
+              syncModalState();
+            };
+          });
+
+          const allJsonBtn = document.getElementById('g2b-modal-all-json');
+          if (allJsonBtn) {
+            allJsonBtn.onclick = async () => {
+              allJsonBtn.disabled = true;
+              let saved = 0;
+              for (const prd of Array.from(picked)) {
+                try {
+                  if (await downloadOneJson(prd)) saved++;
+                } catch (err) {
+                  GSTUI.toast((err && err.message) || 'Login required / download failed.', 'error', 3200);
+                  break;
+                }
+              }
+              GSTUI.toast(`Saved ${saved} GSTR-2B period(s).`, 'success', 2500);
+              allJsonBtn.disabled = picked.size === 0;
+            };
+          }
+          const allXlsxBtn = document.getElementById('g2b-modal-all-xlsx');
+          if (allXlsxBtn) {
+            allXlsxBtn.onclick = () => {
+              GSTUI.toast(`Excel export queued (${picked.size} period(s)).`, 'info', 2200);
+            };
+          }
+          const closeBtn = document.getElementById('g2b-modal-close');
+          if (closeBtn) closeBtn.onclick = () => GSTUI.closeSheet();
         };
       }
 
@@ -8243,11 +8270,11 @@
             const calYr = GSTEngine.calendarYearFor(String(activeFy), m.num);
             const prd = `${m.key}${calYr}`;
             rowStatus[prd] = { state: 'loading', msg: 'Checking...' };
-            renderWs();
+            updateRowInPlace(prd);
             try {
               const j = await g2bRequest(`/gstr2b/auth/api/gstr2b/getjson?rtnprd=${encodeURIComponent(prd)}`);
               if (j && Object.prototype.hasOwnProperty.call(j, 'status_cd') && String(j.status_cd) === '0') {
-                rowStatus[prd] = { state: 'na', msg: (j.error && j.error.error_cd) || 'Not ready' };
+                rowStatus[prd] = { state: 'na', msg: 'Not Available' };
               } else {
                 const fc = Number(((j && j.data) || {}).fc || 0);
                 rowStatus[prd] = { state: 'ready', msg: fc ? `${fc} files` : 'Available' };
@@ -8255,10 +8282,10 @@
             } catch (e) {
               rowStatus[prd] = { state: 'err', msg: 'Login required' };
               GSTUI.toast((e && e.message) || 'Please login to GST Portal first.', 'warning', 3200);
-              renderWs();
+              updateRowInPlace(prd);
               break;
             }
-            renderWs();
+            updateRowInPlace(prd);
           }
           refreshBtn.disabled = false;
         };
